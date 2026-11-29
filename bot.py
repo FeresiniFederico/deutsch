@@ -20,8 +20,9 @@ gemini_service = GeminiService()
 bot = TeleBot(settings.telegram_token)
 
 
-def run_morning_task() -> None:
+def run_morning_task(chat_id: int | str | None = None) -> None:
     """Executes the daily morning exercise generator with retry logic."""
+    target_chat_id = chat_id if chat_id is not None else settings.telegram_chat_id
     max_retries = settings.morning_task_max_retries
     retry_delay = settings.morning_task_retry_delay_seconds
 
@@ -59,12 +60,12 @@ def run_morning_task() -> None:
                 # Send exercise to Telegram and save to cell Z10
                 if telegram_exercise:
                     msg = f"🌅{telegram_exercise}"
-                    send_long_message(bot=bot, chat_id=settings.telegram_chat_id, text=msg)
+                    send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
                     sheets_service.update_exercise(telegram_exercise)
             else:
                 # Normal exercise flow
                 msg = f"🌅 {gemini_reply}"
-                send_long_message(bot=bot, chat_id=settings.telegram_chat_id, text=msg)
+                send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
                 sheets_service.update_exercise(gemini_reply)
 
             # Mark today as completed
@@ -87,7 +88,7 @@ def run_morning_task() -> None:
                         f"Il task delle 8:00 è fallito dopo {max_retries} tentativi consecutivi.\n\n"
                         f"**Errore:**\n`{err_msg}`"
                     )
-                    bot.send_message(settings.telegram_chat_id, alert_msg)
+                    bot.send_message(target_chat_id, alert_msg)
                 except Exception as tg_err:
                     logger.error("Failed to send error notification on Telegram: %s", tg_err)
 
