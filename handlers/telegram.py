@@ -210,10 +210,10 @@ def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService
         logger.info("Message received from %s: '%s'", chat_id, text)
 
         # Auth guard: ignore messages from unauthorized chats
-        if str(chat_id) not in settings.telegram_allowed_chat_ids:
-            logger.warning("Unauthorized message from chat_id %s. Ignoring.", chat_id)
-            bot.reply_to(message, "⛔ Non sei autorizzato ad usare questo bot.")
-            return
+        # if str(chat_id) not in settings.telegram_allowed_chat_ids:
+            # logger.warning("Unauthorized message from chat_id %s. Ignoring.", chat_id)
+            # bot.reply_to(message, "⛔ Non sei autorizzato ad usare questo bot.")
+            # return
 
         if command in ("ancora", "/ancora"):
             bot.reply_to(message, "🔄 Comando 'ancora' ricevuto. Avvio manuale del task mattutino...")
