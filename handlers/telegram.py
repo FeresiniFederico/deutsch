@@ -217,7 +217,7 @@ def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService
 
         if command in ("ancora", "/ancora"):
             bot.reply_to(message, "🔄 Comando 'ancora' ricevuto. Avvio manuale del task mattutino...")
-            threading.Thread(target=trigger_morning_task_fn,args=(chat_id), daemon=True).start()
+            threading.Thread(target=trigger_morning_task_fn,args=(chat_id,), daemon=True).start()
             return
 
         if command in ("audio", "/audio"):
