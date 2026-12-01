@@ -186,6 +186,6 @@ Every topic section must contain all five of the following components:
 
 ### 5. Print & PDF Styling Requirements
 - Include a clean, modern internal `<style>` block tailored for PDF export (`@page` size and margins, running header/footer rules where supported, `print-color-adjust: exact` / `-webkit-print-color-adjust: exact`).
-- Use `break-inside: avoid` carefully on callout boxes, compact cards, and table rows (`tr`), while allowing long multi-row sections or large tables to flow naturally across pages with `thead \{ display: table-header-group; \}` so table headers repeat cleanly across page breaks.
+- Use `break-inside: avoid` carefully on callout boxes, compact cards, and table rows (`tr`), while allowing long multi-row sections or large tables to flow naturally across pages with `thead {{ display: table-header-group; }}` so table headers repeat cleanly across page breaks.
 - Use readable typography (e.g., clean sans-serif for body/UI and crisp serif or clear sans-serif for grammar tables), calm slate/navy/blue structural accents, green styling for correct forms and paradigms, and soft amber/rose/red styling for errors and pitfalls.
 """.strip()
