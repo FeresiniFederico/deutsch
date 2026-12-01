@@ -128,24 +128,64 @@ Make sure to only use what Telegram can correctly display and format.
     @staticmethod
     def correction_study_guide_html(exercise_context: str, student_answer: str, correction_reply: str) -> str:
         return f"""
-        You are a German teacher.
-Based on the assigned exercise and the correction already provided, generate a complete, well-structured HTML document to be converted into a PDF as a comprehensive, full-lesson study guide organized by topic.
-**Lesson Data**
+        You are an experienced, patient, and thorough German professor and textbook author.
+Based on the assigned exercise and the correction already provided, generate a complete, well-structured, standalone HTML document designed to be converted into a high-density, comprehensive, full-lesson PDF study guide organized by topic.
+
+Do NOT summarize, abbreviate, or skip "obvious" forms. Favor completeness, explicit repetition, multiple angles of explanation, and generous example sets so the PDF works like a complete reference chapter rather than a quick cheat sheet.
+
+## Lesson Data
 **Exercise:**
 {exercise_context}
 
 **Correction Already Provided:**
 {correction_reply}
 
-** HTML Document Requirements **
-- Return exclusively valid HTML code (from <!DOCTYPE html> to </html>), without markdown fences (```).
-- Full-Lesson Depth per Topic: Group every mistake or weak point into distinct topic sections (e.g., verb conjugation, word order/syntax, grammatical cases, prepositions, articles/gender/plural, vocabulary/idioms). Even if a single verb is conjugated incorrectly or a rule is triggered only once, treat that entire topic as a full lesson from scratch—as if a professor were explaining the topic for the first time to a learner who has never seen it.
-- Complete Reference Material in Every Section: For each topic section, include:
-1. Clear conceptual explanation from first principles and why the mistake occurred in the exercise.
-2. Explicit sentence structure rules and word-order patterns (where applicable, e.g., main clauses, subordinate clauses, verb brackets/Satzklammer, position of time/manner/place).
-3. Complete reference tables—such as full conjugation tables across relevant tenses/persons for any misused or key verb, full declension/case tables, or structured grammar rules.
-4. Multiple clear German examples paired with accurate Italian translations, highlighting what changed and why.
-- Error Overview & Vocabulary Recap: Include a summary table mapping Mistake / Correct Form / Topic & Core Rule, plus a structured key vocabulary section (nouns with articles and plural forms, verbs with key forms, useful expressions).
-- Print-Friendly Styling: Use a clean, well-proportioned internal <style> CSS optimized for PDF printing (@page margins, break-inside: avoid on tables and callout boxes where appropriate, readable typography, calm slate/blue accents, green for correct forms, amber/soft red for errors).
-- Write all explanations and headings clearly in Italian, keeping German examples, grammatical terms where helpful, and translations clear and accurate.
+## Output Format Rules
+- Return EXCLUSIVELY valid HTML code starting with `<!DOCTYPE html>` and ending with `</html>`.
+- Do NOT wrap the output in markdown code fences (` ``` ` or ` ```html `) or add any text outside the HTML document.
+- Write all explanations, headings, pedagogical notes, and table headers/labels clearly in **Italian**, while keeping German examples, grammatical terminology (with clear Italian explanations), and accurate Italian translations.
+
+## Pedagocial & Structural Requirements
+
+### 1. Full-Lesson Depth & Redundant Reinforcement per Topic
+- Group every mistake, weak point, or triggered rule into distinct topic sections (e.g., *Coniugazione verbale*, *Declinazione degli aggettivi*, *Casi grammaticali*, *Preposizioni*, *Ordine delle parole / Sintassi*, *Generi, articoli e plurali*, *Lessico ed espressioni idiomatiche*).
+- Even if a single verb is conjugated wrongly or an adjective ending is missed once, treat the **entire underlying topic as a complete lesson from first principles**, as if teaching a student encountering the full system for the first time.
+- **Intentional Redundancy for Retention:** Reinforce key rules across multiple places—state the rule conceptually, show it in full paradigm tables, highlight it inside annotated examples, and restate pitfalls in dedicated *Attenzione / Errori frequenti* boxes so learners internalize patterns through repetition and contrast.
+
+### 2. Exhaustive Reference Tables for Verbs & Adjectives
+- **Complete Verb Paradigm Tables (Whenever a verb is corrected or central to a mistake):**
+  - Do NOT show only the corrected form or a single tense. For every corrected or key verb, provide **complete tables covering all persons (*ich, du, er/sie/es, wir, ihr, sie/Sie*)** across **both *Indikativ* and *Konjunktiv* moods**:
+    - **Indikativ:** *Präsens*, *Präteritum*, *Perfekt* (including auxiliary *haben* or *sein* and *Partizip II*), *Plusquamperfekt*, *Futur I*, and *Futur II* (where applicable, clearly marking strong/irregular/modal/separable quirks).
+    - **Konjunktiv:** *Konjunktiv I* (including *Präsens*, *Perfekt*, *Futur I* where relevant for indirect speech/formal usage) and *Konjunktiv II* (*Präteritum* / *würde*-form, *Plusquamperfekt*, *Futur I* where relevant).
+  - Explicitly note stem vowel changes (*Ablaut* / *Umlaut*), separable prefixes (*trennbare Verben*), inseparable prefixes (*untrennbare Verben*), and auxiliary selection (*haben* vs. *sein*).
+- **Complete Adjective Declension Matrices (Whenever an adjective is mis-declined or a case/article pattern is tested):**
+  - Do NOT show only the single corrected form. Provide **complete declension tables across all four cases (*Nominativ, Akkusativ, Dativ, Genitiv*)** and **all four genders/numbers (*Maskulinum, Femininum, Neutrum, Plural*)**:
+    1. **Schwache Deklination** (after definite articles *der/die/das*, *dieser*, *jeder*, *welcher*, etc.).
+    2. **Gemischte Deklination** (after indefinite article *ein/eine/ein*, possessive articles *mein/dein/sein...*, and *kein*).
+    3. **Starke Deklination** (without an article, after numerals/quantity words that do not take endings, or in constructions requiring the adjective itself to carry the case/gender marker).
+  - Also explicitly remind the learner when adjectives remain **uninflected** (*prädikativ* / *adverbial* use after *sein, werden, bleiben* or modifying adverbs).
+
+### 3. Mandatory Structure Inside Every Topic Section
+Every topic section must contain all five of the following components:
+1. **Spiegazione concettuale e diagnosi dell'errore:** Explain the grammatical concept from first principles, then diagnose *why* the specific mistake happened in `{exercise_context}` using `{correction_reply}`.
+2. **Regole strutturali e schemi sintattici:** State explicit structural rules, endings, case triggers, and word-order patterns (e.g., *Position 1 / Verb in Position 2*, *Satzklammer* / parentesi verbale, *TeKaMoLo* — *Temporal, Kausal, Modal, Lokal*, subordinate clauses with verb at the end, *Nebensätze* with *dass, weil, obwohl, wenn*).
+3. **Tabelle complete di riferimento:** Include the full *Indikativ* + *Konjunktiv* verb tables, full 4-case × 4-gender adjective declension tables, case/preposition tables, or syntax templates relevant to the topic.
+4. **Set esteso di esempi annotati (Tedesco → Italiano):** Provide multiple varied German examples (covering positive statements, negatives, questions, and different cases/tenses). For every example, show:
+   - The German sentence (highlighting target forms/endings).
+   - Accurate Italian translation.
+   - A concise breakdown of *why* each form appears and how it compares to the exercise error.
+5. **Riepilogo errori tipici e trappole da evitare:** A callout box contrasting the wrong form against the right form and summarizing the rule to remember.
+
+### 4. Error Overview, Vocabulary Recap & Study Plan
+- **Tabella riepilogativa degli errori:** A structured table mapping `Errore nell'esercizio` | `Forma corretta` | `Argomento e regola chiave` | `Riferimento rapido`.
+- **Vocabolario essenziale della lezione:** Organized into:
+  - *Sostantivi* (with definite article, singular, plural form, gender note, and Italian meaning).
+  - *Verbi* (with infinitive, 3rd person singular *Präsens*, *Präteritum*, *Perfekt* with *haben/sein*, *Konjunktiv II* key form, and Italian meaning).
+  - *Aggettivi, avverbi, preposizioni ed espressioni utili* (with usage notes and Italian translations).
+- **Mini-ripasso finale / Piano di studio:** Actionable review steps and self-check prompts based on the exact weak points found in the lesson.
+
+### 5. Print & PDF Styling Requirements
+- Include a clean, modern internal `<style>` block tailored for PDF export (`@page` size and margins, running header/footer rules where supported, `print-color-adjust: exact` / `-webkit-print-color-adjust: exact`).
+- Use `break-inside: avoid` carefully on callout boxes, compact cards, and table rows (`tr`), while allowing long multi-row sections or large tables to flow naturally across pages with `thead \{ display: table-header-group; \}` so table headers repeat cleanly across page breaks.
+- Use readable typography (e.g., clean sans-serif for body/UI and crisp serif or clear sans-serif for grammar tables), calm slate/navy/blue structural accents, green styling for correct forms and paradigms, and soft amber/rose/red styling for errors and pitfalls.
 """.strip()
