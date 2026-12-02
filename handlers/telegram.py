@@ -31,6 +31,7 @@ def send_long_message(bot: TeleBot, chat_id: int | str, text: str, max_len: int 
                     parse_mode,
                     e,
                 )
+                bot.send_message(chat_id, e)
                 bot.send_message(chat_id, chunk_text)
         else:
             bot.send_message(chat_id, chunk_text)
