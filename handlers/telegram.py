@@ -16,21 +16,35 @@ from services.pdf_guide import html_to_pdf_buffer
 logger = logging.getLogger(__name__)
 
 
-def send_long_message(bot: TeleBot, chat_id: int | str, text: str, max_len: int = 4000) -> None:
+def send_long_message(bot: TeleBot, chat_id: int | str, text: str, max_len: int = 4000, parse_mode: str | None = None) -> None:
     """Splits long text messages along newline boundaries to fit Telegram limits."""
     if not text:
         return
 
+    def _send_chunk(chunk_text: str) -> None:
+        if parse_mode is not None:
+            try:
+                bot.send_message(chat_id, chunk_text, parse_mode=parse_mode)
+            except Exception as e:
+                logger.warning(
+                    "Failed sending message with parse_mode=%s (%s); falling back to plain text.",
+                    parse_mode,
+                    e,
+                )
+                bot.send_message(chat_id, chunk_text)
+        else:
+            bot.send_message(chat_id, chunk_text)
+
     while len(text) > 0:
         if len(text) <= max_len:
-            bot.send_message(chat_id, text)
+            _send_chunk(text)
             break
 
         chunk = text[:max_len]
         last_newline = chunk.rfind("\n")
         split_index = last_newline + 1 if last_newline > max_len // 2 else max_len
 
-        bot.send_message(chat_id, text[:split_index])
+        _send_chunk(text[:split_index])
         text = text[split_index:]
 
 
@@ -125,7 +139,7 @@ def handle_context_command(bot: TeleBot, chat_id: int | str, sheets: SheetsServi
         if not context_text:
             bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è attualmente vuota.")
         else:
-            send_long_message(chat_id=chat_id, bot=bot, text=f"📚 **Contesto attuale (Cella {settings.cell_context}):**\n\n{context_text}")
+            send_long_message(chat_id=chat_id, bot=bot, text=f"📚 **Contesto attuale (Cella {settings.cell_context}):**\n\n{context_text}", parse_mode="HTML")
     except Exception as e:
         logger.error("Error fetching context: %s", e)
         bot.send_message(chat_id, f"⚠️ Errore nel recupero del contesto: {e}")
