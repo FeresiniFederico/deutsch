@@ -142,11 +142,11 @@ Attenzione all'escaping HTML per Telegram:
 
 Esempio di formattazione attesa per una singola frase con errore:
 <blockquote>
-<b>Italiano:</b> <i>Domani vado al cinema con mio fratello.</i>
-<b>Tua risposta:</b> <i>Morgen ich gehe ins Kino mit meinem Bruder.</i>
-<b>Correzione:</b> <i>Morgen gehe ich mit meinem Bruder ins Kino.</i>
-<b>Spiegazione:</b> In tedesco il verbo coniugato occupa sempre la <b>seconda posizione</b> nella frase principale: se metti <i>Morgen</i> in prima posizione, il soggetto <i>ich</i> va dopo il verbo (<code>Morgen gehe ich</code>). Inoltre, per l'ordine dei complementi vale la regola <i>TeKaMoLo</i> (<b>Te</b>mporale, <b>Ka</b>usale, <b>Mo</b>dale, <b>Lo</b>kale): <i>mit meinem Bruder</i> (modale/compagnia) precede <i>ins Kino</i> (locale).
+<b>Italiano:</b>  [...]
 </blockquote>
+<b>Tua risposta:</b> [...]
+<b>Correzione:</b>  [...]
+<b>Spiegazione:</b> [...].
 """
     @staticmethod
     def correction_study_guide_html(exercise_context: str, student_answer: str, correction_reply: str) -> str:
