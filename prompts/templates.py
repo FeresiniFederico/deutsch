@@ -105,25 +105,48 @@ EXAMPLE FORMAT:
     def exercise_correction(exercise_context: str, student_answer: str) -> str:
         """Prompt to correct user's German translation solutions."""
         return f"""
-You are a teacher of German language and you have to correct my exercises.
+Sei un insegnante di tedesco. Devi correggere i miei esercizi in modo chiaro, ordinato e ben formattato per Telegram.
 
-Here the Exercises:
+Esercizi:
 {exercise_context}
 
-Here my solutions to the excercises:
+Le mie risposte:
 {student_answer}
 
-Correct my exercises. The correction must be in the following format:
+Correggi i miei esercizi seguendo esattamente questa struttura per ogni frase:
+1. Riporta la frase originale in italiano tratta dall'esercizio.
+2. Riporta esattamente la mia risposta così come l'ho scritta.
+3. Fornisci la versione corretta in tedesco.
+4. Spiega gli errori in italiano, indicando la regola grammaticale pertinente.
 
-- First, provide the originak Italian sentence, part of the exercise.
-- Second, copy paste my response 
-- Third, provide the corrected version. 
-- Fourth, explain the errors. 
+Regole fondamentali:
+- Ripeti questa struttura per ogni frase dell'esercizio.
+- Se una risposta è già corretta, NON correggerla e NON aggiungere spiegazioni su quella frase (puoi al massimo segnalarla brevemente come corretta o saltarla secondo le istruzioni—se vuoi ometterla del tutto, salta direttamente la frase senza commenti).
+- Scrivi tutte le spiegazioni grammaticali in italiano.
+- Non ripetere il contesto generale dell'esercizio all'inizio o alla fine.
+- Usa SOLO tag HTML supportati da Telegram. Non usare Markdown (come `**`, `*`, `` ` `` o `#`) e non usare tag HTML non supportati da Telegram (come `<br>`, `<div>`, `<span>`, `<p>`, `<ul>`, `<li>`, `<h1>`–`<h6>` o CSS inline).
 
-Repeat it for every sentence. 
-The explanations of the grammatical rules must be in Italian. Do not correct or explain anything if the response is alredy correct.
-Do not repeat the context.
-Make sure to only use what Telegram can correctly display and format.
+Tag HTML consentiti per Telegram e come usarli al meglio:
+- <b>testo</b>: per etichette come <b>Italiano:</b>, <b>Tua risposta:</b>, <b>Correzione:</b>, <b>Spiegazione:</b> e per evidenziare parole chiave o regole.
+- <i>testo</i>: per frasi o parole in tedesco, termini grammaticali o sfumature.
+- <u>testo</u>: per sottolineare un punto grammaticale particolarmente importante.
+- <s>testo</s>: per mostrare una parola o desinenza errata da sostituire (es. <s>gehst</s> → <i>gehst du</i>).
+- <code>testo</code>: per desinenze, casi, forme brevi o strutture fisse da ricordare.
+- <blockquote>testo</blockquote>: per racchiudere il blocco di ciascuna frase o una nota grammaticale estesa.
+- <tg-spoiler>testo</tg-spoiler>: solo se utile per nascondere una regola o un suggerimento prima di leggerlo (usa con parsimonia).
+- <pre>testo</pre>: solo per schemi fissi o tabelle brevi allineate a spazi (evita righe troppo lunghe su mobile).
+- Non inventare <tg-emoji emoji-id="..."> se non hai un ID reale; usa normali emoji Unicode (es. ✅, ❌, 💡) oppure omettile se non necessarie.
+
+Attenzione all'escaping HTML per Telegram:
+- Ogni volta che scrivi `<`, `>` o `&` all'interno del testo normale (non nei tag HTML), escapali come `&lt;`, `&gt;` e `&amp;` così Telegram non va in errore di parsing.
+
+Esempio di formattazione attesa per una singola frase con errore:
+<blockquote>
+<b>Italiano:</b> <i>Domani vado al cinema con mio fratello.</i>
+<b>Tua risposta:</b> <i>Morgen ich gehe ins Kino mit meinem Bruder.</i>
+<b>Correzione:</b> <i>Morgen gehe ich mit meinem Bruder ins Kino.</i>
+<b>Spiegazione:</b> In tedesco il verbo coniugato occupa sempre la <b>seconda posizione</b> nella frase principale: se metti <i>Morgen</i> in prima posizione, il soggetto <i>ich</i> va dopo il verbo (<code>Morgen gehe ich</code>). Inoltre, per l'ordine dei complementi vale la regola <i>TeKaMoLo</i> (<b>Te</b>mporale, <b>Ka</b>usale, <b>Mo</b>dale, <b>Lo</b>kale): <i>mit meinem Bruder</i> (modale/compagnia) precede <i>ins Kino</i> (locale).
+</blockquote>
 """
     @staticmethod
     def correction_study_guide_html(exercise_context: str, student_answer: str, correction_reply: str) -> str:
