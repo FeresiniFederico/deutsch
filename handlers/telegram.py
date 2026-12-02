@@ -140,7 +140,7 @@ def handle_context_command(bot: TeleBot, chat_id: int | str, sheets: SheetsServi
         if not context_text:
             bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è attualmente vuota.")
         else:
-            send_long_message(chat_id=chat_id, bot=bot, text=f"📚 **Contesto attuale (Cella {settings.cell_context}):**\n\n{context_text}", parse_mode="HTML")
+            send_long_message(chat_id=chat_id, bot=bot, text=f"📚 **Contesto attuale (Cella {settings.cell_context}):**\n\n{context_text}")
     except Exception as e:
         logger.error("Error fetching context: %s", e)
         bot.send_message(chat_id, f"⚠️ Errore nel recupero del contesto: {e}")
@@ -164,7 +164,7 @@ def handle_student_solution(
             student_answer=solution_text,
         )
         correction_reply = gemini.generate_content(prompt)
-        send_long_message(bot=bot, chat_id=chat_id, text=correction_reply)
+        send_long_message(bot=bot, chat_id=chat_id, text=correction_reply, parse_mode="HTML")
 
         # Update streak: the student actually did the exercise today
         from datetime import datetime
