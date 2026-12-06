@@ -282,6 +282,15 @@ def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService
                 bot.send_message(chat_id, msg.strip())
             return
 
+        if command in ("text", "/text"):
+            bot.reply_to(message, "Preparazione del testo dal contesto...")
+            threading.Thread(
+                target=handle_text_command,
+                args=(bot, chat_id, sheets, gemini),
+                daemon=True,
+            ).start()
+            return
+
         if command in ("flashcards", "flashcard", "/flashcards", "/flashcard"):
             bot.reply_to(message, "🃏 Preparazione delle flashcards dal contesto...")
             threading.Thread(
