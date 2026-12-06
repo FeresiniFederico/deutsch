@@ -105,6 +105,31 @@ def handle_audio_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione dell'audio: {e}")
 
 
+def handle_text_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService, gemini: GeminiService) -> None:
+    """Handles 'text' request: generates text."""
+    try:
+        bot.send_message(chat_id, "Generazione del testo in corso...")
+        context_text = sheets.get_context()
+
+        if not context_text:
+            bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è vuota, impossibile generare il testo.")
+            return
+
+        prompt = Prompts.text_msg(context_text)
+        text_reply = gemini.generate_content(prompt)
+
+        if not text_reply:
+            bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta per il testo.")
+            return
+
+        final_msg = (
+            f"{flashcards_reply}"
+        )
+        bot.send_message(chat_id, final_msg, parse_mode="HTML")
+    except Exception as e:
+        logger.error("Error generating text: %s", e)
+        bot.send_message(chat_id, f"⚠️ Errore durante la creazione del testo: {e}")
+
 def handle_flashcards_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService, gemini: GeminiService) -> None:
     """Handles 'flashcards' request: generates HTML spoiler flashcards from cell A10."""
     try:
