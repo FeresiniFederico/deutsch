@@ -123,7 +123,7 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService,
             return
 
         final_msg = (
-            f"{flashcards_reply}"
+            f"{text_reply}"
         )
         bot.send_message(chat_id, final_msg, parse_mode="HTML")
     except Exception as e:
