@@ -212,3 +212,23 @@ Every topic section must contain all five of the following components:
 - Use `break-inside: avoid` carefully on callout boxes, compact cards, and table rows (`tr`), while allowing long multi-row sections or large tables to flow naturally across pages with `thead {{ display: table-header-group; }}` so table headers repeat cleanly across page breaks.
 - Use readable typography (e.g., clean sans-serif for body/UI and crisp serif or clear sans-serif for grammar tables), calm slate/navy/blue structural accents, green styling for correct forms and paradigms, and soft amber/rose/red styling for errors and pitfalls.
 """.strip()
+
+    @staticmethod
+    def text_msg(context: str) -> str:
+        """Prompt to generate a text to do reading exercises."""
+        return f"""
+*** Learning Context (German A2 Level) ***
+{context}
+
+*** TASK ***
+Task: Write a German reading text of about 10 lines written in the style of a graded reader for language learners: light, engaging, and slice-of-life storytelling about everyday situations, using simple, clear sentences at CEFR level A2.
+
+Output ONLY the result in the exact structure below, with no introductory text, explanations, or extra commentary:
+
+1. First, output the German text alone (around 10 lines).
+2. Then, leave one blank line and output the same German text where each portion or phrase of text is followed by its Italian translation, formatted for Telegram HTML using <b>...</b> tags for bold emphasis.
+
+*** Formatting rules for Telegram HTML: ***
+- Use only Telegram-supported HTML tags, specifically <b>...</b> for bold text (e.g., to highlight key vocabulary or the German segments).
+- Do not use Markdown (no **, *, #, or ```) or unsupported HTML tags.
+"""
