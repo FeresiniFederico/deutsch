@@ -20,7 +20,7 @@ gemini_service = GeminiService()
 bot = TeleBot(settings.telegram_token)
 
 
-def run_morning_task(chat_id: int | str | None = None) -> None:
+def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> None:
     """Executes the daily morning exercise generator with retry logic."""
     target_chat_id = chat_id if chat_id is not None else settings.telegram_chat_id
     max_retries = settings.morning_task_max_retries
@@ -41,7 +41,7 @@ def run_morning_task(chat_id: int | str | None = None) -> None:
 
             # 2. Build dynamic prompt (Friday includes summary update instructions)
             now = datetime.now(settings.timezone)
-            is_friday = (now.weekday() == 4)
+            is_friday = (now.weekday() == 4) and is_auto
             prompt = Prompts.daily_exercise(context=context_text, is_friday=is_friday)
 
             # 3. Call Gemini
