@@ -1,15 +1,21 @@
 """
 Google Sheets interaction service.
+
+This is the default implementation of the storage interface
+(``services.storage.StorageService``). Its behaviour is unchanged
+from the original Sheets integration; other backends can replace
+it by implementing the same interface.
 """
 import logging
 import gspread
 from gspread.utils import a1_to_rowcol, rowcol_to_a1
 from config import settings
+from services.storage import StorageService
 
 logger = logging.getLogger(__name__)
 
 
-class SheetsService:
+class SheetsService(StorageService):
     def __init__(self):
         self._client = None
         self._worksheet = None
@@ -95,3 +101,9 @@ class SheetsService:
         ws = self._get_worksheet()
         ws.update([[text]], settings.cell_exercise)
         logger.info("Updated cell %s with exercise (length: %d)", settings.cell_exercise, len(text))
+
+
+# Descriptive alias: the Google Sheets implementation of the storage
+# interface. Prefer this name in new code that wants to be explicit
+# about the backend being used.
+GoogleSheetsStorage = SheetsService

@@ -7,7 +7,7 @@ from telebot import TeleBot
 from telebot.types import Message
 from config import settings
 from prompts.templates import Prompts
-from services.sheets import SheetsService
+from services.storage import StorageService
 from services.gemini import GeminiService
 from services.tts import create_audio_buffer
 from state import get_streak, format_streak_message, save_last_run_date
@@ -105,11 +105,11 @@ def send_audio_message(
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione dell'audio: {e}")
 
 
-def handle_audio_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService, gemini: GeminiService) -> None:
+def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
     """Handles 'audio' request: translates Z10 context to German via Gemini, then generates TTS."""
     try:
         bot.send_message(chat_id, "🎙️ Elaborazione del testo con Gemini in corso...")
-        exercise_text = sheets.get_exercise()
+        exercise_text = storage.get_exercise()
 
         if not exercise_text:
             bot.send_message(chat_id, f"⚠️ La cella {settings.cell_exercise} è vuota, nessun testo da elaborare.")
@@ -137,11 +137,11 @@ def handle_audio_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione dell'audio: {e}")
 
 
-def handle_text_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService, gemini: GeminiService) -> None:
+def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
     """Handles 'text' request: generates text."""
     try:
         bot.send_message(chat_id, "Generazione del testo in corso...")
-        context_text = sheets.get_context()
+        context_text = storage.get_context()
 
         if not context_text:
             bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è vuota, impossibile generare il testo.")
@@ -162,11 +162,11 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService,
         logger.error("Error generating text: %s", e)
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione del testo: {e}")
 
-def handle_flashcards_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService, gemini: GeminiService) -> None:
+def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
     """Handles 'flashcards' request: generates HTML spoiler flashcards from cell A10."""
     try:
         bot.send_message(chat_id, "🃏 Generazione delle Flashcards interattive in corso...")
-        context_text = sheets.get_context()
+        context_text = storage.get_context()
 
         if not context_text:
             bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è vuota, impossibile generare le flashcards.")
@@ -190,10 +190,10 @@ def handle_flashcards_command(bot: TeleBot, chat_id: int | str, sheets: SheetsSe
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione delle flashcards: {e}")
 
 
-def handle_context_command(bot: TeleBot, chat_id: int | str, sheets: SheetsService) -> None:
+def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageService) -> None:
     """Handles 'context' request: retrieves current learning summary from cell A10."""
     try:
-        context_text = sheets.get_context()
+        context_text = storage.get_context()
         if not context_text:
             bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è attualmente vuota.")
         else:
@@ -207,13 +207,13 @@ def handle_student_solution(
     bot: TeleBot,
     chat_id: int | str,
     solution_text: str,
-    sheets: SheetsService,
+    storage: StorageService,
     gemini: GeminiService,
     reply_to_message_id: int | None = None,
 ) -> None:
     """Handles student exercise submissions: compares against cell Z10 and returns teacher feedback."""
     try:
-        exercise_context = sheets.get_exercise()
+        exercise_context = storage.get_exercise()
         logger.info("Correction request received from chat %s. Exercise length: %d", chat_id, len(exercise_context))
 
         prompt = Prompts.exercise_correction(
@@ -271,7 +271,7 @@ def handle_student_solution(
             bot.send_message(chat_id, err_msg)
 
 
-def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService, trigger_morning_task_fn) -> None:
+def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiService, trigger_morning_task_fn) -> None:
     """Registers message and command routes on the TeleBot instance."""
 
     @bot.message_handler(func=lambda msg: bool(msg.text and msg.text.strip()))
@@ -300,13 +300,13 @@ def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService
             bot.reply_to(message, "🎙️ Richiesta audio ricevuta. Elaborazione in corso...")
             threading.Thread(
                 target=handle_audio_command,
-                args=(bot, chat_id, sheets, gemini),
+                args=(bot, chat_id, storage, gemini),
                 daemon=True,
             ).start()
             return
 
         if command in ("context", "/context"):
-            handle_context_command(bot, chat_id, sheets)
+            handle_context_command(bot, chat_id, storage)
             return
 
         if command in ("streak", "/streak"):
@@ -322,7 +322,7 @@ def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService
             bot.reply_to(message, "Preparazione del testo dal contesto...")
             threading.Thread(
                 target=handle_text_command,
-                args=(bot, chat_id, sheets, gemini),
+                args=(bot, chat_id, storage, gemini),
                 daemon=True,
             ).start()
             return
@@ -331,7 +331,7 @@ def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService
             bot.reply_to(message, "🃏 Preparazione delle flashcards dal contesto...")
             threading.Thread(
                 target=handle_flashcards_command,
-                args=(bot, chat_id, sheets, gemini),
+                args=(bot, chat_id, storage, gemini),
                 daemon=True,
             ).start()
             return
@@ -339,6 +339,6 @@ def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService
         # Default fallback: Treat as a student exercise submission
         threading.Thread(
             target=handle_student_solution,
-            args=(bot, chat_id, text, sheets, gemini, message.message_id),
+            args=(bot, chat_id, text, storage, gemini, message.message_id),
             daemon=True,
         ).start()

@@ -11,11 +11,13 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from config import settings, logger
 from state import get_last_run_date, save_last_run_date
 from prompts import Prompts
-from services import SheetsService, GeminiService
+from services import GeminiService, create_default_storage
 from handlers import register_handlers, send_long_message
 
 # Service instances
-sheets_service = SheetsService()
+# Storage goes through the StorageService interface; by default this
+# is Google Sheets. Swap the backend in create_default_storage().
+storage_service = create_default_storage()
 gemini_service = GeminiService()
 bot = TeleBot(settings.telegram_token)
 
@@ -31,7 +33,7 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
             logger.info("Starting morning task (Attempt %d/%d)...", attempt, max_retries)
 
             # 1. Fetch learning context from cell A10
-            context_text = sheets_service.get_context()
+            context_text = storage_service.get_context()
             today_str = datetime.now(settings.timezone).strftime("%Y-%m-%d")
 
             if not context_text:
@@ -54,19 +56,19 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                 new_context = parts[1].strip()
 
                 # Update context in cell A10
-                sheets_service.update_context(new_context)
+                storage_service.update_context(new_context)
                 logger.info("New learning context successfully saved to %s.", settings.cell_context)
 
                 # Send exercise to Telegram and save to cell Z10
                 if telegram_exercise:
                     msg = f"🌅{telegram_exercise}"
                     send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
-                    sheets_service.update_exercise(telegram_exercise)
+                    storage_service.update_exercise(telegram_exercise)
             else:
                 # Normal exercise flow
                 msg = f"🌅 {gemini_reply}"
                 send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
-                sheets_service.update_exercise(gemini_reply)
+                storage_service.update_exercise(gemini_reply)
 
             # Mark today as completed
             save_last_run_date(today_str)
@@ -100,7 +102,7 @@ def main() -> None:
     # Register message routes
     register_handlers(
         bot=bot,
-        sheets=sheets_service,
+        storage=storage_service,
         gemini=gemini_service,
         trigger_morning_task_fn=run_morning_task,
     )
