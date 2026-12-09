@@ -16,3 +16,22 @@ A Telegram-style bot for practising German, built in Python.
 pip install -r requirements.txt
 python bot.py
 ```
+
+## Storage
+
+All storage goes through an interface, `StorageService`
+(`services/storage.py`), which covers the learning context and the
+current daily exercise. Callers (bot and handlers) only use that
+interface.
+
+The default implementation is Google Sheets
+(`services/sheets.py`: `SheetsService`, alias `GoogleSheetsStorage`)
+— context in the block from cell A10 downwards, exercise in cell
+Z10 — and the behaviour is unchanged.
+
+To migrate to a database or another backend:
+
+1. Implement `StorageService` in a new module.
+2. Return it from `create_default_storage()` in `services/__init__.py`.
+
+Nothing else needs to change.
