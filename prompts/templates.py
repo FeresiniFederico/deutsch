@@ -65,7 +65,7 @@ German translation of verbs must be in the Infinitiv form, and adjectives and no
 
         friday_extension = f"""
 *** Friday Expansion (New Material) ***
-1. **Additional Sentences:** Provide 2 extra sentences in German for me to translate into Italian. These sentences must introduce new vocabulary, verbs, and grammatical rules not yet present in the Learning Context.
+1. **Additional Sentences:** Provide 2 extra sentences in German for me to translate into Italian. These sentences must introduce new vocabulary and verbs, not yet present in the Learning Context.
 2. **Brief Explanations:** Right after each German sentence, add a concise explanation in Italian covering the new words and grammar rules introduced in that sentence.
 
 *** Context Update Requirement ***
@@ -74,7 +74,7 @@ At the very end of your response, output the exact marker:
 
 Immediately after this marker, output the **complete updated Learning Context** to be saved for future exercises:
 - Start by copying the exact Learning Context provided at the top of this prompt word-for-word.
-- Append the newly introduced vocabulary, verbs, and grammar rules from today's exercise to it.
+- Append the newly introduced vocabulary and verbs from today's exercise to it.
 - Do NOT rewrite, summarize, or omit anything from the original Learning Context—only append the new additions so nothing learned so far is lost.
 """
         return f"{base_prompt.strip()}\n\n{friday_extension.strip()}"
@@ -144,9 +144,9 @@ Esempio di formattazione attesa per una singola frase con errore:
 <blockquote>
 <b>Italiano:</b>  [...]
 </blockquote>
-<b>Tua risposta:</b> [...]
-<b>Correzione:</b>  [...]
-<b>Spiegazione:</b> [...].
+<b><u>Tua risposta:</u></b> [...]
+<b><u>Correzione:</u></b>  [...]
+<b><u>Spiegazione:</u></b> [...].
 """
     @staticmethod
     def correction_study_guide_html(exercise_context: str, student_answer: str, correction_reply: str) -> str:
@@ -226,7 +226,7 @@ Task: Write a German reading text of about 10 lines written in the style of a gr
 Output ONLY the result in the exact structure below, with no introductory text, explanations, or extra commentary:
 
 1. First, output the German text alone (around 10 lines).
-2. Then, leave one blank line and output the same German text where each portion or phrase of text is followed by its Italian translation, formatted for Telegram HTML using <b>...</b> tags for bold emphasis.
+2. Then, leave one blank line and output the same German text where each portion or phrase of text is followed by its Italian translation, formatted for Telegram HTML using <b><i>...</i></b> tags for the Italian transltions.
 
 *** Formatting rules for Telegram HTML: ***
 - Use only Telegram-supported HTML tags, specifically <b>...</b> for bold text (e.g., to highlight key vocabulary or the German segments).
