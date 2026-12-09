@@ -15,6 +15,38 @@ from services.pdf_guide import html_to_pdf_buffer
 
 logger = logging.getLogger(__name__)
 
+# Inputs recognised by on_text_message, as (input, description) pairs.
+# The "?" help reply is built from this list, so keep it in sync with
+# the dispatch branches in register_handlers below.
+SUPPORTED_INPUTS = (
+    ("?", "Mostra questo elenco dei comandi disponibili"),
+    ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
+    ("audio", "Genera l'audio dell'esercizio del giorno"),
+    ("context", "Mostra il contesto attuale di apprendimento (cella A10)"),
+    ("streak", "Mostra la tua streak di giorni consecutivi"),
+    ("text", "Genera un testo di lettura dal contesto attuale"),
+    ("flashcards", "Genera flashcards interattive dal contesto attuale"),
+)
+
+
+def format_supported_inputs() -> str:
+    """Builds the help message listing every input the bot supports."""
+    lines = ["❓ Comandi disponibili:", ""]
+    for cmd, description in SUPPORTED_INPUTS:
+        lines.append(f"• {cmd} — {description}")
+    lines.append("")
+    lines.append(
+        "✍️ Qualsiasi altro testo viene trattato come la soluzione "
+        "all'esercizio del giorno e viene corretto."
+    )
+    return "\n".join(lines)
+
+
+def handle_help_command(bot: TeleBot, chat_id: int | str) -> None:
+    """Handles '?' request: sends the list of supported inputs."""
+    bot.send_message(chat_id, format_supported_inputs())
+
+
 
 def send_long_message(bot: TeleBot, chat_id: int | str, text: str, max_len: int = 4000, parse_mode: str | None = None) -> None:
     """Splits long text messages along newline boundaries to fit Telegram limits."""
@@ -254,6 +286,10 @@ def register_handlers(bot: TeleBot, sheets: SheetsService, gemini: GeminiService
             # logger.warning("Unauthorized message from chat_id %s. Ignoring.", chat_id)
             # bot.reply_to(message, "⛔ Non sei autorizzato ad usare questo bot.")
             # return
+
+        if text == "?" or command in ("/help", "help"):
+            bot.reply_to(message, format_supported_inputs())
+            return
 
         if command in ("ancora", "/ancora"):
             bot.reply_to(message, "🔄 Comando 'ancora' ricevuto. Avvio manuale del task mattutino...")
