@@ -39,3 +39,19 @@ To migrate to a database or another backend:
 2. Return it from `create_default_storage()` in `services/__init__.py`.
 
 Nothing else needs to change.
+
+## Access and plans
+
+Every incoming message is checked by an access service
+(`services/access.py`): given the sender's `chat_id` it returns the
+chat's plan — `free`, `paying`, or `blocked`. Blocked chats get no
+response features at all; free and paying chats can use all current
+features, and paying chats can also use paying-only features.
+
+The default implementation marks every chat as `free`. To change
+the policy, implement `AccessService` and return it from
+`create_default_access_service()` in `services/__init__.py`.
+
+The message `test pay` is a paying-only test feature: paying chats
+get a success message, everyone else gets a message explaining that
+the feature is for paying customers and what their current plan is.

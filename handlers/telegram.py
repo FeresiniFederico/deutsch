@@ -8,6 +8,7 @@ from telebot.types import Message
 from config import settings
 from prompts.templates import Prompts
 from services.storage import StorageService
+from services.access import AccessService, AccessTier, DefaultAccessService
 from services.gemini import GeminiService
 from services.tts import create_audio_buffer
 from state import get_streak, format_streak_message, save_last_run_date
@@ -26,6 +27,7 @@ SUPPORTED_INPUTS = (
     ("streak", "Mostra la tua streak di giorni consecutivi"),
     ("text", "Genera un testo di lettura dal contesto attuale"),
     ("flashcards", "Genera flashcards interattive dal contesto attuale"),
+    ("test pay", "Funzione di prova riservata ai clienti con piano a pagamento"),
 )
 
 
@@ -271,8 +273,32 @@ def handle_student_solution(
             bot.send_message(chat_id, err_msg)
 
 
-def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiService, trigger_morning_task_fn) -> None:
+def handle_test_pay_command(bot: TeleBot, chat_id: int | str, access: AccessService) -> None:
+    """Handles 'test pay': a test feature reserved for paying chats.
+
+    Paying chats get the test feature; any other plan gets a message
+    explaining that the feature is for paying customers and that
+    their current plan is different.
+    """
+    tier = access.get_tier(chat_id)
+    if tier is AccessTier.PAYING:
+        bot.send_message(
+            chat_id,
+            "✅ Test pay riuscito! Il tuo piano è a pagamento: "
+            "questa funzione è attiva per te.",
+        )
+    else:
+        bot.send_message(
+            chat_id,
+            "💳 Questa funzione è riservata ai clienti con piano a pagamento. "
+            f"Il tuo piano attuale è '{tier.value}': passa al piano a pagamento per poterla usare.",
+        )
+
+
+def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiService, trigger_morning_task_fn, access: AccessService | None = None) -> None:
     """Registers message and command routes on the TeleBot instance."""
+    if access is None:
+        access = DefaultAccessService()
 
     @bot.message_handler(func=lambda msg: bool(msg.text and msg.text.strip()))
     def on_text_message(message: Message):
@@ -281,11 +307,14 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         chat_id = message.chat.id
         logger.info("Message received from %s: '%s'", chat_id, text)
 
-        # Auth guard: ignore messages from unauthorized chats
-        # if str(chat_id) not in settings.telegram_allowed_chat_ids:
-            # logger.warning("Unauthorized message from chat_id %s. Ignoring.", chat_id)
-            # bot.reply_to(message, "⛔ Non sei autorizzato ad usare questo bot.")
-            # return
+        # Access guard: the access service decides, from the chat_id,
+        # whether this chat may use the bot at all. Blocked chats get
+        # no feature; free and paying chats continue below.
+        tier = access.get_tier(chat_id)
+        if tier is AccessTier.BLOCKED:
+            logger.warning("Blocked message from chat_id %s. Ignoring.", chat_id)
+            bot.reply_to(message, "⛔ Non sei autorizzato ad usare questo bot.")
+            return
 
         if text == "?" or command in ("/help", "help"):
             bot.reply_to(message, format_supported_inputs())
@@ -334,6 +363,10 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 args=(bot, chat_id, storage, gemini),
                 daemon=True,
             ).start()
+            return
+
+        if command == "test pay":
+            handle_test_pay_command(bot, chat_id, access)
             return
 
         # Default fallback: Treat as a student exercise submission
