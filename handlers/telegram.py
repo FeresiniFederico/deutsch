@@ -9,6 +9,7 @@ from config import settings
 from prompts.templates import Prompts
 from services.storage import StorageService
 from services.access import AccessService, AccessTier, DefaultAccessService
+from services.payment import PaymentService
 from services.gemini import GeminiService
 from services.tts import create_audio_buffer
 from state import get_streak, format_streak_message, save_last_run_date
@@ -271,6 +272,31 @@ def handle_student_solution(
             bot.send_message(chat_id, err_msg, reply_to_message_id=reply_to_message_id)
         else:
             bot.send_message(chat_id, err_msg)
+
+
+def send_payment_request(
+    bot: TeleBot,
+    chat_id: int | str,
+    access: AccessService,
+    payment: PaymentService,
+) -> bool:
+    """Asks a free chat to subscribe, after the daily exercise.
+
+    Returns True when a payment request was sent. Only chats on
+    the ``free`` plan are asked: paying chats already subscribe,
+    and blocked chats get nothing. A payment failure is logged
+    and returns False instead of raising, so a broken checkout
+    never breaks the morning exercise that was just sent.
+    """
+    try:
+        if access.get_tier(chat_id) is not AccessTier.FREE:
+            return False
+        bot.send_message(chat_id, payment.payment_message(chat_id))
+        logger.info("Payment request sent to free chat %s.", chat_id)
+        return True
+    except Exception as e:
+        logger.warning("Failed to send payment request to chat %s: %s", chat_id, e)
+        return False
 
 
 def handle_test_pay_command(bot: TeleBot, chat_id: int | str, access: AccessService) -> None:

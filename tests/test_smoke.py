@@ -28,6 +28,7 @@ class TestBotModules(unittest.TestCase):
             "prompts/templates.py",
             "services/__init__.py",
             "services/access.py",
+            "services/payment.py",
             "services/storage.py",
             "services/sheets.py",
             "services/gemini.py",

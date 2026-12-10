@@ -41,6 +41,20 @@ class Settings:
     # Google GenAI
     gen_api_key: str = os.getenv("GEN_API_KEY", "")
 
+    # Payments (services/payment.py)
+    # PAYMENT_PROVIDER selects the implementation: "fake" (default,
+    # a fake example.com link, no real money) or "stripe" (opt-in
+    # only — see services/payment.py, a webhook endpoint is needed
+    # before Stripe can mark a chat as paying).
+    payment_provider: str = os.getenv("PAYMENT_PROVIDER", "fake").strip().lower()
+    fake_payment_url: str = os.getenv(
+        "FAKE_PAYMENT_URL", "https://example.com/pay/deutsch-monthly"
+    )
+    stripe_api_key: str = os.getenv("STRIPE_API_KEY", "")
+    stripe_price_id: str = os.getenv("STRIPE_PRICE_ID", "")
+    stripe_success_url: str = os.getenv("STRIPE_SUCCESS_URL", "")
+    stripe_cancel_url: str = os.getenv("STRIPE_CANCEL_URL", "")
+
     # Application settings
     timezone: ZoneInfo = ZoneInfo("Europe/Rome")
 

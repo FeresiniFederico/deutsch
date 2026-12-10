@@ -1,6 +1,12 @@
-"""Services package for storage, Gemini LLM, and TTS."""
+"""Services package for storage, access, payments, Gemini LLM, and TTS."""
 from services.storage import StorageService
 from services.access import AccessService, AccessTier, DefaultAccessService
+from services.payment import (
+    FakePaymentService,
+    PaymentCheckout,
+    PaymentService,
+    StripePaymentService,
+)
 from services.sheets import SheetsService, GoogleSheetsStorage
 from services.gemini import GeminiService
 from services.tts import create_audio_buffer
@@ -10,6 +16,12 @@ __all__ = [
     "AccessTier",
     "DefaultAccessService",
     "create_default_access_service",
+    "FakePaymentService",
+    "PaymentCheckout",
+    "PaymentService",
+    "StripePaymentService",
+    "create_default_payment_service",
+    "create_payment_service",
     "StorageService",
     "SheetsService",
     "GoogleSheetsStorage",
@@ -37,3 +49,39 @@ def create_default_access_service() -> AccessService:
     here instead — no other code needs to change.
     """
     return DefaultAccessService()
+
+
+def create_payment_service(provider: str | None = None) -> PaymentService:
+    """Returns the payment service for ``provider``.
+
+    ``"fake"`` (the default) returns :class:`FakePaymentService`,
+    which hands out a fake ``example.com`` checkout link and never
+    takes money. ``"stripe"`` returns :class:`StripePaymentService`;
+    it is opt-in only, because the server cannot yet handle Stripe
+    webhooks — see ``services/payment.py`` before enabling it.
+    An unknown provider raises ``ValueError`` instead of silently
+    falling back to a real payment provider.
+    """
+    from config import settings
+
+    name = (provider if provider is not None else settings.payment_provider).strip().lower()
+    if name == "fake":
+        return FakePaymentService()
+    if name == "stripe":
+        return StripePaymentService()
+    raise ValueError(
+        f"Unknown payment provider: {name!r} (expected 'fake' or 'stripe')"
+    )
+
+
+def create_default_payment_service() -> PaymentService:
+    """Returns the default payment service.
+
+    Today this is always the fake implementation, even if
+    ``PAYMENT_PROVIDER`` is set to something else in the
+    environment: Stripe must be switched on explicitly via
+    ``create_payment_service(provider="stripe")`` (or by changing
+    this function deliberately), never by accident, because the
+    server cannot handle Stripe webhooks yet.
+    """
+    return FakePaymentService()
