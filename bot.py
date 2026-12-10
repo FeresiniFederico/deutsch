@@ -11,13 +11,14 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from config import settings, logger
 from state import get_last_run_date, save_last_run_date
 from prompts import Prompts
-from services import GeminiService, create_default_storage
+from services import GeminiService, create_default_storage, create_default_access_service
 from handlers import register_handlers, send_long_message
 
 # Service instances
 # Storage goes through the StorageService interface; by default this
 # is Google Sheets. Swap the backend in create_default_storage().
 storage_service = create_default_storage()
+access_service = create_default_access_service()
 gemini_service = GeminiService()
 bot = TeleBot(settings.telegram_token)
 
@@ -103,6 +104,7 @@ def main() -> None:
     register_handlers(
         bot=bot,
         storage=storage_service,
+        access=access_service,
         gemini=gemini_service,
         trigger_morning_task_fn=run_morning_task,
     )
