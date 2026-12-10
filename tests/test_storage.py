@@ -26,6 +26,8 @@ class InMemoryStorage(StorageService):
         self._context_entries = []
         self._archived_context = ""
         self._exercise = ""
+        self._streak = (0, 0)
+        self._last_run_date = None
 
     def get_context(self) -> str:
         return self._context_entries[0] if self._context_entries else ""
@@ -45,6 +47,18 @@ class InMemoryStorage(StorageService):
 
     def update_exercise(self, text: str) -> None:
         self._exercise = text
+
+    def get_streak(self) -> tuple[int, int]:
+        return self._streak
+
+    def update_streak(self, streak: int, max_streak: int) -> None:
+        self._streak = (streak, max_streak)
+
+    def get_last_run_date(self) -> str | None:
+        return self._last_run_date
+
+    def update_last_run_date(self, date_str: str) -> None:
+        self._last_run_date = date_str
 
 
 class TestStorageInterface(unittest.TestCase):
@@ -82,6 +96,71 @@ class TestStorageInterface(unittest.TestCase):
 
         storage.update_exercise("Übung 1: ...")
         self.assertEqual(storage.get_exercise(), "Übung 1: ...")
+
+
+class TestStreakAndLastRun(unittest.TestCase):
+    def test_streak_and_last_run_roundtrip(self):
+        storage = InMemoryStorage()
+        self.assertEqual(storage.get_streak(), (0, 0))
+        self.assertIsNone(storage.get_last_run_date())
+
+        storage.update_streak(5, 12)
+        storage.update_last_run_date("2026-11-15")
+        self.assertEqual(storage.get_streak(), (5, 12))
+        self.assertEqual(storage.get_last_run_date(), "2026-11-15")
+
+    def test_state_logic_uses_storage(self):
+        """The streak rules from state.py now run on storage, not a file."""
+        from state import get_last_run_date, get_streak, save_last_run_date
+
+        storage = InMemoryStorage()
+        save_last_run_date(storage, "2026-11-15")
+        self.assertEqual(get_last_run_date(storage), "2026-11-15")
+        self.assertEqual(get_streak(storage), (1, 1))
+
+        save_last_run_date(storage, "2026-11-16")  # consecutive day
+        self.assertEqual(get_streak(storage), (2, 2))
+
+        save_last_run_date(storage, "2026-11-16")  # same day: no change
+        self.assertEqual(get_streak(storage), (2, 2))
+
+        save_last_run_date(storage, "2026-11-20")  # gap: reset, max kept
+        self.assertEqual(get_streak(storage), (1, 2))
+        self.assertEqual(get_last_run_date(storage), "2026-11-20")
+
+
+class TestSheetsStreakAndLastRunCells(unittest.TestCase):
+    """Sheets implementation: streak JSON in E10, last run date in F10."""
+
+    def _service_with_fake_sheet(self, cells):
+        from unittest.mock import MagicMock
+
+        service = SheetsService()
+        ws = MagicMock()
+        ws.acell.side_effect = lambda addr: MagicMock(value=cells.get(addr))
+        ws.update.side_effect = lambda values, addr: cells.__setitem__(addr, values[0][0])
+        service._worksheet = ws
+        return service
+
+    def test_streak_and_last_run_use_e10_and_f10(self):
+        import json
+
+        cells = {}
+        service = self._service_with_fake_sheet(cells)
+        self.assertEqual(service.get_streak(), (0, 0))
+        self.assertIsNone(service.get_last_run_date())
+
+        service.update_streak(5, 12)
+        service.update_last_run_date("2026-11-15")
+
+        self.assertEqual(json.loads(cells["E10"]), {"streak": 5, "max_streak": 12})
+        self.assertEqual(cells["F10"], "2026-11-15")
+        self.assertEqual(service.get_streak(), (5, 12))
+        self.assertEqual(service.get_last_run_date(), "2026-11-15")
+
+    def test_unparseable_streak_cell_returns_zero(self):
+        service = self._service_with_fake_sheet({"E10": "not json"})
+        self.assertEqual(service.get_streak(), (0, 0))
 
 
 if __name__ == "__main__":

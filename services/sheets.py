@@ -6,6 +6,7 @@ This is the default implementation of the storage interface
 from the original Sheets integration; other backends can replace
 it by implementing the same interface.
 """
+import json
 import logging
 import gspread
 from gspread.utils import a1_to_rowcol, rowcol_to_a1
@@ -102,6 +103,39 @@ class SheetsService(StorageService):
         ws.update([[text]], settings.cell_exercise)
         logger.info("Updated cell %s with exercise (length: %d)", settings.cell_exercise, len(text))
 
+
+
+    def get_streak(self) -> tuple[int, int]:
+        """Reads (streak, max_streak) from the JSON stored in cell E10."""
+        ws = self._get_worksheet()
+        val = ws.acell(settings.cell_streak).value
+        if not val:
+            return 0, 0
+        try:
+            data = json.loads(val)
+            return int(data.get("streak", 0)), int(data.get("max_streak", 0))
+        except (ValueError, TypeError, AttributeError) as e:
+            logger.warning("Could not parse streak data in cell %s: %s", settings.cell_streak, e)
+            return 0, 0
+
+    def update_streak(self, streak: int, max_streak: int) -> None:
+        """Writes the streak data as JSON to cell E10."""
+        ws = self._get_worksheet()
+        payload = json.dumps({"streak": streak, "max_streak": max_streak})
+        ws.update([[payload]], settings.cell_streak)
+        logger.info("Updated cell %s with streak data: %s", settings.cell_streak, payload)
+
+    def get_last_run_date(self) -> str | None:
+        """Reads the last daily exercise run date (YYYY-MM-DD) from cell F10."""
+        ws = self._get_worksheet()
+        val = ws.acell(settings.cell_last_run).value
+        return val.strip() if val else None
+
+    def update_last_run_date(self, date_str: str) -> None:
+        """Writes the last daily exercise run date to cell F10."""
+        ws = self._get_worksheet()
+        ws.update([[date_str]], settings.cell_last_run)
+        logger.info("Updated cell %s with last run date: %s", settings.cell_last_run, date_str)
 
 # Descriptive alias: the Google Sheets implementation of the storage
 # interface. Prefer this name in new code that wants to be explicit

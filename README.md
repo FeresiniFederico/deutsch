@@ -27,7 +27,11 @@ interface.
 The default implementation is Google Sheets
 (`services/sheets.py`: `SheetsService`, alias `GoogleSheetsStorage`)
 — context in the block from cell A10 downwards, exercise in cell
-Z10 — and the behaviour is unchanged.
+Z10, streak as JSON in cell E10, and the last daily-exercise run
+date in cell F10 — and the behaviour is unchanged. The streak and
+last-run date used to live in a local `last_run.json` file; they
+are now read and written through the same interface, with the
+streak rules kept in `state.py`.
 
 To migrate to a database or another backend:
 

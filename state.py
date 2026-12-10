@@ -1,52 +1,44 @@
 """
-State management for tracking the last successful daily execution and streak.
+Streak and daily-run logic, on top of the storage service.
+
+This module used to keep its state in a local JSON file
+(``last_run.json``). It no longer touches the filesystem: the streak
+and the last daily-run date are read and written through the
+``StorageService`` interface (Google Sheets by default — streak as
+JSON in cell E10, last run date in cell F10), so they follow the
+storage backend like everything else.
+
+Only the *rules* live here: how a recorded date changes the streak.
 """
-import os
-import json
 import logging
-from datetime import datetime, timedelta
-from config import settings
+from datetime import datetime
+
+from services.storage import StorageService
 
 logger = logging.getLogger(__name__)
 
 
-def _read_state(file_path: str | None = None) -> dict:
-    """Reads the full state dictionary from the state file."""
-    target_path = file_path or settings.state_file
-    if os.path.exists(target_path):
-        try:
-            with open(target_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.warning("Could not read state file %s: %s", target_path, e)
-    return {}
+def get_last_run_date(storage: StorageService) -> str | None:
+    """Reads the last daily exercise run date (YYYY-MM-DD), if any."""
+    return storage.get_last_run_date()
 
 
-def _write_state(data: dict, file_path: str | None = None) -> None:
-    """Writes the full state dictionary to the state file."""
-    target_path = file_path or settings.state_file
-    try:
-        with open(target_path, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-    except Exception as e:
-        logger.error("Error saving state file %s: %s", target_path, e)
+def get_streak(storage: StorageService) -> tuple[int, int]:
+    """Returns (current_streak, max_streak) from storage."""
+    return storage.get_streak()
 
 
-def get_last_run_date(file_path: str | None = None) -> str | None:
-    """Reads the last execution date (YYYY-MM-DD) from the state file."""
-    return _read_state(file_path).get("last_date")
+def save_last_run_date(storage: StorageService, date_str: str) -> None:
+    """Records a daily exercise run on ``date_str`` and updates the streak.
 
+    Streak rules (unchanged from the file-based version):
+    consecutive day extends the streak, same day keeps it, a gap
+    of more than one day resets it to 1, and the first ever run
+    starts it at 1.
+    """
+    old_date_str = storage.get_last_run_date()
+    old_streak, max_streak = storage.get_streak()
 
-def save_last_run_date(date_str: str, file_path: str | None = None) -> None:
-    """Saves the last execution date and updates the streak."""
-    target_path = file_path or settings.state_file
-    state = _read_state(target_path)
-
-    old_date_str = state.get("last_date")
-    old_streak = state.get("streak", 0)
-    max_streak = state.get("max_streak", 0)
-
-    # Calculate new streak
     if old_date_str:
         try:
             old_date = datetime.strptime(old_date_str, "%Y-%m-%d").date()
@@ -54,34 +46,21 @@ def save_last_run_date(date_str: str, file_path: str | None = None) -> None:
             diff = (new_date - old_date).days
 
             if diff == 1:
-                # Consecutive day — extend streak
                 new_streak = old_streak + 1
             elif diff == 0:
-                # Same day — keep streak
                 new_streak = old_streak
             else:
-                # Missed one or more days — reset streak
                 new_streak = 1
         except ValueError:
             new_streak = 1
     else:
-        # First run ever
         new_streak = 1
 
     new_max = max(max_streak, new_streak)
 
-    state["last_date"] = date_str
-    state["streak"] = new_streak
-    state["max_streak"] = new_max
-
-    _write_state(state, target_path)
+    storage.update_last_run_date(date_str)
+    storage.update_streak(new_streak, new_max)
     logger.info("Saved state: date=%s, streak=%d, max_streak=%d", date_str, new_streak, new_max)
-
-
-def get_streak(file_path: str | None = None) -> tuple[int, int]:
-    """Returns (current_streak, max_streak)."""
-    state = _read_state(file_path)
-    return state.get("streak", 0), state.get("max_streak", 0)
 
 
 def format_streak_message(streak: int, max_streak: int) -> str:
