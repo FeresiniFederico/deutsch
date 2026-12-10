@@ -75,17 +75,29 @@ class TestBotModules(unittest.TestCase):
         self.assertGreater(mock_bot.send_message.call_count, 1)
 
     def test_state_management(self):
-        """Verify reading and saving last run date."""
-        with tempfile.NamedTemporaryFile(mode="w+", delete=False) as tmp:
-            tmp_path = tmp.name
+        """Verify reading and saving last run date through storage."""
+        class FakeStorage:
+            """Minimal storage stub for the state logic."""
+            def __init__(self):
+                self._streak = (0, 0)
+                self._last_run_date = None
 
-        try:
-            save_last_run_date("2026-11-15", file_path=tmp_path)
-            read_date = get_last_run_date(file_path=tmp_path)
-            self.assertEqual(read_date, "2026-11-15")
-        finally:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
+            def get_streak(self):
+                return self._streak
+
+            def update_streak(self, streak, max_streak):
+                self._streak = (streak, max_streak)
+
+            def get_last_run_date(self):
+                return self._last_run_date
+
+            def update_last_run_date(self, date_str):
+                self._last_run_date = date_str
+
+        storage = FakeStorage()
+        save_last_run_date(storage, "2026-11-15")
+        read_date = get_last_run_date(storage)
+        self.assertEqual(read_date, "2026-11-15")
 
 
 if __name__ == "__main__":

@@ -42,12 +42,13 @@ class Settings:
     gen_api_key: str = os.getenv("GEN_API_KEY", "")
 
     # Application settings
-    state_file: str = "last_run.json"
     timezone: ZoneInfo = ZoneInfo("Europe/Rome")
 
     # Sheet Cell Coordinates
     cell_context: str = "A10"   # Vocabulary, grammar, learning summary
     cell_exercise: str = "Z10"  # Daily exercise text
+    cell_streak: str = "E10"    # Streak data, as JSON {"streak": n, "max_streak": n}
+    cell_last_run: str = "F10"  # Last daily exercise run date (YYYY-MM-DD)
 
     # LLM Models Fallback List
     gemini_models: tuple = (

@@ -26,6 +26,11 @@ Two kinds of data, in storage-neutral terms:
   continuing downwards until the first empty cell.
 - **Exercise**: the current daily exercise, sent every morning or
   after an ``ancora`` message. In Google Sheets this is cell Z10.
+- **Streak**: the current and maximum consecutive-day streak.
+  In Google Sheets this is stored as JSON in cell E10.
+- **Last run date**: the date (YYYY-MM-DD) of the last daily
+  exercise run, used to run it at most once a day.
+  In Google Sheets this is cell F10.
 """
 from abc import ABC, abstractmethod
 
@@ -83,4 +88,38 @@ class StorageService(ABC):
 
         In Google Sheets: writes ``text`` to cell Z10, replacing any
         previous exercise.
+        """
+
+    # -- Streak ------------------------------------------------------
+
+    @abstractmethod
+    def get_streak(self) -> tuple[int, int]:
+        """Returns (current_streak, max_streak), or (0, 0) when unset.
+
+        In Google Sheets: parsed from the JSON stored in cell E10.
+        """
+
+    @abstractmethod
+    def update_streak(self, streak: int, max_streak: int) -> None:
+        """Stores the current and maximum streak.
+
+        In Google Sheets: writes both values as JSON to cell E10.
+        """
+
+    # -- Daily routine -----------------------------------------------
+
+    @abstractmethod
+    def get_last_run_date(self) -> str | None:
+        """Returns the date (YYYY-MM-DD) of the last daily exercise
+        run, or None when it has never run.
+
+        In Google Sheets: the value of cell F10.
+        """
+
+    @abstractmethod
+    def update_last_run_date(self, date_str: str) -> None:
+        """Stores ``date_str`` (YYYY-MM-DD) as the last daily
+        exercise run date.
+
+        In Google Sheets: writes ``date_str`` to cell F10.
         """

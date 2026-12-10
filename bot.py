@@ -38,7 +38,7 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
 
             if not context_text:
                 logger.info("Context cell %s is empty. Task completed without sending.", settings.cell_context)
-                save_last_run_date(today_str)
+                save_last_run_date(storage_service, today_str)
                 return
 
             # 2. Build dynamic prompt (Friday includes summary update instructions)
@@ -71,7 +71,7 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                 storage_service.update_exercise(gemini_reply)
 
             # Mark today as completed
-            save_last_run_date(today_str)
+            save_last_run_date(storage_service, today_str)
             logger.info("Morning task completed successfully.")
             return
 
@@ -109,7 +109,7 @@ def main() -> None:
 
     now = datetime.now(settings.timezone)
     today = now.strftime("%Y-%m-%d")
-    last_run = get_last_run_date()
+    last_run = get_last_run_date(storage_service)
 
     logger.info("Last recorded run: %s (Today: %s)", last_run, today)
 

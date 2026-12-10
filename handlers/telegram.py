@@ -227,8 +227,8 @@ def handle_student_solution(
         from datetime import datetime
         from config import settings as cfg
         today_str = datetime.now(cfg.timezone).strftime("%Y-%m-%d")
-        save_last_run_date(today_str)
-        streak, max_streak = get_streak()
+        save_last_run_date(storage, today_str)
+        streak, max_streak = get_streak(storage)
         streak_msg = format_streak_message(streak, max_streak)
         if streak_msg:
             bot.send_message(chat_id, streak_msg.strip())
@@ -310,7 +310,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             return
 
         if command in ("streak", "/streak"):
-            streak, max_streak = get_streak()
+            streak, max_streak = get_streak(storage)
             if streak == 0:
                 bot.send_message(chat_id, "📊 Non hai ancora iniziato nessuna streak. Scrivi 'ancora' per fare un esercizio!")
             else:
