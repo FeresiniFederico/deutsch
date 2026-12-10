@@ -55,3 +55,44 @@ the policy, implement `AccessService` and return it from
 The message `test pay` is a paying-only test feature: paying chats
 get a success message, everyone else gets a message explaining that
 the feature is for paying customers and what their current plan is.
+
+## Payments
+
+After the automatic morning exercise is sent, the bot checks the
+chat's plan with the access service and, if the chat is on the
+`free` plan, sends a request to subscribe for **€5/month**.
+Paying chats are never asked, and a payment failure never fails
+the morning exercise — it is logged and the run still completes.
+A manual `ancora` run does not repeat the request.
+
+All payments go through an interface, `PaymentService`
+(`services/payment.py`), which returns a checkout (URL, €5,
+EUR, monthly). Callers (the bot and the handlers) only use that
+interface.
+
+The default implementation is fake (`FakePaymentService`): it
+returns a clearly fake `example.com` checkout link and never
+takes money. It is the default on purpose — `create_default_payment_service()`
+always returns it.
+
+A second implementation uses Stripe (`StripePaymentService`): it
+creates a real Stripe Checkout Session in subscription mode for
+the €5/month price. It is **not** the default and must stay
+opt-in until the server can handle Stripe webhooks: without a
+webhook endpoint there is nothing that turns a completed payment
+into a `paying` tier in the access service, so a Stripe checkout
+today would take money without unlocking anything. The Stripe
+SDK is also imported lazily, so the bot starts fine without it,
+and a missing SDK or missing `STRIPE_API_KEY` / `STRIPE_PRICE_ID`
+raises a clear error only when a checkout is requested.
+
+To enable Stripe later:
+
+1. `pip install stripe` (deliberately not in `requirements.txt`
+   yet) and set `STRIPE_API_KEY`, `STRIPE_PRICE_ID`,
+   `STRIPE_SUCCESS_URL` and `STRIPE_CANCEL_URL`.
+2. Implement a webhook endpoint that listens for Stripe
+   subscription events and updates the chat's tier to `paying`.
+3. Only then switch the bot to it via
+   `create_payment_service(provider="stripe")` in
+   `services/__init__.py` and deploy.

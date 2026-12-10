@@ -11,14 +11,24 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from config import settings, logger
 from state import get_last_run_date, save_last_run_date
 from prompts import Prompts
-from services import GeminiService, create_default_storage, create_default_access_service
-from handlers import register_handlers, send_long_message
+from services import (
+    GeminiService,
+    create_default_access_service,
+    create_default_payment_service,
+    create_default_storage,
+)
+from handlers import register_handlers, send_long_message, send_payment_request
 
 # Service instances
 # Storage goes through the StorageService interface; by default this
 # is Google Sheets. Swap the backend in create_default_storage().
 storage_service = create_default_storage()
 access_service = create_default_access_service()
+# Payment goes through the PaymentService interface; by default this
+# is the fake implementation (a fake checkout link, no real money).
+# Stripe is opt-in only — see services/payment.py — because the
+# server cannot handle Stripe webhooks yet.
+payment_service = create_default_payment_service()
 gemini_service = GeminiService()
 bot = TeleBot(settings.telegram_token)
 
@@ -51,6 +61,7 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
             gemini_reply = gemini_service.generate_content(prompt)
 
             # 4. Handle summary marker
+            exercise_sent = False
             if Prompts.MARKER_SUMMARY in gemini_reply:
                 parts = gemini_reply.split(Prompts.MARKER_SUMMARY, 1)
                 telegram_exercise = parts[0].strip()
@@ -65,11 +76,27 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                     msg = f"🌅{telegram_exercise}"
                     send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
                     storage_service.update_exercise(telegram_exercise)
+                    exercise_sent = True
             else:
                 # Normal exercise flow
                 msg = f"🌅 {gemini_reply}"
                 send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
                 storage_service.update_exercise(gemini_reply)
+                exercise_sent = True
+
+            # 5. After the daily exercise, ask free chats to subscribe
+            # (EUR 5/month). Only for the automatic morning run — a
+            # manual "ancora" run does not repeat the request — and
+            # only when an exercise was actually sent. A payment
+            # failure never fails the morning task: it is logged
+            # inside send_payment_request and the run still completes.
+            if is_auto and exercise_sent:
+                send_payment_request(
+                    bot=bot,
+                    chat_id=target_chat_id,
+                    access=access_service,
+                    payment=payment_service,
+                )
 
             # Mark today as completed
             save_last_run_date(storage_service, today_str)
