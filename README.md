@@ -96,3 +96,18 @@ To enable Stripe later:
 3. Only then switch the bot to it via
    `create_payment_service(provider="stripe")` in
    `services/__init__.py` and deploy.
+
+## Running tests
+
+From the repository root:
+
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests
+# or: pytest tests
+```
+
+Each test file also runs on its own (e.g. `python -m unittest tests.test_help`).
+External libraries are stubbed only when they are not installed
+(`tests/stubs.py`); with the dependencies installed the tests use
+the real libraries.
