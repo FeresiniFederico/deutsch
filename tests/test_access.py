@@ -1,16 +1,23 @@
 """
 Tests for the access (authorization) service and the 'test pay' feature.
 """
+
+import os
 import sys
+
+# Make the repository root importable, then install the shared test
+# stubs (see tests/stubs.py) before importing any production module.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
 import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-# Provide mock stubs for external libraries if not installed in current environment
-for mod in ["telebot", "telebot.types", "gspread", "gspread.utils", "google", "google.genai", "gtts", "weasyprint", "apscheduler", "apscheduler.schedulers", "apscheduler.schedulers.background"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
 
 from services.access import AccessService, AccessTier, DefaultAccessService
 from services import create_default_access_service

@@ -1,14 +1,21 @@
 """
 Tests for the '?' help command in handlers.telegram.
 """
+
+import os
 import sys
+
+# Make the repository root importable, then install the shared test
+# stubs (see tests/stubs.py) before importing any production module.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
 import unittest
 from unittest.mock import MagicMock
 
-# Provide mock stubs for external libraries if not installed in current environment
-for mod in ["telebot", "telebot.types", "gspread", "google", "google.genai", "gtts", "apscheduler", "apscheduler.schedulers", "apscheduler.schedulers.background"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
 
 from handlers.telegram import SUPPORTED_INPUTS, format_supported_inputs, handle_help_command
 

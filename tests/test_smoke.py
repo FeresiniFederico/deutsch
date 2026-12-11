@@ -1,17 +1,23 @@
 """
 Unit and smoke tests for the refactored bot modules.
 """
+
 import os
 import sys
+
+# Make the repository root importable, then install the shared test
+# stubs (see tests/stubs.py) before importing any production module.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
 import unittest
 import tempfile
 import py_compile
 from unittest.mock import MagicMock, patch
 
-# Provide mock stubs for external libraries if not installed in current environment
-for mod in ["telebot", "telebot.types", "gspread", "google", "google.genai", "gtts", "apscheduler", "apscheduler.schedulers", "apscheduler.schedulers.background"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
 
 from prompts import Prompts
 from state import get_last_run_date, save_last_run_date
@@ -33,6 +39,10 @@ class TestBotModules(unittest.TestCase):
             "services/sheets.py",
             "services/gemini.py",
             "services/tts.py",
+            "services/pdf_guide.py",
+            "tests/stubs.py",
+            "tests/conftest.py",
+            "tests/test_stubs.py",
             "handlers/__init__.py",
             "handlers/telegram.py",
             "bot.py",
@@ -45,12 +55,17 @@ class TestBotModules(unittest.TestCase):
         """Verify prompt templates generation and marker inclusion."""
         context = "Vocabolario A2: il cane, il gatto"
         standard_prompt = Prompts.daily_exercise(context=context, is_friday=False)
-        self.assertIn("This is the Exercise to do:", standard_prompt)
+        # The daily prompt was rewritten (historical-inspiration version);
+        # assert on its current stable wording, not the old phrase.
+        self.assertIn("Write a short, coherent paragraph in Italian", standard_prompt)
+        self.assertIn(context, standard_prompt)
         self.assertNotIn(Prompts.MARKER_SUMMARY, standard_prompt)
 
         friday_prompt = Prompts.daily_exercise(context=context, is_friday=True)
         self.assertIn(Prompts.MARKER_SUMMARY, friday_prompt)
-        self.assertIn("ALWAYS UPDATE THE PROVIDED CONTEXT!", friday_prompt)
+        # The Friday expansion was rewritten too: it now asks for a
+        # context update after the marker instead of the old wording.
+        self.assertIn("Context Update Requirement", friday_prompt)
 
         flashcards_prompt = Prompts.flashcards(context=context)
         self.assertIn("<tg-spoiler>", flashcards_prompt)
@@ -59,7 +74,9 @@ class TestBotModules(unittest.TestCase):
         self.assertIn("Translate the Italian text contained in the context above into German", audio_prompt)
 
         corr_prompt = Prompts.exercise_correction(exercise_context="Frase 1", student_answer="Mia risposta")
-        self.assertIn("You are a teacher of German language", corr_prompt)
+        # The correction prompt is now in Italian, not English.
+        self.assertIn("Sei un insegnante di tedesco", corr_prompt)
+        self.assertIn("Mia risposta", corr_prompt)
 
     def test_send_long_message_chunking(self):
         """Verify message chunking respects newline boundaries."""

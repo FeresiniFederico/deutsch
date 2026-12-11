@@ -5,15 +5,22 @@ payment request sent after the morning exercise.
 The fake implementation is the default and must stay that way:
 Stripe is opt-in only until the server can handle its webhooks.
 """
+
+import os
 import sys
+
+# Make the repository root importable, then install the shared test
+# stubs (see tests/stubs.py) before importing any production module.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-# Provide mock stubs for external libraries if not installed in current environment
-for mod in ["telebot", "telebot.types", "gspread", "gspread.utils", "google", "google.genai", "gtts", "weasyprint", "apscheduler", "apscheduler.schedulers", "apscheduler.schedulers.background"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
 
 from services.access import AccessService, AccessTier
 from services.payment import (
