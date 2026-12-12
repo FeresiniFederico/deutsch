@@ -24,7 +24,7 @@ jobs:
 
       - name: Backup current bot on server
         run: |
-          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} << 'EOF'
+          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} 'bash -s' << 'EOF'
             set -e
             cd /home/ubuntu/bot-gemini
             rm -rf backup_rollback
@@ -45,7 +45,7 @@ jobs:
 
       - name: Install Python dependencies in systemd venv
         run: |
-          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} << 'EOF'
+          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} 'bash -s' << 'EOF'
             set -e
             cd /home/ubuntu/bot-gemini
 
@@ -60,7 +60,7 @@ jobs:
 
       - name: Test stability and handle Rollback if needed
         run: |
-          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} << 'EOF'
+          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} 'bash -s' << 'EOF'
             set -e
             cd /home/ubuntu/bot-gemini
 
