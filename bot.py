@@ -1,11 +1,13 @@
 """
 Main entry point for the German Learning Telegram Bot.
 """
+import json
 import time
 import threading
 import logging
 from datetime import datetime
 from telebot import TeleBot
+from telebot.types import Update
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from config import settings, logger
@@ -18,7 +20,9 @@ from services import (
     create_default_storage,
 )
 from handlers import register_handlers, send_long_message, send_payment_request
+from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
+from services.telegram_webhook import TelegramWebhook, resolve_update_mode
 
 # Service instances
 # Storage goes through the StorageService interface; by default this
@@ -91,6 +95,13 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
             # only when an exercise was actually sent. A payment
             # failure never fails the morning task: it is logged
             # inside send_payment_request and the run still completes.
+            # Sending the automatic daily exercise ends any
+            # conversation in progress (a manual "ancora" run does
+            # not — and in conversation mode "ancora" is treated as
+            # a conversation reply anyway).
+            if is_auto and exercise_sent:
+                exit_conversation_for_daily_exercise(storage_service, target_chat_id)
+
             if is_auto and exercise_sent:
                 send_payment_request(
                     bot=bot,
@@ -124,19 +135,31 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                     logger.error("Failed to send error notification on Telegram: %s", tg_err)
 
 
+def dispatch_webhook_update(update: dict) -> None:
+    """Hands one webhook update to the normal TeleBot dispatch.
+
+    Runs in a daemon thread so the HTTP response to Telegram is
+    immediate; the registered handlers (access check, commands,
+    correction flow) are exactly the ones long polling used.
+    """
+
+    def _process() -> None:
+        try:
+            bot.process_new_updates([Update.de_json(json.dumps(update))])
+        except Exception:
+            logger.exception(
+                "Failed processing webhook update %s.", update.get("update_id")
+            )
+
+    threading.Thread(target=_process, daemon=True).start()
+
+
 def main() -> None:
-    """Bootstraps services, registers handlers, and starts scheduler and polling."""
+    """Bootstraps services, registers handlers, and starts scheduler and updates."""
     logger.info("Starting German Learning Bot...")
 
-    # Serve the landing page (services/website/index.html) from this
-    # process, in a daemon thread. A bind failure is logged and
-    # never crashes the bot; WEBSITE_ENABLED=false disables it.
-    website_server = start_website_server(
-        enabled=settings.website_enabled,
-        port=settings.website_port,
-    )
-
-    # Register message routes
+    # Register message routes first, so no webhook delivery can
+    # arrive before the handlers exist.
     register_handlers(
         bot=bot,
         storage=storage_service,
@@ -144,6 +167,42 @@ def main() -> None:
         gemini=gemini_service,
         trigger_morning_task_fn=run_morning_task,
     )
+
+    # Update delivery: long polling by default; webhook only when
+    # TELEGRAM_UPDATE_MODE=webhook and a secret is configured.
+    # Registering the webhook with Telegram (setWebhook) is a
+    # separate, final cutover step — see services/telegram_webhook.py.
+    update_mode = resolve_update_mode(
+        settings.telegram_update_mode, settings.telegram_webhook_secret
+    )
+    webhook = None
+    if update_mode == "webhook":
+        webhook = TelegramWebhook(
+            secret=settings.telegram_webhook_secret,
+            dispatch=dispatch_webhook_update,
+        )
+
+    # Serve the landing page (services/website/index.html) from this
+    # process, in a daemon thread. A bind failure is logged and
+    # never crashes the bot; WEBSITE_ENABLED=false disables it in
+    # polling mode. In webhook mode the same server carries
+    # POST /telegram/webhook, so it always runs.
+    website_server = start_website_server(
+        enabled=settings.website_enabled or webhook is not None,
+        port=settings.website_port,
+        webhook=webhook,
+    )
+    if webhook is not None and website_server is None:
+        # No server means no updates can arrive; polling at least
+        # keeps the bot alive until the bind problem is fixed.
+        # (After setWebhook this needs operator attention: Telegram
+        # will not deliver via getUpdates while a webhook is set.)
+        logger.critical(
+            "Webhook mode but the HTTP server failed to start; "
+            "falling back to long polling."
+        )
+        update_mode = "polling"
+        webhook = None
 
     now = datetime.now(settings.timezone)
     today = now.strftime("%Y-%m-%d")
@@ -165,9 +224,19 @@ def main() -> None:
     scheduler.start()
     logger.info("Scheduler started. Daily task set for 07:00 Europe/Rome.")
 
-    logger.info("Bot listening for Telegram messages (Long Polling)...")
     try:
-        bot.infinity_polling()
+        if update_mode == "webhook":
+            logger.info(
+                "Bot listening for Telegram updates via webhook "
+                "(POST /telegram/webhook on port %s)...",
+                settings.website_port,
+            )
+            # Updates arrive on the HTTP server thread; the main
+            # thread just waits for shutdown.
+            threading.Event().wait()
+        else:
+            logger.info("Bot listening for Telegram messages (Long Polling)...")
+            bot.infinity_polling()
     except (KeyboardInterrupt, SystemExit):
         logger.info("Shutting down bot...")
         stop_website_server(website_server)

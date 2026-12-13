@@ -1,0 +1,280 @@
+"""
+Conversation exercise mode ("conversation" / "stop").
+
+Flow:
+- The user types ``conversation``: the chat's status becomes
+  ``CONVERSATION`` (stored through the storage service; cell K10
+  in Google Sheets) and the stored history is reset (cell J10).
+  Gemini introduces a real-life scenario and a fake person to
+  talk to, then that person's first German sentence is sent as
+  audio with the written sentence + Italian translation hidden
+  in a Telegram spoiler, so the user listens first and can tap
+  to reveal the text.
+- While in conversation mode, every message except
+  ``conversation`` (restart with a new scenario) and ``stop``
+  is a reply in the conversation — including words that are
+  commands outside the mode, such as ``ancora``. Gemini replies
+  as a German teacher correcting the user's sentence, plus the
+  fake person's next sentence as audio with hidden translation.
+- ``stop`` ends the mode. The automatic daily exercise also
+  ends it when it is sent (see bot.run_morning_task); a manual
+  ``ancora`` run does not.
+- Only the last 7 messages are kept in the stored history
+  (enforced by the storage implementations).
+
+History entries are dicts with ``role`` ("scenario", "assistant"
+or "user") and ``text``; assistant entries also carry the
+Italian translation in ``text_it``.
+"""
+import html
+import json
+import logging
+import random
+import re
+
+from prompts.templates import Prompts
+from services.gemini import GeminiService
+from services.storage import CONVERSATION_STATUS, StorageService
+from services.tts import create_audio_buffer
+
+logger = logging.getLogger(__name__)
+
+# Real-life situations Gemini can build a scenario around.
+SCENARIO_HINTS = (
+    "Un caffè a Zurigo: la barista accoglie il cliente al bancone.",
+    "La stazione centrale: un'impiegata aiuta un viaggiatore a comprare un biglietto.",
+    "Un supermercato: un commesso aiuta un cliente che cerca un prodotto.",
+    "Dal medico: la segretaria fissa un appuntamento e chiede i sintomi.",
+    "In ufficio: un collega fa due chiacchiere durante la pausa caffè.",
+    "Una panetteria al mattino: la panettiera prende l'ordinazione.",
+    "Un hotel: il receptionist fa il check-in di un ospite.",
+    "Per strada: un passante dà indicazioni per arrivare alla stazione.",
+    "Un negozio di abbigliamento: una commessa aiuta a scegliere una giacca.",
+    "Al ristorante: il cameriere prende l'ordinazione del cliente.",
+)
+
+_FALLBACK_INTRO = (
+    "🎭 Nuova conversazione! Sei in un caffè a Zurigo e Lena, la "
+    "barista, ti accoglie al bancone. Rispondile in tedesco!"
+)
+_FALLBACK_FIRST_DE = "Guten Morgen! Was darf es sein?"
+_FALLBACK_FIRST_IT = "Buongiorno! Cosa desidera?"
+
+
+def parse_gemini_json(text: str) -> dict | None:
+    """Parses Gemini's JSON answer, tolerating code fences/prose.
+
+    Returns None when no JSON object can be extracted, so callers
+    can fall back gracefully instead of crashing.
+    """
+    if not text:
+        return None
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        data = json.loads(cleaned)
+        return data if isinstance(data, dict) else None
+    except (ValueError, TypeError):
+        pass
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(cleaned[start:end + 1])
+            return data if isinstance(data, dict) else None
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def format_hidden_sentence(german: str, italian: str) -> str:
+    """Written sentence + translation, hidden behind a spoiler."""
+    return (
+        "🎧 Ascolta la frase e rispondi in tedesco. "
+        "Tocca il testo nascosto solo se vuoi leggerla:\n"
+        f"<tg-spoiler>🇩🇪 {html.escape(german)}\n"
+        f"🇮🇹 {html.escape(italian)}</tg-spoiler>"
+    )
+
+
+def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
+    """Sends the German sentence as audio with hidden written version.
+
+    Reuses the existing gTTS mechanism (services.tts). If audio
+    generation/sending fails, the hidden written version is sent
+    as a text message instead, so the conversation never breaks.
+    """
+    caption = format_hidden_sentence(german, italian)
+    try:
+        audio_buf = create_audio_buffer(
+            german, lang="de", filename="conversazione.mp3"
+        )
+        bot.send_audio(chat_id, audio_buf, caption=caption, parse_mode="HTML")
+    except Exception as e:
+        logger.error("Failed to send conversation audio: %s", e)
+        bot.send_message(chat_id, caption, parse_mode="HTML")
+
+
+def _learning_context(storage: StorageService) -> str:
+    try:
+        return storage.get_context() or ""
+    except Exception as e:
+        logger.warning("Could not read learning context: %s", e)
+        return ""
+
+
+def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiService) -> None:
+    """Enters conversation mode: status, scenario intro, first audio sentence.
+
+    Re-typing "conversation" while already in the mode restarts
+    with a new scenario and a fresh history.
+    """
+    try:
+        storage.set_conversation_status(chat_id, CONVERSATION_STATUS)
+        storage.set_conversation_history(chat_id, [])
+
+        prompt = Prompts.conversation_start(
+            context=_learning_context(storage),
+            scenario_hint=random.choice(SCENARIO_HINTS),
+        )
+        data = parse_gemini_json(gemini.generate_content(prompt)) or {}
+
+        intro = str(data.get("scenario_intro_it") or "").strip() or _FALLBACK_INTRO
+        person_name = str(data.get("person_name") or "").strip()
+        person_role = str(data.get("person_role_it") or "").strip()
+        first_de = str(data.get("first_sentence_de") or "").strip() or _FALLBACK_FIRST_DE
+        first_it = str(data.get("first_sentence_it") or "").strip() or _FALLBACK_FIRST_IT
+
+        scenario_text = intro
+        if person_name:
+            scenario_text += f" (Persona: {person_name}"
+            scenario_text += f", {person_role})" if person_role else ")"
+
+        bot.send_message(
+            chat_id,
+            f"🎭 <b>Modalità conversazione</b>\n\n{html.escape(intro)}\n\n"
+            "Rispondi in tedesco ai messaggi audio. "
+            "Scrivi <b>stop</b> quando vuoi uscire dalla conversazione.",
+            parse_mode="HTML",
+        )
+        send_sentence_audio(bot, chat_id, first_de, first_it)
+
+        storage.set_conversation_history(chat_id, [
+            {"role": "scenario", "text": scenario_text},
+            {"role": "assistant", "text": first_de, "text_it": first_it},
+        ])
+        logger.info("Conversation mode started for chat %s.", chat_id)
+    except Exception as e:
+        logger.error("Failed to start conversation for chat %s: %s", chat_id, e)
+        # Do not leave the chat stuck in a mode that never started.
+        try:
+            storage.set_conversation_status(chat_id, "")
+            storage.set_conversation_history(chat_id, [])
+        except Exception:
+            logger.exception("Failed to reset conversation state for chat %s.", chat_id)
+        bot.send_message(
+            chat_id,
+            "⚠️ Non sono riuscito ad avviare la conversazione. Riprova con 'conversation'.",
+        )
+
+
+def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, gemini: GeminiService) -> None:
+    """One conversation turn: teacher correction, then next audio sentence."""
+    try:
+        history = storage.get_conversation_history(chat_id)
+        prompt = Prompts.conversation_reply(
+            context=_learning_context(storage),
+            history_json=json.dumps(history, ensure_ascii=False),
+            student_answer=text,
+        )
+        raw_reply = gemini.generate_content(prompt)
+        data = parse_gemini_json(raw_reply)
+
+        if data is None:
+            # Unparseable answer: send it as the correction and
+            # skip the audio, rather than crashing or staying silent.
+            logger.warning("Unparseable conversation reply from Gemini; sending raw text.")
+            if raw_reply and raw_reply.strip():
+                bot.send_message(chat_id, raw_reply.strip())
+            else:
+                bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta. Riprova!")
+            history = history + [{"role": "user", "text": text}]
+            storage.set_conversation_history(chat_id, history)
+            return
+
+        correction = str(data.get("correction_it") or "").strip()
+        next_de = str(data.get("next_sentence_de") or "").strip()
+        next_it = str(data.get("next_sentence_it") or "").strip()
+
+        if correction:
+            try:
+                bot.send_message(chat_id, correction, parse_mode="HTML")
+            except Exception as e:
+                logger.warning("Correction HTML send failed (%s); plain fallback.", e)
+                bot.send_message(chat_id, correction)
+        if next_de:
+            send_sentence_audio(bot, chat_id, next_de, next_it)
+
+        history = history + [
+            {"role": "user", "text": text},
+            {"role": "assistant", "text": next_de, "text_it": next_it},
+        ]
+        storage.set_conversation_history(chat_id, history)
+    except Exception as e:
+        logger.error("Conversation reply failed for chat %s: %s", chat_id, e)
+        bot.send_message(
+            chat_id,
+            "⚠️ Errore nella conversazione. Riprova, oppure scrivi 'stop' per uscire.",
+        )
+
+
+def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
+    """Handles "stop": leaves conversation mode, or explains there is none.
+
+    Returns True when a conversation was active. History is
+    cleared together with the status, so the next conversation
+    starts clean.
+    """
+    try:
+        active = storage.get_conversation_status(chat_id) == CONVERSATION_STATUS
+    except Exception as e:
+        logger.error("Could not read conversation status for chat %s: %s", chat_id, e)
+        active = False
+    if not active:
+        bot.send_message(
+            chat_id,
+            "💬 Nessuna conversazione attiva. Scrivi 'conversation' per iniziarne una!",
+        )
+        return False
+    storage.set_conversation_status(chat_id, "")
+    storage.set_conversation_history(chat_id, [])
+    bot.send_message(
+        chat_id,
+        "👋 Conversazione terminata. Ottimo lavoro! "
+        "Scrivi 'conversation' quando vuoi fare un'altra chiacchierata in tedesco.",
+    )
+    logger.info("Conversation mode stopped for chat %s.", chat_id)
+    return True
+
+
+def exit_conversation_for_daily_exercise(storage: StorageService, chat_id) -> bool:
+    """Leaves conversation mode because the daily exercise was sent.
+
+    Called by the automatic morning task after the exercise is
+    sent; a manual "ancora" run must not call this. Returns True
+    when the chat was in conversation mode.
+    """
+    try:
+        if storage.get_conversation_status(chat_id) != CONVERSATION_STATUS:
+            return False
+        storage.set_conversation_status(chat_id, "")
+        storage.set_conversation_history(chat_id, [])
+        logger.info(
+            "Conversation mode ended for chat %s: daily exercise sent.", chat_id
+        )
+        return True
+    except Exception as e:
+        logger.error(
+            "Failed to exit conversation mode for chat %s: %s", chat_id, e
+        )
+        return False

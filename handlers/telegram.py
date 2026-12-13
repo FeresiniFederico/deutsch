@@ -7,7 +7,12 @@ from telebot import TeleBot
 from telebot.types import Message
 from config import settings
 from prompts.templates import Prompts
-from services.storage import StorageService
+from services.storage import CONVERSATION_STATUS, StorageService
+from handlers.conversation import (
+    handle_conversation_reply,
+    start_conversation,
+    stop_conversation,
+)
 from services.access import AccessService, AccessTier, DefaultAccessService
 from services.payment import PaymentService
 from services.gemini import GeminiService
@@ -29,6 +34,8 @@ SUPPORTED_INPUTS = (
     ("text", "Genera un testo di lettura dal contesto attuale"),
     ("flashcards", "Genera flashcards interattive dal contesto attuale"),
     ("test pay", "Funzione di prova riservata ai clienti con piano a pagamento"),
+    ("conversation", "Avvia una conversazione in tedesco con una persona finta (audio + testo nascosto)"),
+    ("stop", "Termina la conversazione in corso"),
 )
 
 
@@ -40,7 +47,9 @@ def format_supported_inputs() -> str:
     lines.append("")
     lines.append(
         "✍️ Qualsiasi altro testo viene trattato come la soluzione "
-        "all'esercizio del giorno e viene corretto."
+        "all'esercizio del giorno e viene corretto. In modalità "
+        "conversazione, invece, ogni messaggio è una risposta nella "
+        "conversazione (scrivi 'stop' per uscire)."
     )
     return "\n".join(lines)
 
@@ -340,6 +349,41 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if tier is AccessTier.BLOCKED:
             logger.warning("Blocked message from chat_id %s. Ignoring.", chat_id)
             bot.reply_to(message, "⛔ Non sei autorizzato ad usare questo bot.")
+            return
+
+        # Conversation mode takes precedence over the normal
+        # commands: "conversation" (re)starts it, "stop" ends it,
+        # and any other message — including words that are commands
+        # outside the mode, like "ancora" — is a reply in the
+        # conversation. The daily exercise also ends the mode
+        # (see bot.run_morning_task).
+        if command in ("conversation", "/conversation"):
+            threading.Thread(
+                target=start_conversation,
+                args=(bot, chat_id, storage, gemini),
+                daemon=True,
+            ).start()
+            return
+
+        if command in ("stop", "/stop"):
+            stop_conversation(bot, chat_id, storage)
+            return
+
+        try:
+            in_conversation = (
+                storage.get_conversation_status(chat_id) == CONVERSATION_STATUS
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not read conversation status for chat %s: %s", chat_id, e
+            )
+            in_conversation = False
+        if in_conversation:
+            threading.Thread(
+                target=handle_conversation_reply,
+                args=(bot, chat_id, text, storage, gemini),
+                daemon=True,
+            ).start()
             return
 
         if text == "?" or command in ("/help", "help"):

@@ -11,7 +11,7 @@ import logging
 import gspread
 from gspread.utils import a1_to_rowcol, rowcol_to_a1
 from config import settings
-from services.storage import StorageService
+from services.storage import StorageService, trim_conversation_history
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,67 @@ class SheetsService(StorageService):
         ws = self._get_worksheet()
         ws.update([[date_str]], settings.cell_last_run)
         logger.info("Updated cell %s with last run date: %s", settings.cell_last_run, date_str)
+
+    def get_conversation_status(self, chat_id: int | str) -> str:
+        """Reads the conversation status from cell K10.
+
+        The Sheets backend is single-learner: K10 is a global cell,
+        so ``chat_id`` does not select a different value today. The
+        parameter exists so a future per-chat backend can implement
+        the same interface without caller changes.
+        """
+        ws = self._get_worksheet()
+        val = ws.acell(settings.cell_conversation_status).value
+        return val.strip() if val else ""
+
+    def set_conversation_status(self, chat_id: int | str, status: str) -> None:
+        """Writes the conversation status to cell K10 (empty = not in conversation mode)."""
+        ws = self._get_worksheet()
+        ws.update([[status]], settings.cell_conversation_status)
+        logger.info(
+            "Updated cell %s with conversation status: %r",
+            settings.cell_conversation_status, status,
+        )
+
+    def get_conversation_history(self, chat_id: int | str) -> list[dict]:
+        """Reads the conversation history from the JSON stored in cell J10.
+
+        Returns at most the last 7 messages; an empty or
+        unparseable cell means no history. Like K10, J10 is a
+        single-learner global cell today (see
+        get_conversation_status).
+        """
+        ws = self._get_worksheet()
+        val = ws.acell(settings.cell_conversation_history).value
+        if not val:
+            return []
+        try:
+            data = json.loads(val)
+        except (ValueError, TypeError) as e:
+            logger.warning(
+                "Could not parse conversation history in cell %s: %s",
+                settings.cell_conversation_history, e,
+            )
+            return []
+        if not isinstance(data, list):
+            logger.warning(
+                "Conversation history in cell %s is not a list; ignoring.",
+                settings.cell_conversation_history,
+            )
+            return []
+        messages = [m for m in data if isinstance(m, dict)]
+        return trim_conversation_history(messages)
+
+    def set_conversation_history(self, chat_id: int | str, messages: list[dict]) -> None:
+        """Writes the conversation history as JSON to cell J10, keeping only the last 7 messages."""
+        ws = self._get_worksheet()
+        trimmed = trim_conversation_history(messages)
+        payload = json.dumps(trimmed, ensure_ascii=False)
+        ws.update([[payload]], settings.cell_conversation_history)
+        logger.info(
+            "Updated cell %s with conversation history (%d messages).",
+            settings.cell_conversation_history, len(trimmed),
+        )
 
 # Descriptive alias: the Google Sheets implementation of the storage
 # interface. Prefer this name in new code that wants to be explicit
