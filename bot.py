@@ -20,6 +20,7 @@ from services import (
     create_default_storage,
 )
 from handlers import register_handlers, send_long_message, send_payment_request
+from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
 from services.telegram_webhook import TelegramWebhook, resolve_update_mode
 
@@ -94,6 +95,13 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
             # only when an exercise was actually sent. A payment
             # failure never fails the morning task: it is logged
             # inside send_payment_request and the run still completes.
+            # Sending the automatic daily exercise ends any
+            # conversation in progress (a manual "ancora" run does
+            # not — and in conversation mode "ancora" is treated as
+            # a conversation reply anyway).
+            if is_auto and exercise_sent:
+                exit_conversation_for_daily_exercise(storage_service, target_chat_id)
+
             if is_auto and exercise_sent:
                 send_payment_request(
                     bot=bot,

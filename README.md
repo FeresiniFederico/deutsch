@@ -27,8 +27,10 @@ interface.
 The default implementation is Google Sheets
 (`services/sheets.py`: `SheetsService`, alias `GoogleSheetsStorage`)
 — context in the block from cell A10 downwards, exercise in cell
-Z10, streak as JSON in cell E10, and the last daily-exercise run
-date in cell F10 — and the behaviour is unchanged. The streak and
+Z10, streak as JSON in cell E10, the last daily-exercise run
+date in cell F10, conversation history as JSON in cell J10 and
+conversation status in cell K10 — and the behaviour is
+unchanged. The streak and
 last-run date used to live in a local `last_run.json` file; they
 are now read and written through the same interface, with the
 streak rules kept in `state.py`.
@@ -39,6 +41,38 @@ To migrate to a database or another backend:
 2. Return it from `create_default_storage()` in `services/__init__.py`.
 
 Nothing else needs to change.
+
+## Conversation mode
+
+Typing `conversation` starts a conversation exercise: the
+chat's status becomes `CONVERSATION` (stored through the
+storage service; cell K10 in Google Sheets) and Gemini
+introduces a real-life scenario and a fake person to talk to
+(e.g. a barista in a Zurich café). The person's first German
+sentence arrives as audio, with the written sentence and its
+Italian translation hidden in a Telegram spoiler — listen
+first, tap to reveal if needed.
+
+While in conversation mode, every message is a reply in the
+conversation (including words that are commands outside the
+mode, such as `ancora`); only `conversation` (restart with a
+new scenario) and `stop` (end the mode) are treated as
+commands. Each reply gets a German-teacher correction in
+Italian, then the fake person's next sentence as audio with
+hidden translation. The last 7 messages are kept as history
+through the storage service (cell J10 in Google Sheets, as
+JSON) so Gemini can stay in character.
+
+The mode ends on `stop` or when the automatic daily exercise
+is sent; a manual `ancora` run does not end it. Status and
+history are cleared on exit, so each conversation starts
+clean.
+
+The storage interface is chat_id-aware
+(`get/set_conversation_status`, `get/set_conversation_history`)
+so a future database backend can keep them per chat; the
+Google Sheets cells J10/K10 are single-learner globals, like
+the other cells.
 
 ## Access and plans
 
