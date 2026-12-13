@@ -22,6 +22,24 @@ logging.basicConfig(
 logger = logging.getLogger("deutsch_bot")
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def _env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        logger.warning("Invalid %s=%r; using default %d.", name, value, default)
+        return default
+
+
 @dataclass(frozen=True)
 class Settings:
     # Telegram
@@ -54,6 +72,13 @@ class Settings:
     stripe_price_id: str = os.getenv("STRIPE_PRICE_ID", "")
     stripe_success_url: str = os.getenv("STRIPE_SUCCESS_URL", "")
     stripe_cancel_url: str = os.getenv("STRIPE_CANCEL_URL", "")
+
+    # Landing-page website (services/website.py), served by the
+    # bot process itself. WEBSITE_ENABLED=false disables it;
+    # WEBSITE_PORT defaults to 6767, the load-balancer
+    # backend/health-check port used for the website.
+    website_enabled: bool = _env_bool("WEBSITE_ENABLED", True)
+    website_port: int = _env_int("WEBSITE_PORT", 6767)
 
     # Application settings
     timezone: ZoneInfo = ZoneInfo("Europe/Rome")
