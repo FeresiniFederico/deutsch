@@ -18,6 +18,7 @@ from services import (
     create_default_storage,
 )
 from handlers import register_handlers, send_long_message, send_payment_request
+from services.website import start_website_server, stop_website_server
 
 # Service instances
 # Storage goes through the StorageService interface; by default this
@@ -127,6 +128,14 @@ def main() -> None:
     """Bootstraps services, registers handlers, and starts scheduler and polling."""
     logger.info("Starting German Learning Bot...")
 
+    # Serve the landing page (services/website/index.html) from this
+    # process, in a daemon thread. A bind failure is logged and
+    # never crashes the bot; WEBSITE_ENABLED=false disables it.
+    website_server = start_website_server(
+        enabled=settings.website_enabled,
+        port=settings.website_port,
+    )
+
     # Register message routes
     register_handlers(
         bot=bot,
@@ -161,6 +170,7 @@ def main() -> None:
         bot.infinity_polling()
     except (KeyboardInterrupt, SystemExit):
         logger.info("Shutting down bot...")
+        stop_website_server(website_server)
         scheduler.shutdown()
 
 

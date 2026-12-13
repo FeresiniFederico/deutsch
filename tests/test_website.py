@@ -1,0 +1,122 @@
+"""
+Tests for the landing-page website server (services/website.py).
+
+The bot serves services/website/index.html from its own process at
+startup. A bind failure must never crash the bot, and
+WEBSITE_ENABLED=false disables the server entirely.
+"""
+
+import http.client
+import os
+import sys
+import tempfile
+import unittest
+
+# Make the repository root importable, then install the shared test
+# stubs (see tests/stubs.py) before importing any production module.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
+from services.website import (
+    INDEX_PATH,
+    create_website_server,
+    start_website_server,
+    stop_website_server,
+)
+
+INDEX_BODY = b"<!doctype html><title>Deutsch</title>\n"
+
+
+class WebsiteServerTestCase(unittest.TestCase):
+    def setUp(self):
+        with tempfile.NamedTemporaryFile(
+            "wb", suffix=".html", delete=False
+        ) as tmp:
+            tmp.write(INDEX_BODY)
+            self.index_path = tmp.name
+        self.addCleanup(os.unlink, self.index_path)
+        self.server = start_website_server(
+            enabled=True, host="127.0.0.1", port=0, index_path=self.index_path
+        )
+        self.assertIsNotNone(self.server)
+        self.addCleanup(stop_website_server, self.server)
+        self.port = self.server.server_address[1]
+
+    def request(self, method, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(method, path)
+            response = conn.getresponse()
+            body = response.read()
+            return response.status, dict(response.getheaders()), body
+        finally:
+            conn.close()
+
+    def test_serves_index_at_root(self):
+        status, headers, body = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, INDEX_BODY)
+        self.assertIn("text/html", headers["Content-Type"])
+        self.assertEqual(int(headers["Content-Length"]), len(INDEX_BODY))
+
+    def test_serves_index_at_index_html_and_ignores_query(self):
+        status, _headers, body = self.request("GET", "/index.html?x=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, INDEX_BODY)
+
+    def test_healthz(self):
+        status, headers, body = self.request("GET", "/healthz")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok\n")
+        self.assertIn("text/plain", headers["Content-Type"])
+
+    def test_unknown_path_is_404(self):
+        status, _headers, _body = self.request("GET", "/nope")
+        self.assertEqual(status, 404)
+
+    def test_head_has_headers_but_no_body(self):
+        status, headers, body = self.request("HEAD", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        self.assertEqual(int(headers["Content-Length"]), len(INDEX_BODY))
+
+
+class TestWebsiteStartup(unittest.TestCase):
+    def test_disabled_returns_none(self):
+        self.assertIsNone(start_website_server(enabled=False, port=0))
+
+    def test_bind_failure_returns_none_instead_of_raising(self):
+        # Occupy a port, then try to start on the same port.
+        blocker = create_website_server(host="127.0.0.1", port=0)
+        self.addCleanup(blocker.server_close)
+        taken_port = blocker.server_address[1]
+        with self.assertLogs("deutsch_bot.website", level="ERROR"):
+            server = start_website_server(
+                enabled=True, host="127.0.0.1", port=taken_port
+            )
+        self.assertIsNone(server)
+
+    def test_missing_index_returns_none_instead_of_raising(self):
+        with self.assertLogs("deutsch_bot.website", level="ERROR"):
+            server = start_website_server(
+                enabled=True,
+                host="127.0.0.1",
+                port=0,
+                index_path="/nonexistent/index.html",
+            )
+        self.assertIsNone(server)
+
+    def test_stop_none_is_a_no_op(self):
+        stop_website_server(None)
+
+    def test_bundled_index_exists_and_is_the_landing_page(self):
+        body = INDEX_PATH.read_bytes()
+        self.assertGreater(len(body), 10_000)
+        self.assertIn(b"Deutsch", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

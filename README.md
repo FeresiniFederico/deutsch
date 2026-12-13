@@ -97,6 +97,29 @@ To enable Stripe later:
    `create_payment_service(provider="stripe")` in
    `services/__init__.py` and deploy.
 
+## Website
+
+The landing page (`services/website/index.html`, a single self-contained
+HTML file) is served by the bot process itself
+(`services/website.py`, standard library only): at startup the
+bot starts it in a daemon thread, so every instance running the
+bot can also serve the site behind the load balancer.
+
+- `GET /` (and `/index.html`) — the landing page
+- `GET /healthz` — `200 ok`, for load-balancer health checks
+- anything else — `404`
+
+Configuration via environment:
+
+- `WEBSITE_ENABLED` — set to `false` to disable (default: enabled)
+- `WEBSITE_PORT` — port to bind on `0.0.0.0` (default: `6767`,
+  the load-balancer backend/health-check port for the website)
+
+A failure to bind the port is logged and never crashes the bot:
+Telegram handling continues without the website. Note the host
+firewall still has to allow inbound traffic on the port for the
+load balancer to reach it.
+
 ## Running tests
 
 From the repository root:

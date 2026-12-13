@@ -1,0 +1,827 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Deutsch — Il viaggio di Marco</title>
+<meta name="description" content="Deutsch: impara il tedesco su Telegram, un esercizio ogni mattina. Da «ähm…» a «Guten Morgen!»">
+<style>
+:root{--ink:#17202b;--teal:#0e7c86;--teal-d:#0a5c64;--amber:#f2a541;--red:#c8433c;--cream:#fff3d6;--muted:#5b6a78;--shadow:0 18px 45px rgba(10,25,40,.28)}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:#0d2233;overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font:inherit;cursor:pointer}
+button:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+.chrome{position:fixed;inset:0 0 auto 0;z-index:50;display:flex;align-items:center;gap:12px;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;background:linear-gradient(180deg,rgba(8,20,32,.55),rgba(8,20,32,0));pointer-events:none}
+.logo{font-weight:900;color:#fff;font-size:20px;text-shadow:0 2px 10px rgba(0,0,0,.45)}
+.logo span{color:var(--amber)}
+.dots{display:flex;gap:7px;margin-left:auto;align-items:center}
+.dots i{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.35);transition:all .4s}
+.dots i.on{background:var(--amber);transform:scale(1.35)}
+.dots i.done{background:#7fd1c0}
+#skipBtn{pointer-events:auto;min-height:48px;padding:0 20px;border-radius:999px;border:2px solid rgba(255,255,255,.85);background:rgba(10,25,40,.55);color:#fff;font-weight:800;letter-spacing:.06em;backdrop-filter:blur(4px)}
+#skipBtn:active{transform:scale(.96)}
+#soundBtn{pointer-events:auto;min-width:48px;min-height:48px;border-radius:999px;border:2px solid rgba(255,255,255,.85);background:rgba(10,25,40,.55);color:#fff;font-size:20px;line-height:1;backdrop-filter:blur(4px)}
+#soundBtn:active{transform:scale(.96)}
+#soundBtn[aria-pressed="false"]{opacity:.65}
+.screen{position:absolute;inset:0;display:none;flex-direction:column;overflow:hidden}
+.screen.active{display:flex;animation:fadeIn .55s ease both}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+.scene{position:absolute;inset:0}
+.scene svg{width:100%;height:100%;display:block}
+.panel{position:relative;z-index:5;margin-top:auto;padding:18px 18px calc(20px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center}
+#opening .panel{margin-top:0;padding-top:calc(84px + env(safe-area-inset-top))}
+.opening-copy{background:rgba(8,20,32,.46);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);border:1px solid rgba(255,255,255,.22);border-radius:26px;padding:18px 24px 20px;box-shadow:0 16px 38px rgba(8,20,32,.28);display:flex;flex-direction:column;align-items:center;gap:10px}
+.opening-actions{position:relative;z-index:5;margin-top:auto;padding:18px 18px calc(24px + env(safe-area-inset-bottom));display:flex;justify-content:center}
+h1{font-size:clamp(38px,11vw,72px);line-height:.98;color:#fff;font-weight:900;text-shadow:0 4px 24px rgba(0,0,0,.5)}
+h1 .amber{color:var(--amber)}
+.lede{color:var(--cream);font-size:clamp(16px,4.4vw,21px);font-weight:600;text-shadow:0 2px 12px rgba(0,0,0,.65);max-width:34ch}
+.btn{min-height:56px;padding:0 34px;border-radius:999px;border:0;font-weight:900;font-size:18px;letter-spacing:.03em;transition:transform .15s}
+.btn:active{transform:scale(.96)}
+.btn-primary{background:linear-gradient(180deg,#ffb84d,var(--amber));color:#3a2403;box-shadow:0 10px 26px rgba(242,165,65,.45),inset 0 1px 0 #ffe2ae}
+.btn-ghost{background:rgba(10,25,40,.5);color:#fff;border:2px solid rgba(255,255,255,.8)}
+.btn-teal{background:linear-gradient(180deg,#14a3ad,var(--teal));color:#fff;box-shadow:0 10px 26px rgba(14,124,134,.45)}
+.btn-row{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+.kicker{color:#ffd98a;font-weight:900;letter-spacing:.28em;text-transform:uppercase;font-size:12px;text-shadow:0 2px 8px rgba(0,0,0,.6)}
+#exteriorWrap{transition:transform 1.5s cubic-bezier(.55,.06,.35,1),filter 1.5s ease;transform-origin:64% 74%}
+#exteriorWrap.zooming{transform:scale(3.6);filter:brightness(1.25) saturate(1.1)}
+#doorGlow{transition:opacity 1.2s ease}
+#exteriorWrap.zooming #doorGlow{opacity:.95}
+.flash{position:absolute;inset:0;background:#fff2d8;opacity:0;pointer-events:none;z-index:8;transition:opacity .45s ease}
+.flash.on{opacity:1}
+.bubble{position:relative;z-index:6;background:#fff;color:var(--ink);border-radius:18px;padding:14px 18px;font-size:clamp(17px,4.8vw,22px);font-weight:700;box-shadow:var(--shadow);max-width:min(88vw,520px);animation:pop .45s cubic-bezier(.2,1.6,.4,1) both}
+.bubble small{display:block;font-weight:600;color:var(--muted);font-size:13px;margin-top:4px}
+.bubble::after{content:"";position:absolute;left:44px;bottom:-10px;border:11px solid transparent;border-top-color:#fff;border-bottom:0}
+@keyframes pop{from{opacity:0;transform:translateY(14px) scale(.92)}to{opacity:1;transform:none}}
+.bubble-wrap{position:relative;z-index:6;padding:76px 18px 0;display:flex;justify-content:center}
+.options{display:flex;flex-direction:column;gap:10px;width:min(92vw,520px)}
+.option{min-height:54px;border-radius:16px;border:2px solid rgba(255,255,255,.75);background:rgba(13,34,51,.72);color:#fff;font-size:17px;font-weight:700;padding:10px 16px;text-align:left;backdrop-filter:blur(4px);transition:all .15s}
+.option:hover{border-color:var(--amber)}
+.option:active{transform:scale(.98)}
+.option:disabled{opacity:.55;cursor:default}
+.option.picked{background:var(--red);border-color:#ffb3ab;opacity:1}
+.reaction{color:var(--cream);font-weight:800;font-size:17px;min-height:24px;text-shadow:0 2px 10px rgba(0,0,0,.7)}
+.sweat{animation:sweat 1.1s ease-in infinite}
+.sweat.s2{animation-delay:.35s}.sweat.s3{animation-delay:.7s}
+@keyframes sweat{0%{opacity:0;transform:translateY(0)}30%{opacity:1}100%{opacity:0;transform:translateY(16px)}}
+.steam{animation:steam 2.6s ease-in-out infinite}
+.steam.s2{animation-delay:1.2s}
+@keyframes steam{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:.8;transform:translateY(-5px)}}
+.bob{animation:bob 3.2s ease-in-out infinite}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+.carousel{width:min(94vw,560px);background:rgba(255,248,236,.97);border-radius:24px;box-shadow:var(--shadow);padding:20px 20px 14px;text-align:left;position:relative;overflow:hidden}
+.slide{display:none}
+.slide.on{display:block;animation:slideIn .45s ease both}
+@keyframes slideIn{from{opacity:0;transform:translateX(26px)}to{opacity:1;transform:none}}
+.slide h2{font-size:clamp(22px,6vw,30px);line-height:1.12;margin-bottom:6px}
+.slide h2 em{color:var(--teal);font-style:normal}
+.slide p{color:#3c4a57;font-size:16px;line-height:1.45;margin-bottom:12px}
+.mini-chat{display:flex;flex-direction:column;gap:7px;background:#e7f2f1;border-radius:16px;padding:12px}
+.msg{max-width:86%;padding:9px 13px;border-radius:15px;font-size:14.5px;line-height:1.4}
+.msg.bot{background:#fff;align-self:flex-start;border-bottom-left-radius:5px;box-shadow:0 2px 6px rgba(0,0,0,.08)}
+.msg.me{background:#cdeee6;align-self:flex-end;border-bottom-right-radius:5px}
+.msg b{color:var(--teal-d)}
+.msg .bad{color:var(--red);text-decoration:line-through}
+.msg .good{color:#177245;font-weight:800}
+.car-nav{display:flex;align-items:center;gap:10px;margin-top:14px}
+.car-btn{width:48px;height:48px;border-radius:50%;border:2px solid #d8e2e0;background:#fff;font-size:20px;font-weight:900;color:var(--teal-d);flex:none}
+.car-dots{display:flex;gap:6px;margin:0 auto}
+.car-dots i{width:8px;height:8px;border-radius:50%;background:#cfdcd9;transition:all .3s}
+.car-dots i.on{background:var(--teal);transform:scale(1.4)}
+.progress{position:absolute;top:0;left:0;height:4px;background:var(--amber);width:0}
+.progress.run{transition:width 4.2s linear;width:100%}
+#main{overflow-y:auto;background:linear-gradient(180deg,#0d2f3a,#0e7c86 55%,#0a5c64);-webkit-overflow-scrolling:touch}
+.main-inner{max-width:680px;margin:0 auto;padding:84px 18px calc(34px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:18px;align-items:center;text-align:center;width:100%}
+.main-inner h2{color:#fff;font-size:clamp(30px,8.5vw,46px);line-height:1.05;font-weight:900}
+.main-inner h2 .amber{color:var(--amber)}
+.main-inner .sub{color:#d9f2ef;font-size:17px;line-height:1.5;max-width:46ch}
+.phone{width:min(92vw,380px);background:#10161d;border-radius:38px;padding:12px;box-shadow:var(--shadow)}
+.phone-screen{background:#e9f4f2;border-radius:28px;overflow:hidden;text-align:left}
+.phone-head{background:var(--teal);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:10px}
+.avatar{width:38px;height:38px;border-radius:50%;background:var(--amber);display:grid;place-items:center;font-weight:900;color:#3a2403;font-size:18px;flex:none}
+.phone-head b{font-size:16px;display:block;line-height:1.15}
+.phone-head small{opacity:.85;font-size:12px}
+.chat{padding:14px 12px;display:flex;flex-direction:column;gap:8px;min-height:252px}
+.chat .msg{font-size:14.5px;animation:pop .35s ease both}
+.verbs{display:flex;flex-wrap:wrap;gap:9px;justify-content:center;width:min(94vw,560px)}
+.verb{min-height:50px;padding:0 18px;border-radius:14px;border:2px solid rgba(255,255,255,.5);background:rgba(8,32,40,.55);color:#fff;font-weight:800;font-size:16px;transition:all .15s}
+.verb:active{transform:scale(.95)}
+.verb.on{background:var(--amber);border-color:#ffe2ae;color:#3a2403}
+.price-card{width:min(94vw,520px);background:rgba(255,248,236,.98);border-radius:24px;padding:22px;box-shadow:var(--shadow)}
+.price-card .price{font-size:44px;font-weight:900}
+.price-card .price small{font-size:17px;color:var(--muted);font-weight:700}
+.price-card p{color:#3c4a57;line-height:1.5;margin:6px 0 14px}
+.note{color:#bfe6e1;font-size:13.5px;line-height:1.55;max-width:52ch}
+.replay{background:none;border:0;color:#ffd98a;font-weight:800;font-size:16px;min-height:48px;text-decoration:underline;text-underline-offset:4px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media (min-width:760px){.panel{padding-bottom:44px}.bubble-wrap{padding-top:92px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001s!important;transition-duration:.001s!important}#exteriorWrap{transition:none}}
+</style>
+</head>
+<body>
+<header class="chrome">
+  <div class="logo">Deutsch<span>.</span></div>
+  <nav class="dots" aria-label="Progresso del viaggio"><i id="dot0" class="on"></i><i id="dot1"></i><i id="dot2"></i><i id="dot3"></i></nav>
+  <button id="soundBtn" type="button" aria-pressed="true" aria-label="Audio attivo: tocca per silenziare" title="Audio on/off">🔊</button>
+  <button id="skipBtn" type="button">Salta ⏭</button>
+</header>
+<div class="sr-only" aria-live="polite" id="live"></div>
+
+<!-- 1 · ESTERNO DEL BAR -->
+<section class="screen active" id="opening" aria-label="Esterno di un caffè a Zurigo">
+  <div class="scene" id="exteriorWrap">
+  <svg viewBox="0 0 800 1000" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Esterno di un caffè zurighese al mattino">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8ec9e8"/><stop offset=".55" stop-color="#cfe9f5"/><stop offset="1" stop-color="#fdeecb"/></linearGradient>
+      <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe9b0"/><stop offset="1" stop-color="#f7b955"/></linearGradient>
+    </defs>
+    <rect width="800" height="1000" fill="url(#sky)"/>
+    <circle cx="668" cy="118" r="46" fill="#ffd166"/><circle cx="668" cy="118" r="66" fill="#ffd166" opacity=".25"/>
+    <path d="M0 330 L120 215 L210 300 L320 190 L430 305 L540 225 L650 315 L800 230 L800 430 L0 430Z" fill="#a9c6d8"/>
+    <path d="M320 190 L362 232 L338 244 L318 226 L298 240Z" fill="#fff"/>
+    <path d="M120 215 L150 248 L128 258 L108 242 L92 252Z" fill="#fff"/>
+    <rect x="-10" y="360" width="150" height="430" fill="#cbb59b"/>
+    <rect x="650" y="340" width="165" height="450" fill="#b7a58e"/>
+    <g fill="#5d7183" opacity=".75">
+      <rect x="22" y="400" width="34" height="48"/><rect x="76" y="400" width="34" height="48"/>
+      <rect x="22" y="490" width="34" height="48"/><rect x="76" y="490" width="34" height="48"/>
+      <rect x="685" y="385" width="34" height="48"/><rect x="740" y="385" width="34" height="48"/>
+      <rect x="685" y="475" width="34" height="48"/><rect x="740" y="475" width="34" height="48"/>
+    </g>
+    <rect x="140" y="330" width="520" height="460" fill="#f3e3c3"/>
+    <rect x="140" y="330" width="520" height="26" fill="#8a5a3b"/>
+    <rect x="140" y="356" width="520" height="10" fill="#d9bd8f"/>
+    <g>
+      <rect x="185" y="392" width="76" height="104" rx="6" fill="#7d94a6"/>
+      <rect x="362" y="392" width="76" height="104" rx="6" fill="#7d94a6"/>
+      <rect x="539" y="392" width="76" height="104" rx="6" fill="#7d94a6"/>
+      <g stroke="#f3e3c3" stroke-width="6"><path d="M223 392v104M185 444h76M400 392v104M362 444h76M577 392v104M539 444h76"/></g>
+      <g fill="#c8433c"><rect x="178" y="496" width="90" height="14" rx="4"/><rect x="355" y="496" width="90" height="14" rx="4"/><rect x="532" y="496" width="90" height="14" rx="4"/></g>
+      <g fill="#e86a92"><circle cx="200" cy="492" r="7"/><circle cx="228" cy="490" r="7"/><circle cx="252" cy="492" r="7"/><circle cx="378" cy="492" r="7"/><circle cx="406" cy="490" r="7"/><circle cx="430" cy="492" r="7"/><circle cx="555" cy="492" r="7"/><circle cx="583" cy="490" r="7"/><circle cx="607" cy="492" r="7"/></g>
+    </g>
+    <rect x="248" y="528" width="304" height="56" rx="10" fill="#173f35"/>
+    <text x="400" y="566" text-anchor="middle" font-family="Georgia,serif" font-size="34" letter-spacing="6" fill="#ffd98a">CAFÉ · ZÜRICH</text>
+    <path d="M168 640 L632 640 L664 700 L136 700Z" fill="#0e7c86"/>
+    <path d="M232 640 L282 640 L292 700 L222 700Z M362 640 L412 640 L416 700 L356 700Z M492 640 L542 640 L548 700 L486 700Z" fill="#fff3d6" opacity=".9"/>
+    <path d="M136 700 q33 20 66 0 q33 20 66 0 q33 20 66 0 q33 20 66 0 q33 20 66 0 q33 20 66 0 q33 20 66 0 q33 20 66 0" fill="#0a5c64"/>
+    <rect x="178" y="706" width="196" height="150" rx="8" fill="url(#glass)"/>
+    <rect x="178" y="706" width="196" height="150" rx="8" fill="none" stroke="#8a5a3b" stroke-width="8"/>
+    <path d="M276 706v150" stroke="#8a5a3b" stroke-width="7"/>
+    <path d="M212 812 q26-26 52 0 q-26 12-52 0Z" fill="#d98e3b"/>
+    <path d="M292 812 q26-26 52 0 q-26 12-52 0Z" fill="#c97e2c"/>
+    <rect x="200" y="820" width="152" height="8" rx="4" fill="#8a5a3b"/>
+    <circle cx="238" cy="762" r="17" fill="#fff"/><path d="M255 756 q18 4 0 16" fill="none" stroke="#fff" stroke-width="6"/>
+    <path class="steam" d="M232 736 q6-12 0-22" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <path class="steam s2" d="M248 736 q6-12 0-22" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <rect x="452" y="700" width="128" height="186" rx="8" fill="#5d3a22"/>
+    <rect x="466" y="714" width="100" height="104" rx="6" fill="url(#glass)"/>
+    <rect id="doorGlow" x="452" y="700" width="128" height="186" rx="8" fill="#ffdf9e" opacity="0"/>
+    <circle cx="560" cy="806" r="7" fill="#ffd166"/>
+    <rect x="486" y="838" width="60" height="30" rx="4" fill="#173f35"/>
+    <text x="516" y="859" text-anchor="middle" font-size="17" font-weight="700" fill="#ffd98a">OFFEN</text>
+    <g><rect x="612" y="806" width="8" height="62" fill="#44515c"/><ellipse cx="616" cy="802" rx="42" ry="9" fill="#fff"/><rect x="600" y="778" width="24" height="20" rx="4" fill="#c8433c"/></g>
+    <rect x="0" y="886" width="800" height="114" fill="#77828c"/>
+    <rect x="0" y="886" width="800" height="14" fill="#9aa6ae"/>
+    <path d="M0 952 h800" stroke="#e8edf0" stroke-width="5" stroke-dasharray="42 30"/>
+    <path d="M0 922 h800 M0 982 h800" stroke="#5d6a73" stroke-width="4"/>
+    <g class="bob">
+      <ellipse cx="408" cy="900" rx="30" ry="7" fill="#000" opacity=".18"/>
+      <path d="M392 900 v-52 M424 900 v-52" stroke="#2e4a63" stroke-width="15" stroke-linecap="round"/>
+      <path d="M382 852 q26-14 52 0 l6-58 q-32-16-64 0Z" fill="#c8433c"/>
+      <circle cx="408" cy="762" r="27" fill="#f2c29b"/>
+      <path d="M381 758 q4-30 27-30 q24 0 27 28 q-14-14-27-13 q-14 0-27 15Z" fill="#4a2f22"/>
+      <circle cx="398" cy="764" r="3.2" fill="#17202b"/><circle cx="418" cy="764" r="3.2" fill="#17202b"/>
+      <path d="M400 780 q8-5 16 0" stroke="#17202b" stroke-width="3.4" fill="none" stroke-linecap="round"/>
+      <path d="M382 806 q-22 16-18 40 M434 806 q20 10 26-8" stroke="#c8433c" stroke-width="13" fill="none" stroke-linecap="round"/>
+      <text x="452" y="738" font-family="Georgia,serif" font-size="30" font-style="italic" fill="#33566e">ähm…</text>
+    </g>
+  </svg>
+  </div>
+  <div class="flash" id="flash"></div>
+  <div class="panel">
+    <div class="opening-copy">
+      <div class="kicker">Zurigo · ore 7:42</div>
+      <h1>Deutsch<span class="amber">.</span></h1>
+      <p class="lede">Da «ähm…» a «Guten Morgen!» — il viaggio di Marco, in un minuto.</p>
+    </div>
+  </div>
+  <div class="opening-actions">
+    <div class="btn-row">
+      <button class="btn btn-primary" id="startBtn" type="button">▶ Comincia</button>
+      <button class="btn btn-ghost" id="skipBtn2" type="button">Salta</button>
+    </div>
+  </div>
+</section>
+
+<!-- 2 · INTERNO: IL BANCONE -->
+<section class="screen" id="cafe" aria-label="Dentro il caffè, al bancone">
+  <div class="scene">
+  <svg viewBox="0 0 800 1000" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Marco al bancone, imbarazzato davanti alla barista">
+    <defs><linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7e8cd"/><stop offset="1" stop-color="#ecd3a8"/></linearGradient></defs>
+    <rect width="800" height="1000" fill="url(#wall)"/>
+    <rect x="52" y="120" width="250" height="300" rx="12" fill="#bfe0ef"/>
+    <path d="M52 330 L150 250 L230 315 L302 262 L302 420 L52 420Z" fill="#a9c6d8"/>
+    <rect x="86" y="338" width="170" height="52" rx="12" fill="#0e7c86"/>
+    <g fill="#eaf7fb"><rect x="98" y="350" width="28" height="24" rx="4"/><rect x="136" y="350" width="28" height="24" rx="4"/><rect x="174" y="350" width="28" height="24" rx="4"/><rect x="212" y="350" width="28" height="24" rx="4"/></g>
+    <rect x="52" y="120" width="250" height="300" rx="12" fill="none" stroke="#8a5a3b" stroke-width="12"/>
+    <path d="M177 120v300" stroke="#8a5a3b" stroke-width="9"/>
+    <rect x="470" y="110" width="278" height="220" rx="12" fill="#22303c"/>
+    <text x="609" y="162" text-anchor="middle" font-family="Georgia,serif" font-size="30" letter-spacing="4" fill="#ffd98a">MENÜ</text>
+    <g font-family="Georgia,serif" font-size="24" fill="#f3ead8">
+      <text x="500" y="212">Kaffee</text><text x="718" y="212" text-anchor="end">4.50</text>
+      <text x="500" y="256">Gipfeli</text><text x="718" y="256" text-anchor="end">2.80</text>
+      <text x="500" y="300">Birchermüesli</text><text x="718" y="300" text-anchor="end">7.50</text>
+    </g>
+    <rect x="352" y="392" width="396" height="12" rx="6" fill="#8a5a3b"/>
+    <g><rect x="380" y="356" width="34" height="36" rx="6" fill="#c8433c"/><rect x="432" y="356" width="34" height="36" rx="6" fill="#0e7c86"/><rect x="484" y="356" width="34" height="36" rx="6" fill="#f2a541"/><rect x="660" y="356" width="34" height="36" rx="6" fill="#7a9e43"/></g>
+    <g>
+      <path d="M540 640 q70-30 140 0 l10-120 q-80-34-160 0Z" fill="#173f35"/>
+      <path d="M575 640 l12-104 h46 l12 104Z" fill="#fff3d6"/>
+      <circle cx="610" cy="462" r="46" fill="#e8a87c"/>
+      <path d="M564 456 q2-52 46-52 q45 0 46 50 q-22-26-46-25 q-25 0-46 27Z" fill="#2c211b"/>
+      <circle cx="610" cy="404" r="17" fill="#2c211b"/>
+      <circle cx="593" cy="466" r="4.4" fill="#17202b"/><circle cx="627" cy="466" r="4.4" fill="#17202b"/>
+      <path d="M594 488 q16 12 32 0" stroke="#17202b" stroke-width="4.4" fill="none" stroke-linecap="round"/>
+      <circle cx="574" cy="484" r="8" fill="#f0a08a" opacity=".7"/><circle cx="646" cy="484" r="8" fill="#f0a08a" opacity=".7"/>
+      <path d="M548 560 q-44 22-40 66 M672 560 q40 14 52-16" stroke="#173f35" stroke-width="24" fill="none" stroke-linecap="round"/>
+    </g>
+    <rect x="40" y="640" width="720" height="34" rx="10" fill="#8a5a3b"/>
+    <rect x="64" y="674" width="672" height="240" fill="#6e452a"/>
+    <g stroke="#5d3a22" stroke-width="7"><path d="M190 674v240M330 674v240M470 674v240M610 674v240"/></g>
+    <rect x="92" y="520" width="270" height="122" rx="14" fill="#dff2f7" opacity=".82"/>
+    <rect x="92" y="520" width="270" height="122" rx="14" fill="none" stroke="#b9d6de" stroke-width="7"/>
+    <path d="M120 606 q30-32 60 0 q-30 14-60 0Z" fill="#d98e3b"/>
+    <path d="M196 606 q30-32 60 0 q-30 14-60 0Z" fill="#c97e2c"/>
+    <path d="M272 606 q30-32 60 0 q-30 14-60 0Z" fill="#e2a04c"/>
+    <rect x="108" y="616" width="238" height="9" rx="4" fill="#8a5a3b"/>
+    <g>
+      <ellipse cx="618" cy="978" rx="86" ry="14" fill="#000" opacity=".16"/>
+      <path d="M584 980 v-110 M656 980 v-110" stroke="#2e4a63" stroke-width="30" stroke-linecap="round"/>
+      <path d="M552 884 q68-30 136 0 l12-128 q-80-36-160 0Z" fill="#c8433c"/>
+      <circle cx="620" cy="686" r="56" fill="#f2c29b"/>
+      <path d="M564 678 q6-62 56-62 q52 0 56 58 q-28-30-56-28 q-30 0-56 32Z" fill="#4a2f22"/>
+      <circle cx="598" cy="690" r="5" fill="#17202b"/><circle cx="642" cy="690" r="5" fill="#17202b"/>
+      <path d="M584 668 q14-8 28-2 M628 666 q14-6 28 2" stroke="#4a2f22" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <path d="M602 722 q18-10 36 0" stroke="#17202b" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <circle cx="574" cy="712" r="11" fill="#f0a08a" opacity=".85"/><circle cx="666" cy="712" r="11" fill="#f0a08a" opacity=".85"/>
+      <path d="M560 792 q-46 30-38 78 M682 792 q42 18 58-20" stroke="#c8433c" stroke-width="27" fill="none" stroke-linecap="round"/>
+      <g fill="#57b6e8">
+        <path class="sweat" d="M548 656 q10 16 0 24 q-10-8 0-24Z"/>
+        <path class="sweat s2" d="M694 648 q10 16 0 24 q-10-8 0-24Z"/>
+        <path class="sweat s3" d="M620 606 q10 16 0 24 q-10-8 0-24Z"/>
+      </g>
+    </g>
+    <rect x="0" y="914" width="800" height="86" fill="#d9bd8f"/>
+  </svg>
+  </div>
+  <div class="bubble-wrap">
+    <div class="bubble">Guten Morgen! Was darf es sein?
+      <small>«Buongiorno! Cosa posso darle?» — e Marco capisce… quasi.</small>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="reaction" id="cafeReaction" aria-live="polite">Scegli la risposta di Marco:</div>
+    <div class="options" id="cafeOptions">
+      <button class="option" type="button" data-say="Ja, danke. Ich bin ein Gipfeli." data-r="La barista sbatte le palpebre. Marco è, ufficialmente, un croissant. 🥐">«Ja, danke. Ich bin ein Gipfeli.»</button>
+      <button class="option" type="button" data-say="Ich habe gestern morgen… ähm…" data-r="Silenzio. Da qualche parte passa un tram. Marco vorrebbe salirci. 🚋">«Ich habe gestern morgen… ähm…»</button>
+      <button class="option" type="button" data-say="Ähm…" data-r="Indicare funziona. Conversare è un altro livello. 🎮">👉 Indicare il Gipfeli in silenzio</button>
+    </div>
+  </div>
+</section>
+
+<!-- 3 · DIVANO: LE SLIDES CHE VENDONO L'APP -->
+<section class="screen" id="couch" aria-label="Marco sul divano impara con Deutsch">
+  <div class="scene">
+  <svg viewBox="0 0 800 1000" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Marco rilassato sul divano di casa usa Deutsch sul telefono">
+    <defs><linearGradient id="eve" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b4a73"/><stop offset="1" stop-color="#e8956d"/></linearGradient></defs>
+    <rect width="800" height="1000" fill="#33475e"/>
+    <rect x="0" y="760" width="800" height="240" fill="#26384c"/>
+    <!-- evening window -->
+    <rect x="70" y="110" width="300" height="360" rx="14" fill="url(#eve)"/>
+    <circle cx="300" cy="180" r="30" fill="#fff3d6"/>
+    <path d="M70 380 L160 300 L240 365 L320 295 L370 345 L370 470 L70 470Z" fill="#22364e"/>
+    <g fill="#ffd98a"><rect x="120" y="400" width="16" height="20"/><rect x="180" y="420" width="16" height="20"/><rect x="262" y="398" width="16" height="20"/><rect x="318" y="428" width="16" height="20"/></g>
+    <rect x="70" y="110" width="300" height="360" rx="14" fill="none" stroke="#1d2c3d" stroke-width="14"/>
+    <path d="M220 110v360" stroke="#1d2c3d" stroke-width="10"/>
+    <!-- picture -->
+    <rect x="470" y="130" width="230" height="150" rx="10" fill="#f3e3c3"/>
+    <path d="M492 252 L560 180 L615 232 L655 196 L682 252Z" fill="#7a9e43"/>
+    <circle cx="648" cy="168" r="18" fill="#f2a541"/>
+    <rect x="470" y="130" width="230" height="150" rx="10" fill="none" stroke="#8a5a3b" stroke-width="10"/>
+    <!-- lamp -->
+    <path d="M712 760 v-300" stroke="#1d2c3d" stroke-width="12"/>
+    <path d="M662 462 L762 462 L738 372 L686 372Z" fill="#ffd98a"/>
+    <circle cx="712" cy="440" r="86" fill="#ffd98a" opacity=".16"/>
+    <!-- plant -->
+    <path d="M96 760 q-6-90-44-128 M96 760 q4-104 44-146 M96 760 q0-80-6-150" stroke="#4e7d4a" stroke-width="11" fill="none" stroke-linecap="round"/>
+    <path d="M58 760 h76 l-10 66 h-56Z" fill="#c8433c"/>
+    <!-- couch -->
+    <rect x="150" y="560" width="500" height="190" rx="42" fill="#0e7c86"/>
+    <rect x="150" y="560" width="500" height="70" rx="35" fill="#0a5c64"/>
+    <rect x="122" y="640" width="86" height="150" rx="38" fill="#0a5c64"/>
+    <rect x="592" y="640" width="86" height="150" rx="38" fill="#0a5c64"/>
+    <rect x="196" y="690" width="190" height="66" rx="24" fill="#12a0ab"/>
+    <rect x="406" y="690" width="190" height="66" rx="24" fill="#12a0ab"/>
+    <rect x="196" y="600" width="86" height="86" rx="20" fill="#f2a541" transform="rotate(-8 239 643)"/>
+    <!-- Marco relaxed, phone in hand -->
+    <g>
+      <path d="M330 700 q90 26 190 6 l66 44" stroke="#2e4a63" stroke-width="34" fill="none" stroke-linecap="round"/>
+      <path d="M300 706 q84 40 176 30" stroke="#3a5c7a" stroke-width="32" fill="none" stroke-linecap="round"/>
+      <path d="M268 700 q-14-104 44-140 q52-28 96 6 q30 52 6 134Z" fill="#c8433c"/>
+      <circle cx="352" cy="512" r="52" fill="#f2c29b"/>
+      <path d="M300 504 q6-58 52-58 q50 0 52 54 q-26-28-52-26 q-28 0-52 30Z" fill="#4a2f22"/>
+      <circle cx="332" cy="516" r="4.8" fill="#17202b"/><circle cx="372" cy="516" r="4.8" fill="#17202b"/>
+      <path d="M334 544 q18 14 38 2" stroke="#17202b" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <circle cx="310" cy="538" r="10" fill="#f0a08a" opacity=".8"/><circle cx="394" cy="538" r="10" fill="#f0a08a" opacity=".8"/>
+      <path d="M398 606 q58 26 92 4" stroke="#c8433c" stroke-width="27" fill="none" stroke-linecap="round"/>
+      <g transform="rotate(14 512 596)">
+        <rect x="486" y="540" width="54" height="104" rx="12" fill="#10161d"/>
+        <rect x="493" y="552" width="40" height="74" rx="7" fill="#bfeee6"/>
+        <rect x="499" y="562" width="28" height="9" rx="4" fill="#0e7c86"/>
+        <rect x="499" y="578" width="28" height="9" rx="4" fill="#fff"/>
+        <rect x="499" y="594" width="20" height="9" rx="4" fill="#f2a541"/>
+      </g>
+      <circle cx="512" cy="592" r="70" fill="#bfeee6" opacity=".14"/>
+    </g>
+    <!-- cat asleep -->
+    <g><ellipse cx="566" cy="726" rx="44" ry="20" fill="#44515c"/><circle cx="606" cy="714" r="17" fill="#44515c"/><path d="M596 702 l-4-14 14 8 M612 700 l4-14 10 12" fill="#44515c"/><path d="M524 722 q-26-4-30-26" stroke="#44515c" stroke-width="10" fill="none" stroke-linecap="round"/><text x="622" y="692" font-size="24" fill="#bfe6e1" font-style="italic">z z</text></g>
+    <!-- rug + mug -->
+    <ellipse cx="400" cy="858" rx="300" ry="44" fill="#1d2c3d"/>
+    <ellipse cx="400" cy="858" rx="238" ry="32" fill="#2b435c"/>
+    <rect x="640" y="806" width="34" height="30" rx="7" fill="#f2a541"/>
+    <path class="steam" d="M652 792 q6-12 0-22" stroke="#d9f2ef" stroke-width="5" fill="none" stroke-linecap="round"/>
+  </svg>
+  </div>
+  <div class="panel">
+    <div class="kicker">Qualche settimana dopo · divano di casa</div>
+    <div class="carousel" id="carousel">
+      <div class="progress" id="carProgress"></div>
+
+      <article class="slide on">
+        <h2>Ogni mattina, <em>un esercizio</em> su Telegram.</h2>
+        <p>Niente app da aprire, niente corsi da seguire. Deutsch ti scrive alle 7:00, tu rispondi quando vuoi.</p>
+        <div class="mini-chat">
+          <div class="msg bot">☀️ <b>Buongiorno Marco!</b> Completa: „Ich ___ um sieben Uhr auf.“</div>
+          <div class="msg me">stehe … auf?</div>
+        </div>
+      </article>
+
+      <article class="slide">
+        <h2>Correzioni da <em>insegnante vero</em>.</h2>
+        <p>Ogni risposta viene corretta e spiegata in italiano: cosa era sbagliato, perché, e come si dice.</p>
+        <div class="mini-chat">
+          <div class="msg me">Ich <span class="bad">aufstehe</span> um sieben.</div>
+          <div class="msg bot">Quasi! Il verbo separabile si divide: <span class="good">Ich stehe um sieben auf.</span> 💡</div>
+        </div>
+      </article>
+
+      <article class="slide">
+        <h2>Hai 2 minuti? Scrivi <em>ancora</em>.</h2>
+        <p>Un altro esercizio, subito. In tram, in coda, in pausa caffè: il tedesco entra nelle pieghe della giornata.</p>
+        <div class="mini-chat">
+          <div class="msg me">ancora</div>
+          <div class="msg bot">🎯 Traducila: «Vorrei un caffè, per favore.»</div>
+        </div>
+      </article>
+
+      <article class="slide">
+        <h2>Ascolta, ripeti, <em>ricorda</em>.</h2>
+        <p><b>audio</b> per allenare l'orecchio, <b>flashcards</b> per le parole che contano, <b>context</b> per ripassare la tua storia.</p>
+        <div class="mini-chat">
+          <div class="msg me">audio 🔊</div>
+          <div class="msg bot">▶︎ ━━━●━━━━ 0:12 · „Entschuldigung, wo ist der Bahnhof?“</div>
+        </div>
+      </article>
+
+      <article class="slide">
+        <h2>La costanza diventa <em>abitudine</em>.</h2>
+        <p>La streak conta i giorni di fila: piccola, quotidiana, impossibile da mollare. È così che si arriva all'A2 — e oltre.</p>
+        <div class="mini-chat">
+          <div class="msg me">streak</div>
+          <div class="msg bot">🔥 <b>12 giorni di fila!</b> Record personale: 12. Non fermarti ora.</div>
+        </div>
+      </article>
+
+      <article class="slide">
+        <h2>Tutto questo, <em>€5 al mese</em>.</h2>
+        <p>Meno di due caffè a Zurigo. Un insegnante personale in tasca, ogni giorno, finché «ähm…» diventa «Guten Morgen!».</p>
+        <div class="mini-chat">
+          <div class="msg bot">Pronto a ordinare senza indicare? ☕🥐</div>
+          <div class="msg me">Ja, bitte! 🙋</div>
+        </div>
+      </article>
+
+      <div class="car-nav">
+        <button class="car-btn" id="carPrev" type="button" aria-label="Slide precedente">‹</button>
+        <div class="car-dots" id="carDots" aria-hidden="true"></div>
+        <button class="car-btn" id="carNext" type="button" aria-label="Slide successiva">›</button>
+      </div>
+    </div>
+    <button class="btn btn-primary" id="toFinalBtn" type="button">E poi, un giorno… →</button>
+  </div>
+</section>
+
+<!-- 4 · FINALE: IL MEETING -->
+<section class="screen" id="final" aria-label="Marco tiene un meeting in tedesco">
+  <div class="scene">
+  <svg viewBox="0 0 800 1000" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Marco presenta in tedesco davanti ai colleghi">
+    <rect width="800" height="1000" fill="#e8f0f2"/>
+    <rect x="0" y="820" width="800" height="180" fill="#c9d8dc"/>
+    <!-- windows -->
+    <g><rect x="36" y="110" width="150" height="330" rx="10" fill="#bfe0ef"/><rect x="614" y="110" width="150" height="330" rx="10" fill="#bfe0ef"/>
+    <path d="M36 360 L100 290 L150 340 L186 305 L186 440 L36 440Z" fill="#a9c6d8"/>
+    <path d="M614 360 L680 290 L730 340 L764 305 L764 440 L614 440Z" fill="#a9c6d8"/>
+    <g stroke="#8fb2c4" stroke-width="8"><path d="M111 110v330M36 275h150M689 110v330M614 275h150"/></g></g>
+    <!-- presentation board -->
+    <rect x="222" y="96" width="356" height="300" rx="14" fill="#173f35"/>
+    <rect x="238" y="112" width="324" height="268" rx="9" fill="#f7fbf8"/>
+    <text x="400" y="162" text-anchor="middle" font-family="Georgia,serif" font-size="29" font-weight="700" fill="#173f35">Ergebnisse Q4</text>
+    <g>
+      <rect x="282" y="286" width="42" height="66" rx="6" fill="#b9d6de"/>
+      <rect x="348" y="252" width="42" height="100" rx="6" fill="#0e7c86"/>
+      <rect x="414" y="216" width="42" height="136" rx="6" fill="#f2a541"/>
+      <rect x="480" y="176" width="42" height="176" rx="6" fill="#c8433c"/>
+      <path d="M262 352 h276" stroke="#44515c" stroke-width="5" stroke-linecap="round"/>
+      <path d="M292 268 L366 232 L432 198 L512 150" stroke="#173f35" stroke-width="6" fill="none" stroke-linecap="round"/>
+      <path d="M512 150 l-24 2 14 20Z" fill="#173f35"/>
+    </g>
+    <!-- Marco presenting -->
+    <g>
+      <ellipse cx="400" cy="806" rx="74" ry="13" fill="#000" opacity=".14"/>
+      <path d="M372 806 v-118 M430 806 v-118" stroke="#26384c" stroke-width="30" stroke-linecap="round"/>
+      <path d="M338 700 q62-28 124 0 l10-122 q-72-32-144 0Z" fill="#0e7c86"/>
+      <path d="M386 578 h28 l-6 92 h-16Z" fill="#fff3d6"/>
+      <path d="M394 578 h12 l4 44 -10 16 -10-16Z" fill="#c8433c"/>
+      <circle cx="400" cy="508" r="50" fill="#f2c29b"/>
+      <path d="M350 500 q6-56 50-56 q48 0 50 52 q-25-27-50-25 q-27 0-50 29Z" fill="#4a2f22"/>
+      <circle cx="381" cy="512" r="4.6" fill="#17202b"/><circle cx="419" cy="512" r="4.6" fill="#17202b"/>
+      <path d="M380 540 q20 15 40 0" stroke="#17202b" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <circle cx="360" cy="533" r="10" fill="#f0a08a" opacity=".75"/><circle cx="440" cy="533" r="10" fill="#f0a08a" opacity=".75"/>
+      <path d="M452 612 q66-34 96-92" stroke="#0e7c86" stroke-width="26" fill="none" stroke-linecap="round"/>
+      <path d="M548 520 l44-58" stroke="#44515c" stroke-width="7" stroke-linecap="round"/>
+      <path d="M348 614 q-52 26-60 74" stroke="#0e7c86" stroke-width="26" fill="none" stroke-linecap="round"/>
+    </g>
+    <!-- table + colleagues -->
+    <path d="M90 1000 L170 838 h460 L710 1000Z" fill="#8a5a3b"/>
+    <path d="M170 838 h460 l14 30 H156Z" fill="#a06a42"/>
+    <g>
+      <circle cx="196" cy="806" r="40" fill="#8a5a44"/>
+      <path d="M156 800 q4-46 40-46 q37 0 40 44 q-20-22-40-21 q-21 0-40 23Z" fill="#1d1d1d"/>
+      <path d="M140 900 q56-34 112 0 l8-58 q-64-28-128 0Z" fill="#7a9e43"/>
+      <rect x="238" y="846" width="62" height="42" rx="6" fill="#26384c"/><rect x="245" y="853" width="48" height="28" rx="4" fill="#bfeee6"/>
+    </g>
+    <g>
+      <circle cx="604" cy="806" r="40" fill="#f2c29b"/>
+      <path d="M564 802 q0-52 40-52 q41 0 40 52 l-14 44 h-52Z" fill="#b56a32"/>
+      <path d="M548 900 q56-34 112 0 l8-58 q-64-28-128 0Z" fill="#5b6abf"/>
+      <rect x="500" y="846" width="62" height="42" rx="6" fill="#26384c"/><rect x="507" y="853" width="48" height="28" rx="4" fill="#ffe9b0"/>
+    </g>
+    <g font-size="30"><text x="120" y="726">👏</text><text x="648" y="726">👏</text></g>
+  </svg>
+  </div>
+  <div class="bubble-wrap">
+    <div class="bubble">Also, schauen wir uns die Zahlen an. Die Ergebnisse sind sehr gut!
+      <small>«Allora, guardiamo i numeri. I risultati sono ottimi!» — detto da Marco. In tedesco. Davanti a tutti.</small>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="kicker">Fine del viaggio · inizio del tuo</div>
+    <p class="lede" style="color:#173f35;text-shadow:none">Dal bancone del bar alla sala riunioni: un esercizio al giorno.</p>
+    <div class="btn-row">
+      <button class="btn btn-teal" id="toMainBtn" type="button">Scopri Deutsch →</button>
+      <button class="btn btn-ghost" id="replayBtn" type="button" style="background:rgba(23,63,53,.75)">↺ Rivedi</button>
+    </div>
+  </div>
+</section>
+
+<!-- 5 · SCHERMATA PRINCIPALE: IL PRODOTTO -->
+<section class="screen" id="main" aria-label="Deutsch, il prodotto">
+  <div class="main-inner">
+    <div class="kicker">Deutsch · su Telegram</div>
+    <h2>Il tedesco, <span class="amber">un esercizio</span> ogni mattina.</h2>
+    <p class="sub">Un insegnante personale nella chat che usi già: esercizio quotidiano, correzioni spiegate in italiano, e comandi per allenarti quando vuoi. Tocca un comando e guarda cosa succede:</p>
+
+    <div class="phone" aria-label="Esempio di chat con Deutsch">
+      <div class="phone-screen">
+        <div class="phone-head">
+          <div class="avatar">D</div>
+          <div><b>Deutsch</b><small>il tuo insegnante di tedesco · online</small></div>
+        </div>
+        <div class="chat" id="chatBox" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div class="verbs" id="verbBar" role="group" aria-label="Comandi di Deutsch"></div>
+
+    <div class="price-card">
+      <div class="price">€5<small>/mese</small></div>
+      <p>Meno di due caffè a Zurigo. L'invito ad abbonarti arriva direttamente in chat, dopo l'esercizio del mattino — senza carta da inserire qui, senza sorprese.</p>
+      <button class="btn btn-primary" id="priceBtn" type="button">Come si comincia?</button>
+      <p id="priceNote" style="display:none;margin-top:12px">Apri Deutsch su Telegram, ricevi il primo esercizio domattina alle 7:00, e quando sei pronto l'invito ad abbonarti ti aspetta in chat. Bis morgen! 🇩🇪</p>
+    </div>
+
+    <p class="note">Dietro le quinte: bot Python con servizi separati per storage, accesso e pagamenti; infrastruttura Oracle Cloud con load balancer, certificato TLS e database autonomo — progettato, costruito e gestito interamente da telefono, con agenti AI. In arrivo: webhook Telegram e pagamenti Stripe.</p>
+    <button class="replay" id="replayBtn2" type="button">↺ Rivedi il viaggio di Marco</button>
+  </div>
+</section>
+
+<script>
+(function(){
+  "use strict";
+  var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var screens = ["opening","cafe","couch","final","main"];
+  var journeyStep = {opening:0, cafe:1, couch:2, final:3, main:3};
+  var labels = {
+    opening:"Esterno di un caffè a Zurigo. Marco esita davanti alla porta.",
+    cafe:"Dentro il caffè: la barista fa una domanda in tedesco.",
+    couch:"Marco sul divano impara con Deutsch: le funzionalità dell'app.",
+    final:"Marco tiene un meeting in tedesco davanti ai colleghi.",
+    main:"Schermata principale: Deutsch, i comandi e il prezzo."
+  };
+  var current = "opening";
+  var live = document.getElementById("live");
+
+  /* --- Audio bar: sintesi vocale del browser (solo scena bancone) --- */
+  var soundOn = true;
+  var germanVoice = null;
+  var synth = ("speechSynthesis" in window) ? window.speechSynthesis : null;
+  function pickGermanVoice(){
+    if(!synth) return;
+    var voices = synth.getVoices() || [];
+    germanVoice =
+      voices.filter(function(v){ return /^de[-_]CH/i.test(v.lang); })[0] ||
+      voices.filter(function(v){ return /^de[-_]DE/i.test(v.lang); })[0] ||
+      voices.filter(function(v){ return /^de([_-]|$)/i.test(v.lang); })[0] ||
+      null;
+  }
+  if(synth){
+    pickGermanVoice();
+    if(typeof synth.addEventListener === "function"){
+      synth.addEventListener("voiceschanged", pickGermanVoice);
+    } else {
+      synth.onvoiceschanged = pickGermanVoice;
+    }
+  }
+  function stopSpeech(){
+    if(synth){ try{ synth.cancel(); }catch(e){} }
+  }
+  function speakGerman(text, pitch, rate, done){
+    var finished = false;
+    function finish(){
+      if(finished) return;
+      finished = true;
+      if(done) done();
+    }
+    if(!soundOn || !synth || !text || typeof SpeechSynthesisUtterance === "undefined"){
+      finish();
+      return;
+    }
+    pickGermanVoice();
+    stopSpeech();
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = germanVoice ? germanVoice.lang : "de-DE";
+    if(germanVoice) u.voice = germanVoice;
+    u.pitch = pitch;
+    u.rate = rate;
+    u.volume = 1;
+    u.onend = finish;
+    u.onerror = finish;
+    /* Safety net: il flusso non deve mai bloccarsi se il TTS non risponde. */
+    setTimeout(finish, Math.min(7500, Math.max(2600, text.length * 130)));
+    try{
+      synth.speak(u);
+      if(synth.paused) synth.resume();
+    }catch(e){
+      finish();
+    }
+  }
+  var soundBtn = document.getElementById("soundBtn");
+  soundBtn.addEventListener("click", function(){
+    soundOn = !soundOn;
+    soundBtn.textContent = soundOn ? "🔊" : "🔇";
+    soundBtn.setAttribute("aria-pressed", soundOn ? "true" : "false");
+    soundBtn.setAttribute("aria-label", soundOn ?
+      "Audio attivo: tocca per silenziare" :
+      "Audio silenziato: tocca per riattivare");
+    if(!soundOn) stopSpeech();
+  });
+
+  function show(id){
+    screens.forEach(function(s){
+      document.getElementById(s).classList.toggle("active", s===id);
+    });
+    current = id;
+    var step = journeyStep[id];
+    for(var i=0;i<4;i++){
+      var d = document.getElementById("dot"+i);
+      d.className = i<step ? "done" : (i===step ? "on" : "");
+    }
+    live.textContent = labels[id] || "";
+    if(id !== "cafe") stopSpeech();
+    if(id==="cafe"){
+      setTimeout(function(){
+        if(current === "cafe"){
+          speakGerman("Guten Morgen! Was darf es sein?", 1.15, 0.97);
+        }
+      }, reduced ? 80 : 380);
+    }
+    if(id==="main"){ document.getElementById("main").scrollTop = 0; }
+    if(id==="couch"){ startCarousel(); } else { stopCarousel(); }
+  }
+
+  /* --- Salta: sempre disponibile --- */
+  function skip(){ show("main"); }
+  document.getElementById("skipBtn").addEventListener("click", skip);
+  document.getElementById("skipBtn2").addEventListener("click", skip);
+
+  /* --- Comincia: zoom sulla porta, poi dentro --- */
+  var zooming = false;
+  document.getElementById("startBtn").addEventListener("click", function(){
+    if(zooming) return;
+    pickGermanVoice(); /* il tocco sblocca l'audio: prepariamo la voce tedesca */
+    if(reduced){ show("cafe"); return; }
+    zooming = true;
+    var wrap = document.getElementById("exteriorWrap");
+    var flash = document.getElementById("flash");
+    wrap.classList.add("zooming");
+    setTimeout(function(){ flash.classList.add("on"); }, 1150);
+    setTimeout(function(){
+      show("cafe");
+      flash.classList.remove("on");
+      wrap.classList.remove("zooming");
+      zooming = false;
+    }, 1550);
+  });
+
+  /* --- Bancone: ogni risposta è sbagliata, poi si avanza --- */
+  var answered = false;
+  var reaction = document.getElementById("cafeReaction");
+  document.querySelectorAll("#cafeOptions .option").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      if(answered) return;
+      answered = true;
+      btn.classList.add("picked");
+      document.querySelectorAll("#cafeOptions .option").forEach(function(b){ b.disabled = true; });
+      /* Marco dice la risposta scelta (voce più bassa ed esitante),
+         poi reazione e avanzamento. Se il TTS manca o è silenziato,
+         speakGerman chiama subito la callback: flusso invariato. */
+      speakGerman(btn.getAttribute("data-say"), 0.8, 0.85, function(){
+        if(current !== "cafe") return;
+        reaction.textContent = btn.getAttribute("data-r");
+        live.textContent = btn.getAttribute("data-r");
+        setTimeout(function(){ show("couch"); }, reduced ? 400 : 1900);
+      });
+    });
+  });
+
+  /* --- Carosello divano --- */
+  var slides = Array.prototype.slice.call(document.querySelectorAll("#carousel .slide"));
+  var dotsBox = document.getElementById("carDots");
+  var progress = document.getElementById("carProgress");
+  var idx = 0, timer = null, auto = true;
+  slides.forEach(function(_,i){
+    var d = document.createElement("i");
+    if(i===0) d.className = "on";
+    dotsBox.appendChild(d);
+  });
+  var carDots = Array.prototype.slice.call(dotsBox.children);
+
+  function renderSlide(){
+    slides.forEach(function(s,i){ s.classList.toggle("on", i===idx); });
+    carDots.forEach(function(d,i){ d.className = i===idx ? "on" : ""; });
+  }
+  function armProgress(){
+    progress.classList.remove("run");
+    void progress.offsetWidth;
+    if(auto && !reduced) progress.classList.add("run");
+  }
+  function schedule(){
+    stopTimer();
+    if(!auto || reduced) return;
+    timer = setTimeout(function(){ go(idx+1, false); }, 4200);
+  }
+  function stopTimer(){ if(timer){ clearTimeout(timer); timer = null; } }
+  function go(n, manual){
+    if(manual){ auto = false; progress.classList.remove("run"); }
+    idx = (n + slides.length) % slides.length;
+    renderSlide();
+    armProgress();
+    schedule();
+  }
+  function startCarousel(){ idx = 0; auto = true; renderSlide(); armProgress(); schedule(); }
+  function stopCarousel(){ stopTimer(); progress.classList.remove("run"); }
+
+  document.getElementById("carNext").addEventListener("click", function(){ go(idx+1, true); });
+  document.getElementById("carPrev").addEventListener("click", function(){ go(idx-1, true); });
+  var touchX = null;
+  var carousel = document.getElementById("carousel");
+  carousel.addEventListener("touchstart", function(e){ touchX = e.touches[0].clientX; }, {passive:true});
+  carousel.addEventListener("touchend", function(e){
+    if(touchX === null) return;
+    var dx = e.changedTouches[0].clientX - touchX;
+    if(Math.abs(dx) > 42) go(idx + (dx < 0 ? 1 : -1), true);
+    touchX = null;
+  }, {passive:true});
+  carousel.addEventListener("mouseenter", function(){ auto = false; stopTimer(); progress.classList.remove("run"); });
+
+  document.getElementById("toFinalBtn").addEventListener("click", function(){ show("final"); });
+  document.getElementById("toMainBtn").addEventListener("click", function(){ show("main"); });
+
+  function replay(){
+    answered = false;
+    reaction.textContent = "Scegli la risposta di Marco:";
+    document.querySelectorAll("#cafeOptions .option").forEach(function(b){
+      b.disabled = false; b.classList.remove("picked");
+    });
+    show("opening");
+  }
+  document.getElementById("replayBtn").addEventListener("click", replay);
+  document.getElementById("replayBtn2").addEventListener("click", replay);
+
+  /* --- Schermata principale: finte chat per comando --- */
+  var exchanges = {
+    "ancora": [
+      ["me","ancora"],
+      ["bot","🎯 <b>Ancora un esercizio!</b> Traduci: «Vorrei un caffè, per favore.»"],
+      ["me","Ich möchte einen Kaffee, bitte."],
+      ["bot","✅ <b>Perfetto!</b> <i>einen</i> è accusativo maschile: hai imparato la lezione del bar. ☕"]
+    ],
+    "audio": [
+      ["me","audio"],
+      ["bot","🔊 Ascolta e ripeti:<br>▶︎ ━━━●━━━━ 0:12<br>„Entschuldigung, wo ist der Bahnhof?“"],
+      ["me","Entschuldigung, wo ist der Bahnhof?"],
+      ["bot","👂 Ottima pronuncia! <i>Entschuldigung</i> è lunga, ma tu l'hai detta tutta d'un fiato."]
+    ],
+    "text": [
+      ["me","text"],
+      ["bot","📖 <b>Mini-lettura:</b> „Marco wohnt in Zürich. Jeden Morgen trinkt er einen Kaffee und liest die Zeitung.“"],
+      ["bot","Domanda: cosa beve Marco ogni mattina?"],
+      ["me","Einen Kaffee!"],
+      ["bot","✅ Esatto. E ormai lo ordina pure in tedesco."]
+    ],
+    "flashcards": [
+      ["me","flashcards"],
+      ["bot","🃏 <b>der Bahnhof</b> — la stazione<br><i>„Der Zug kommt um acht Uhr an.“</i>"],
+      ["me","La stazione!"],
+      ["bot","✅ Giusto. Prossima carta tra 10 minuti: la ripetizione spaziata fa il resto."]
+    ],
+    "context": [
+      ["me","context"],
+      ["bot","🧭 <b>La tua storia finora:</b> vivi a Zurigo, lavori in ufficio, ami i Gipfeli. Oggi: verbi separabili e ordinare al bar."],
+      ["bot","Domani: chiedere indicazioni in stazione. 🚉"]
+    ],
+    "streak": [
+      ["me","streak"],
+      ["bot","🔥 <b>12 giorni di fila!</b><br>Record personale: 12 · Totale esercizi: 47"],
+      ["bot","Un giorno alla volta: è così che «ähm…» diventa «Guten Morgen!»."]
+    ],
+    "?": [
+      ["me","?"],
+      ["bot","🤖 <b>Comandi:</b><br><b>ancora</b> altro esercizio · <b>audio</b> ascolto · <b>text</b> lettura<br><b>flashcards</b> vocaboli · <b>context</b> la tua storia · <b>streak</b> costanza"],
+      ["bot","E ogni mattina alle 7:00 arriva l'esercizio del giorno. ☀️"]
+    ],
+    "test pay": [
+      ["me","test pay"],
+      ["bot","💳 <b>Deutsch Premium: €5/mese.</b><br>Un insegnante personale, ogni giorno, per meno di due caffè a Zurigo."],
+      ["bot","L'invito ad abbonarti arriva qui in chat, dopo l'esercizio del mattino."]
+    ]
+  };
+  var chatBox = document.getElementById("chatBox");
+  var verbBar = document.getElementById("verbBar");
+  Object.keys(exchanges).forEach(function(cmd, i){
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "verb" + (i===0 ? " on" : "");
+    b.textContent = cmd;
+    b.setAttribute("aria-pressed", i===0 ? "true" : "false");
+    b.addEventListener("click", function(){
+      verbBar.querySelectorAll(".verb").forEach(function(v){
+        v.classList.remove("on"); v.setAttribute("aria-pressed","false");
+      });
+      b.classList.add("on"); b.setAttribute("aria-pressed","true");
+      renderChat(cmd);
+    });
+    verbBar.appendChild(b);
+  });
+  function renderChat(cmd){
+    chatBox.innerHTML = "";
+    exchanges[cmd].forEach(function(pair, i){
+      var d = document.createElement("div");
+      d.className = "msg " + pair[0];
+      d.innerHTML = pair[1];
+      d.style.animationDelay = reduced ? "0s" : (i * 0.16) + "s";
+      chatBox.appendChild(d);
+    });
+  }
+  renderChat("ancora");
+
+  document.getElementById("priceBtn").addEventListener("click", function(){
+    var n = document.getElementById("priceNote");
+    n.style.display = n.style.display === "none" ? "block" : "none";
+  });
+
+  show("opening");
+})();
+</script>
+</body>
+</html>
