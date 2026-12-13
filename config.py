@@ -110,6 +110,8 @@ class Settings:
     cell_exercise: str = "Z10"  # Daily exercise text
     cell_streak: str = "E10"    # Streak data, as JSON {"streak": n, "max_streak": n}
     cell_last_run: str = "F10"  # Last daily exercise run date (YYYY-MM-DD)
+    cell_conversation_history: str = "J10"  # Conversation-mode history, JSON list (last 7 messages)
+    cell_conversation_status: str = "K10"  # Conversation-mode status ("CONVERSATION" or empty)
 
     # LLM Models Fallback List
     gemini_models: tuple = (

@@ -214,6 +214,66 @@ Every topic section must contain all five of the following components:
 """.strip()
 
     @staticmethod
+    def conversation_start(context: str, scenario_hint: str) -> str:
+        """Prompt to open a conversation exercise: scenario, fake person, first sentence.
+
+        Gemini must answer with JSON only; handlers/conversation.py
+        parses it and falls back gracefully if parsing fails.
+        """
+        return f"""
+Sei un insegnante di tedesco che crea un esercizio di conversazione per uno studente italiano di livello A2 (adatta la difficoltà al contesto di apprendimento qui sotto, se presente).
+
+*** Contesto di apprendimento ***
+{context or "(nessun contesto disponibile: usa un livello A1/A2 semplice)"}
+
+*** Scenario suggerito ***
+{scenario_hint}
+
+Crea una situazione realistica di vita quotidiana in un paese di lingua tedesca, con una persona finta con cui lo studente deve parlare (nome e ruolo, es. "Lena, la barista").
+
+Rispondi SOLO con un oggetto JSON valido, senza markdown e senza testo fuori dal JSON, con esattamente queste chiavi:
+{{
+  "scenario_intro_it": "Introduzione in italiano (2-4 frasi): descrivi la situazione e presenta la persona finta con nome e ruolo. Dai del tu allo studente.",
+  "person_name": "Nome della persona finta",
+  "person_role_it": "Ruolo della persona in italiano (es. la barista del caffè)",
+  "first_sentence_de": "La prima frase che la persona dice allo studente, in tedesco semplice e breve (una sola frase, livello A1/A2), coerente con lo scenario. Deve invitare lo studente a rispondere.",
+  "first_sentence_it": "Traduzione italiana fedele di first_sentence_de"
+}}
+"""
+
+    @staticmethod
+    def conversation_reply(context: str, history_json: str, student_answer: str) -> str:
+        """Prompt for one conversation turn: teacher correction + next in-character sentence.
+
+        Gemini must answer with JSON only; handlers/conversation.py
+        parses it and falls back gracefully if parsing fails.
+        """
+        return f"""
+Sei contemporaneamente (1) un insegnante di tedesco paziente e (2) la persona finta di uno scenario di conversazione con uno studente italiano di livello A2.
+
+*** Contesto di apprendimento ***
+{context or "(nessun contesto disponibile: usa un livello A1/A2 semplice)"}
+
+*** Storico della conversazione (JSON, ultimi messaggi) ***
+{history_json}
+Nello storico: "scenario" descrive la situazione e la persona finta, "assistant" sono le frasi in tedesco della persona finta, "user" sono le risposte dello studente. Mantieni la stessa persona, lo stesso scenario e la coerenza con lo storico.
+
+*** Nuova risposta dello studente ***
+{student_answer}
+
+Compiti:
+1. Correggi la risposta dello studente come un insegnante di tedesco: in italiano, breve e chiaro. Se è corretta, lodalo brevemente e non inventare errori. Se ci sono errori, mostra la versione corretta in tedesco e spiega in una o due frasi la regola pertinente.
+2. Continua la conversazione restando nel personaggio: una sola frase breve in tedesco semplice (livello A1/A2), naturale per lo scenario, che inviti lo studente a rispondere ancora.
+
+Rispondi SOLO con un oggetto JSON valido, senza markdown e senza testo fuori dal JSON, con esattamente queste chiavi:
+{{
+  "correction_it": "Correzione in italiano per Telegram HTML: usa solo <b> e <i>. Es. <b>Correzione:</b> ... oppure un breve complimento se la frase era corretta. Escapa <, > e & nel testo normale come &lt; &gt; &amp;.",
+  "next_sentence_de": "La prossima frase della persona finta, in tedesco, una sola frase breve",
+  "next_sentence_it": "Traduzione italiana fedele di next_sentence_de"
+}}
+"""
+
+    @staticmethod
     def text_msg(context: str) -> str:
         """Prompt to generate a text to do reading exercises."""
         return f"""

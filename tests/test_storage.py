@@ -35,6 +35,8 @@ class InMemoryStorage(StorageService):
         self._exercise = ""
         self._streak = (0, 0)
         self._last_run_date = None
+        self._conversation_status = {}
+        self._conversation_history = {}
 
     def get_context(self) -> str:
         return self._context_entries[0] if self._context_entries else ""
@@ -66,6 +68,22 @@ class InMemoryStorage(StorageService):
 
     def update_last_run_date(self, date_str: str) -> None:
         self._last_run_date = date_str
+
+    def get_conversation_status(self, chat_id) -> str:
+        return self._conversation_status.get(chat_id, "")
+
+    def set_conversation_status(self, chat_id, status: str) -> None:
+        self._conversation_status[chat_id] = status
+
+    def get_conversation_history(self, chat_id) -> list:
+        from services.storage import trim_conversation_history
+
+        return trim_conversation_history(self._conversation_history.get(chat_id, []))
+
+    def set_conversation_history(self, chat_id, messages: list) -> None:
+        from services.storage import trim_conversation_history
+
+        self._conversation_history[chat_id] = trim_conversation_history(messages)
 
 
 class TestStorageInterface(unittest.TestCase):

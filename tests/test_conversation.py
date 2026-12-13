@@ -1,0 +1,341 @@
+"""
+Tests for conversation mode ("conversation" / "stop").
+
+Covers storage cells J10/K10, the 7-message history cap, start /
+reply / stop flow with mocked Gemini + TTS + Telegram, message
+routing in and out of the mode, and the daily-exercise exit.
+No real Gemini/Telegram/Sheets calls: everything is mocked.
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
+import unittest
+from unittest.mock import MagicMock, patch
+
+from handlers.conversation import (
+    exit_conversation_for_daily_exercise,
+    format_hidden_sentence,
+    handle_conversation_reply,
+    parse_gemini_json,
+    start_conversation,
+    stop_conversation,
+)
+from services.sheets import SheetsService
+from services.storage import CONVERSATION_STATUS
+
+
+class FakeStorage:
+    """In-memory conversation state, honouring the 7-message cap."""
+
+    def __init__(self, status="", history=None, context="Wortschatz A2"):
+        self.status = status
+        self.history = list(history or [])
+        self.context = context
+
+    def get_context(self):
+        return self.context
+
+    def get_conversation_status(self, chat_id):
+        return self.status
+
+    def set_conversation_status(self, chat_id, status):
+        self.status = status
+
+    def get_conversation_history(self, chat_id):
+        return list(self.history)[-7:]
+
+    def set_conversation_history(self, chat_id, messages):
+        self.history = list(messages)[-7:]
+
+
+def gemini_returning(*payloads):
+    gemini = MagicMock()
+    gemini.generate_content.side_effect = list(payloads)
+    return gemini
+
+
+START_JSON = json.dumps({
+    "scenario_intro_it": "Sei in un caffè a Zurigo. Lena, la barista, ti saluta.",
+    "person_name": "Lena",
+    "person_role_it": "la barista",
+    "first_sentence_de": "Guten Morgen! Was darf es sein?",
+    "first_sentence_it": "Buongiorno! Cosa desidera?",
+})
+
+REPLY_JSON = json.dumps({
+    "correction_it": "<b>Correzione:</b> si dice <i>Ich möchte einen Kaffee</i>.",
+    "next_sentence_de": "Gern! Mit Milch oder ohne?",
+    "next_sentence_it": "Volentieri! Con latte o senza?",
+})
+
+
+class TestSheetsConversationCells(unittest.TestCase):
+    def _service(self, cells):
+        service = SheetsService()
+        ws = MagicMock()
+        ws.acell.side_effect = lambda addr: MagicMock(value=cells.get(addr))
+        ws.update.side_effect = lambda values, addr: cells.__setitem__(addr, values[0][0])
+        service._worksheet = ws
+        return service
+
+    def test_status_uses_k10_and_history_uses_j10(self):
+        cells = {}
+        service = self._service(cells)
+        self.assertEqual(service.get_conversation_status(123), "")
+        self.assertEqual(service.get_conversation_history(123), [])
+
+        service.set_conversation_status(123, CONVERSATION_STATUS)
+        service.set_conversation_history(123, [{"role": "user", "text": "Hallo"}])
+
+        self.assertEqual(cells["K10"], "CONVERSATION")
+        self.assertEqual(json.loads(cells["J10"]), [{"role": "user", "text": "Hallo"}])
+        self.assertEqual(service.get_conversation_status(123), "CONVERSATION")
+        self.assertEqual(
+            service.get_conversation_history(123), [{"role": "user", "text": "Hallo"}]
+        )
+
+    def test_history_capped_at_last_7_on_write_and_read(self):
+        cells = {}
+        service = self._service(cells)
+        messages = [{"role": "user", "text": f"msg {i}"} for i in range(10)]
+        service.set_conversation_history(123, messages)
+        stored = json.loads(cells["J10"])
+        self.assertEqual(len(stored), 7)
+        self.assertEqual(stored[0]["text"], "msg 3")
+        self.assertEqual(stored[-1]["text"], "msg 9")
+
+        # Even an over-long cell written by hand reads back capped.
+        cells["J10"] = json.dumps(messages)
+        self.assertEqual(len(service.get_conversation_history(123)), 7)
+
+    def test_unparseable_history_cell_returns_empty(self):
+        service = self._service({"J10": "not json"})
+        self.assertEqual(service.get_conversation_history(123), [])
+
+
+class TestParseAndFormat(unittest.TestCase):
+    def test_parse_plain_and_fenced_json(self):
+        self.assertEqual(parse_gemini_json('{"a": 1}'), {"a": 1})
+        self.assertEqual(parse_gemini_json('```json\n{"a": 1}\n```'), {"a": 1})
+        self.assertEqual(parse_gemini_json('Ecco: {"a": 1} fine'), {"a": 1})
+        self.assertIsNone(parse_gemini_json("nessun json"))
+        self.assertIsNone(parse_gemini_json(""))
+
+    def test_hidden_sentence_uses_spoiler_and_escapes(self):
+        text = format_hidden_sentence("Wie geht's <dir>?", "Come stai?")
+        self.assertIn("<tg-spoiler>", text)
+        self.assertIn("&lt;dir&gt;?", text)
+        self.assertIn("Come stai?", text)
+
+
+class TestStartStop(unittest.TestCase):
+    @patch("handlers.conversation.create_audio_buffer", return_value=MagicMock())
+    def test_start_sets_status_intro_audio_and_history(self, _tts):
+        bot, storage = MagicMock(), FakeStorage()
+        start_conversation(bot, 123, storage, gemini_returning(START_JSON))
+
+        self.assertEqual(storage.status, CONVERSATION_STATUS)
+        intro = bot.send_message.call_args[0][1]
+        self.assertIn("Lena", intro)
+        self.assertIn("stop", intro)
+        # First sentence as audio, written version hidden in caption.
+        bot.send_audio.assert_called_once()
+        caption = bot.send_audio.call_args.kwargs["caption"]
+        self.assertIn("<tg-spoiler>", caption)
+        self.assertIn("Guten Morgen! Was darf es sein?", caption)
+        self.assertIn("Buongiorno! Cosa desidera?", caption)
+        self.assertEqual([m["role"] for m in storage.history], ["scenario", "assistant"])
+        self.assertIn("Lena", storage.history[0]["text"])
+
+    @patch("handlers.conversation.create_audio_buffer", return_value=MagicMock())
+    def test_restart_resets_history(self, _tts):
+        bot = MagicMock()
+        storage = FakeStorage(
+            status=CONVERSATION_STATUS,
+            history=[{"role": "user", "text": "vecchia conversazione"}],
+        )
+        start_conversation(bot, 123, storage, gemini_returning(START_JSON))
+        self.assertNotIn("vecchia", json.dumps(storage.history))
+        self.assertEqual(storage.status, CONVERSATION_STATUS)
+
+    @patch("handlers.conversation.create_audio_buffer", return_value=MagicMock())
+    def test_start_falls_back_when_gemini_json_unparseable(self, _tts):
+        bot, storage = MagicMock(), FakeStorage()
+        start_conversation(bot, 123, storage, gemini_returning("testo libero"))
+        self.assertEqual(storage.status, CONVERSATION_STATUS)
+        bot.send_audio.assert_called_once()
+
+    def test_start_failure_does_not_leave_chat_in_mode(self):
+        bot, storage = MagicMock(), FakeStorage()
+        gemini = MagicMock()
+        gemini.generate_content.side_effect = RuntimeError("boom")
+        start_conversation(bot, 123, storage, gemini)
+        self.assertEqual(storage.status, "")
+        self.assertEqual(storage.history, [])
+
+    def test_stop_inside_and_outside_mode(self):
+        bot = MagicMock()
+        storage = FakeStorage(status=CONVERSATION_STATUS, history=[{"role": "user", "text": "x"}])
+        self.assertTrue(stop_conversation(bot, 123, storage))
+        self.assertEqual(storage.status, "")
+        self.assertEqual(storage.history, [])
+
+        bot2, storage2 = MagicMock(), FakeStorage()
+        self.assertFalse(stop_conversation(bot2, 123, storage2))
+        self.assertIn("Nessuna conversazione attiva", bot2.send_message.call_args[0][1])
+
+
+class TestReply(unittest.TestCase):
+    @patch("handlers.conversation.create_audio_buffer", return_value=MagicMock())
+    def test_reply_correction_then_audio_and_history_appended(self, _tts):
+        bot = MagicMock()
+        storage = FakeStorage(
+            status=CONVERSATION_STATUS,
+            history=[
+                {"role": "scenario", "text": "Caffè, Lena la barista"},
+                {"role": "assistant", "text": "Was darf es sein?", "text_it": "Cosa desidera?"},
+            ],
+        )
+        gemini = gemini_returning(REPLY_JSON)
+        handle_conversation_reply(bot, 123, "Ich möchte ein Kaffee", storage, gemini)
+
+        correction = bot.send_message.call_args[0][1]
+        self.assertIn("Ich möchte einen Kaffee", correction)
+        bot.send_audio.assert_called_once()
+        caption = bot.send_audio.call_args.kwargs["caption"]
+        self.assertIn("Mit Milch oder ohne?", caption)
+        self.assertIn("<tg-spoiler>", caption)
+        self.assertEqual(storage.history[-2], {"role": "user", "text": "Ich möchte ein Kaffee"})
+        self.assertEqual(storage.history[-1]["role"], "assistant")
+        # History is passed to Gemini for continuity.
+        prompt = gemini.generate_content.call_args[0][0]
+        self.assertIn("Lena", prompt)
+        self.assertIn("Ich möchte ein Kaffee", prompt)
+
+    @patch("handlers.conversation.create_audio_buffer", return_value=MagicMock())
+    def test_history_never_exceeds_7_messages(self, _tts):
+        bot = MagicMock()
+        storage = FakeStorage(
+            status=CONVERSATION_STATUS,
+            history=[{"role": "user", "text": f"m{i}"} for i in range(7)],
+        )
+        handle_conversation_reply(bot, 123, "nuova", storage, gemini_returning(REPLY_JSON))
+        self.assertEqual(len(storage.history), 7)
+        self.assertEqual(storage.history[-1]["text"], "Gern! Mit Milch oder ohne?")
+
+    def test_unparseable_reply_sends_raw_correction_without_audio(self):
+        bot = MagicMock()
+        storage = FakeStorage(status=CONVERSATION_STATUS, history=[])
+        handle_conversation_reply(bot, 123, "Hallo", storage, gemini_returning("Bravo!"))
+        bot.send_message.assert_called_once_with(123, "Bravo!")
+        bot.send_audio.assert_not_called()
+        self.assertEqual(storage.history, [{"role": "user", "text": "Hallo"}])
+
+    @patch("handlers.conversation.create_audio_buffer", side_effect=RuntimeError("tts down"))
+    def test_audio_failure_falls_back_to_hidden_text(self, _tts):
+        bot = MagicMock()
+        storage = FakeStorage(status=CONVERSATION_STATUS, history=[])
+        handle_conversation_reply(bot, 123, "Hallo", storage, gemini_returning(REPLY_JSON))
+        bot.send_audio.assert_not_called()
+        sent = [c[0][1] for c in bot.send_message.call_args_list]
+        self.assertTrue(any("<tg-spoiler>" in text for text in sent))
+
+
+class TestDailyExerciseExit(unittest.TestCase):
+    def test_daily_exercise_ends_mode_and_clears_history(self):
+        storage = FakeStorage(
+            status=CONVERSATION_STATUS, history=[{"role": "user", "text": "x"}]
+        )
+        self.assertTrue(exit_conversation_for_daily_exercise(storage, 123))
+        self.assertEqual(storage.status, "")
+        self.assertEqual(storage.history, [])
+
+    def test_noop_when_not_in_mode(self):
+        storage = FakeStorage()
+        self.assertFalse(exit_conversation_for_daily_exercise(storage, 123))
+
+
+class TestRouting(unittest.TestCase):
+    """register_handlers dispatch: conversation/stop precedence, replies in mode."""
+
+    def _handler(self, storage):
+        from handlers.telegram import register_handlers
+
+        bot = MagicMock()
+        captured = {}
+
+        def message_handler(func=None):
+            def decorator(fn):
+                captured["fn"] = fn
+                return fn
+            return decorator
+
+        bot.message_handler.side_effect = message_handler
+        register_handlers(
+            bot=bot,
+            storage=storage,
+            gemini=MagicMock(),
+            trigger_morning_task_fn=MagicMock(),
+        )
+        return bot, captured["fn"]
+
+    def _message(self, text):
+        message = MagicMock()
+        message.text = text
+        message.chat.id = 123
+        message.message_id = 1
+        return message
+
+    def _run_threads_inline(self):
+        class InlineThread:
+            def __init__(self, target=None, args=(), daemon=None):
+                self._target, self._args = target, args
+
+            def start(self):
+                self._target(*self._args)
+
+        return patch("handlers.telegram.threading.Thread", InlineThread)
+
+    def test_conversation_command_starts_mode_case_insensitive(self):
+        storage = FakeStorage()
+        _bot, handler = self._handler(storage)
+        with self._run_threads_inline(), patch(
+            "handlers.telegram.start_conversation"
+        ) as start:
+            handler(self._message("  Conversation "))
+        start.assert_called_once()
+
+    def test_any_message_in_mode_is_a_reply_even_ancora(self):
+        storage = FakeStorage(status=CONVERSATION_STATUS)
+        _bot, handler = self._handler(storage)
+        with self._run_threads_inline(), patch(
+            "handlers.telegram.handle_conversation_reply"
+        ) as reply:
+            handler(self._message("ancora"))
+            handler(self._message("Ich möchte einen Kaffee"))
+        self.assertEqual(reply.call_count, 2)
+        self.assertEqual(reply.call_args_list[0][0][2], "ancora")
+
+    def test_stop_in_mode_ends_it_and_commands_work_outside(self):
+        storage = FakeStorage(status=CONVERSATION_STATUS, history=[{"role": "user", "text": "x"}])
+        bot, handler = self._handler(storage)
+        handler(self._message("stop"))
+        self.assertEqual(storage.status, "")
+
+        # Outside the mode, "?" is help again.
+        handler(self._message("?"))
+        help_text = bot.reply_to.call_args[0][1]
+        self.assertIn("conversation", help_text)
+        self.assertIn("stop", help_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

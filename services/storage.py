@@ -31,8 +31,28 @@ Two kinds of data, in storage-neutral terms:
 - **Last run date**: the date (YYYY-MM-DD) of the last daily
   exercise run, used to run it at most once a day.
   In Google Sheets this is cell F10.
+- **Conversation status / history**: whether a chat is in
+  conversation-exercise mode, and the last messages of that
+  conversation. In Google Sheets these are cells K10 (status)
+  and J10 (history as a JSON list, capped at the last 7
+  messages). The interface is chat_id-aware so a future
+  database backend can store them per chat; the Sheets cells
+  are single-learner globals, like the other cells above.
 """
+
 from abc import ABC, abstractmethod
+
+# Status value stored while a chat is in conversation mode.
+CONVERSATION_STATUS = "CONVERSATION"
+
+# Only the last messages of a conversation are kept, so the
+# history stays small and the Gemini prompt stays focused.
+MAX_CONVERSATION_HISTORY = 7
+
+
+def trim_conversation_history(messages: list[dict]) -> list[dict]:
+    """Returns at most the last MAX_CONVERSATION_HISTORY messages."""
+    return list(messages)[-MAX_CONVERSATION_HISTORY:]
 
 
 class StorageService(ABC):
@@ -122,4 +142,44 @@ class StorageService(ABC):
         exercise run date.
 
         In Google Sheets: writes ``date_str`` to cell F10.
+        """
+
+
+    # -- Conversation mode -------------------------------------------
+
+    @abstractmethod
+    def get_conversation_status(self, chat_id: int | str) -> str:
+        """Returns the conversation status for ``chat_id``.
+
+        ``CONVERSATION_STATUS`` ("CONVERSATION") while the chat is
+        in conversation-exercise mode, otherwise an empty string.
+        In Google Sheets: the value of cell K10 (a single-learner
+        global cell; ``chat_id`` is accepted for future backends).
+        """
+
+    @abstractmethod
+    def set_conversation_status(self, chat_id: int | str, status: str) -> None:
+        """Stores ``status`` as the conversation status for ``chat_id``.
+
+        Pass ``CONVERSATION_STATUS`` to enter conversation mode and
+        an empty string to leave it. In Google Sheets: writes cell
+        K10.
+        """
+
+    @abstractmethod
+    def get_conversation_history(self, chat_id: int | str) -> list[dict]:
+        """Returns the stored conversation history for ``chat_id``.
+
+        A list of message dicts (at least ``role`` and ``text``),
+        oldest first, capped at the last
+        ``MAX_CONVERSATION_HISTORY`` messages. In Google Sheets:
+        parsed from the JSON stored in cell J10.
+        """
+
+    @abstractmethod
+    def set_conversation_history(self, chat_id: int | str, messages: list[dict]) -> None:
+        """Stores ``messages`` as the conversation history for ``chat_id``.
+
+        Only the last ``MAX_CONVERSATION_HISTORY`` messages are
+        kept. In Google Sheets: writes them as JSON to cell J10.
         """
