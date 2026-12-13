@@ -3,6 +3,8 @@ Learning German — currently working towards A2 level, on the way to fluency.
 
 A Telegram-style bot for practising German, built in Python.
 
+Landing page: https://144-24-237-80.sslip.io/
+
 ## Structure
 - `bot.py` — entry point
 - `config.py` / `state.py` — configuration and session state
