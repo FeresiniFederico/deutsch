@@ -1,5 +1,5 @@
 """
-Tests for the admin-only /logs command (services/admin_logs.py).
+Tests for the temporary open /logs command (services/admin_logs.py).
 
 No real journalctl or Telegram call: the subprocess runner and
 the bot are mocks.
@@ -20,17 +20,16 @@ install_stubs()
 from services.admin_logs import (  # noqa: E402
     DOCUMENT_THRESHOLD_CHARS,
     LogsError,
+    LogsRateLimiter,
     chunk_log_text,
     fetch_logs,
     handle_logs_command,
-    parse_admin_chat_ids,
     parse_logs_command,
     redact_logs,
     send_logs,
     try_handle_admin_update,
 )
 
-ADMIN = "424242"
 
 
 def fake_runner(stdout="line one\nline two\n", returncode=0, stderr=""):
@@ -59,18 +58,6 @@ class ParseTests(unittest.TestCase):
         for text in (None, "", "logs", "/logs please", "/logs -5",
                      "/log", "ancora", "/start"):
             self.assertIsNone(parse_logs_command(text), text)
-
-    def test_parse_admin_chat_ids(self):
-        self.assertEqual(parse_admin_chat_ids(""), frozenset())
-        self.assertEqual(parse_admin_chat_ids(None), frozenset())
-        self.assertEqual(
-            parse_admin_chat_ids(" 111, 222 ,,333 "),
-            frozenset({"111", "222", "333"}),
-        )
-        self.assertEqual(
-            parse_admin_chat_ids([111, "222"]), frozenset({"111", "222"})
-        )
-
 
 class RedactionTests(unittest.TestCase):
     def test_redacts_known_secret_values(self):
@@ -181,40 +168,26 @@ class SendTests(unittest.TestCase):
 
 
 class HandleTests(unittest.TestCase):
-    def test_admin_gets_redacted_logs(self):
-        bot = MagicMock()
-        runner = fake_runner(stdout="hello ORACLE_DB_PASSWORD=pw123456\n")
-        handled = handle_logs_command(
-            bot, int(ADMIN), "/logs 20", ADMIN, runner=runner
-        )
-        self.assertTrue(handled)
-        sent = bot.send_message.call_args[0][1]
-        self.assertIn("hello", sent)
-        self.assertNotIn("pw123456", sent)
-
-    def test_non_admin_silently_ignored(self):
-        bot = MagicMock()
-        runner = fake_runner()
-        handled = handle_logs_command(
-            bot, 999, "/logs", ADMIN, runner=runner
-        )
-        self.assertTrue(handled)  # consumed, not an exercise answer
-        bot.send_message.assert_not_called()
-        bot.send_document.assert_not_called()
-        self.assertEqual(runner.calls, [])
-
-    def test_disabled_when_admin_list_empty(self):
-        bot = MagicMock()
-        handled = handle_logs_command(
-            bot, int(ADMIN), "/logs", "", runner=fake_runner()
-        )
-        self.assertTrue(handled)
-        bot.send_message.assert_not_called()
+    def test_any_chat_gets_redacted_logs(self):
+        for chat_id in (424242, 999, -100123):
+            bot = MagicMock()
+            runner = fake_runner(
+                stdout="hello ORACLE_DB_PASSWORD=pw123456\n"
+            )
+            handled = handle_logs_command(
+                bot, chat_id, "/logs 20", runner=runner,
+                rate_limiter=LogsRateLimiter(),
+            )
+            self.assertTrue(handled)
+            sent = bot.send_message.call_args[0][1]
+            self.assertIn("hello", sent)
+            self.assertNotIn("pw123456", sent)
 
     def test_non_logs_message_not_consumed(self):
         bot = MagicMock()
         self.assertFalse(handle_logs_command(
-            bot, int(ADMIN), "ancora", ADMIN, runner=fake_runner()
+            bot, 424242, "ancora", runner=fake_runner(),
+            rate_limiter=LogsRateLimiter(),
         ))
         bot.send_message.assert_not_called()
 
@@ -222,11 +195,61 @@ class HandleTests(unittest.TestCase):
         bot = MagicMock()
         runner = fake_runner(returncode=1, stderr="Permission denied\n")
         handled = handle_logs_command(
-            bot, int(ADMIN), "/logs", ADMIN, runner=runner
+            bot, 424242, "/logs", runner=runner,
+            rate_limiter=LogsRateLimiter(),
         )
         self.assertTrue(handled)
         sent = bot.send_message.call_args[0][1]
         self.assertIn("systemd-journal", sent)
+
+    def test_per_chat_cooldown_throttles_second_call(self):
+        bot = MagicMock()
+        runner = fake_runner()
+        limiter = LogsRateLimiter(cooldown_seconds=10)
+        now = [1000.0]
+        clock = lambda: now[0]  # noqa: E731
+        self.assertTrue(handle_logs_command(
+            bot, 111, "/logs", runner=runner,
+            rate_limiter=limiter, clock=clock,
+        ))
+        now[0] += 3
+        self.assertTrue(handle_logs_command(
+            bot, 111, "/logs", runner=runner,
+            rate_limiter=limiter, clock=clock,
+        ))
+        # Second call: throttled reply, journalctl not run again.
+        self.assertEqual(len(runner.calls), 1)
+        sent = bot.send_message.call_args[0][1]
+        self.assertIn("riprova tra 7 secondi", sent)
+        # A different chat is not cooled down.
+        self.assertTrue(handle_logs_command(
+            bot, 222, "/logs", runner=runner,
+            rate_limiter=limiter, clock=clock,
+        ))
+        self.assertEqual(len(runner.calls), 2)
+        # After the cooldown the first chat may call again.
+        now[0] += 10
+        self.assertTrue(handle_logs_command(
+            bot, 111, "/logs", runner=runner,
+            rate_limiter=limiter, clock=clock,
+        ))
+        self.assertEqual(len(runner.calls), 3)
+
+    def test_global_concurrency_cap_throttles(self):
+        bot = MagicMock()
+        runner = fake_runner()
+        limiter = LogsRateLimiter(max_concurrent=2)
+        self.assertTrue(limiter.acquire(1, now=0.0)[0])
+        self.assertTrue(limiter.acquire(2, now=0.0)[0])
+        handled = handle_logs_command(
+            bot, 3, "/logs", runner=runner,
+            rate_limiter=limiter, clock=lambda: 0.0,
+        )
+        self.assertTrue(handled)
+        self.assertEqual(runner.calls, [])
+        self.assertIn("riprova", bot.send_message.call_args[0][1])
+        limiter.release()
+        limiter.release()
 
 
 class FastPathTests(unittest.TestCase):
@@ -240,28 +263,22 @@ class FastPathTests(unittest.TestCase):
             },
         }
 
-    def test_admin_logs_consumed_before_dispatch(self):
-        bot = MagicMock()
-        consumed = try_handle_admin_update(
-            bot, self.update(int(ADMIN), "/logs 5"), ADMIN,
-            runner=fake_runner(),
-        )
-        self.assertTrue(consumed)
-        bot.send_message.assert_called()
-
-    def test_non_admin_logs_consumed_silently(self):
-        bot = MagicMock()
-        consumed = try_handle_admin_update(
-            bot, self.update(999, "/logs"), ADMIN, runner=fake_runner()
-        )
-        self.assertTrue(consumed)
-        bot.send_message.assert_not_called()
+    def test_logs_from_any_chat_consumed_before_dispatch(self):
+        for chat_id in (424242, 999):
+            bot = MagicMock()
+            consumed = try_handle_admin_update(
+                bot, self.update(chat_id, "/logs 5"),
+                runner=fake_runner(),
+                rate_limiter=LogsRateLimiter(),
+            )
+            self.assertTrue(consumed)
+            bot.send_message.assert_called()
 
     def test_normal_message_not_consumed(self):
         bot = MagicMock()
         consumed = try_handle_admin_update(
-            bot, self.update(int(ADMIN), "ancora"), ADMIN,
-            runner=fake_runner(),
+            bot, self.update(424242, "ancora"),
+            runner=fake_runner(), rate_limiter=LogsRateLimiter(),
         )
         self.assertFalse(consumed)
         bot.send_message.assert_not_called()
@@ -271,13 +288,15 @@ class FastPathTests(unittest.TestCase):
         for update in ({}, {"message": {}}, {"message": {"chat": {}}},
                        "nope", None):
             self.assertFalse(try_handle_admin_update(
-                bot, update, ADMIN, runner=fake_runner()
+                bot, update, runner=fake_runner(),
+                rate_limiter=LogsRateLimiter(),
             ))
 
     def test_logs_not_in_public_help(self):
         from handlers.telegram import format_supported_inputs
 
         self.assertNotIn("/logs", format_supported_inputs())
+
 
 
 if __name__ == "__main__":

@@ -130,17 +130,11 @@ class Settings:
         if cid.strip()
     )
 
-    # Admin-only /logs command (services/admin_logs.py): comma
-    # list of chat_ids allowed to receive journald logs in chat.
-    # Unset/empty disables the command entirely (silent ignore).
-    # Temporary operator surface: remove with the command once
-    # the bot is stable. LOG_SERVICE_NAME is the systemd unit
-    # whose journal is read.
-    admin_chat_ids: frozenset = frozenset(
-        cid.strip()
-        for cid in os.getenv("ADMIN_CHAT_IDS", "").split(",")
-        if cid.strip()
-    )
+    # Temporary open /logs command (services/admin_logs.py):
+    # any chat may request recent (redacted) journald logs while
+    # debugging; there is deliberately no allowlist for now.
+    # Remove with the command once the bot is stable.
+    # LOG_SERVICE_NAME is the systemd unit whose journal is read.
     log_service_name: str = (
         os.getenv("LOG_SERVICE_NAME", "geminibot").strip() or "geminibot"
     )

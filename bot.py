@@ -167,21 +167,20 @@ def dispatch_webhook_update(update: dict) -> None:
     conversation mode, correction flow) are transport-agnostic
     and see no difference from any other delivery mechanism.
 
-    Exception: the admin-only /logs command is handled here, in
+    Exception: the temporary /logs command is handled here, in
     its own thread, before TeleBot's handler pool — a stuck
     handler (Gemini/DB) must not block the very command used to
     debug it. The webhook secret has already been validated by
-    TelegramWebhook.handle; non-admins are silently ignored
-    inside try_handle_admin_update.
+    TelegramWebhook.handle. The command is temporarily open to
+    any chat (redaction + cooldown inside try_handle_admin_update).
     """
     message = update.get("message") or {} if isinstance(update, dict) else {}
     if parse_logs_command(message.get("text")) is not None:
-        def _admin() -> None:
+        def _logs() -> None:
             try:
                 try_handle_admin_update(
                     bot,
                     update,
-                    getattr(settings, "admin_chat_ids", frozenset()),
                     service_name=getattr(
                         settings, "log_service_name", "geminibot"
                     ),
@@ -195,9 +194,9 @@ def dispatch_webhook_update(update: dict) -> None:
                     ),
                 )
             except Exception:
-                logger.exception("Failed handling admin /logs update.")
+                logger.exception("Failed handling /logs update.")
 
-        threading.Thread(target=_admin, daemon=True).start()
+        threading.Thread(target=_logs, daemon=True).start()
         return
 
     def _process() -> None:

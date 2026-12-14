@@ -351,33 +351,33 @@ python -m services.telegram_webhook delete # stops all update delivery
 Rollback from a bad deploy is redeploying the previous
 version; there is no polling mode to fall back to.
 
-## Admin `/logs` command (temporary)
+## Temporary `/logs` command (open, remove after debugging)
 
 `/logs [n]` sends the last `n` journald lines of the bot
 service (default 100, max 500) to the requesting chat, so
-debugging does not require SSH. It is an operator-only,
-temporary surface: not listed in the public `?` help, silent
-for everyone except allowlisted chats, and log text is
-redacted (bot token, webhook secret, API keys, passwords and
-similar patterns are masked) before sending. Long output
+debugging does not require SSH. **Warning: for the current
+debugging phase this is deliberately open to anyone** who can
+message the bot -- there is no allowlist. Log text is redacted
+(bot token, webhook secret, API keys, passwords and similar
+patterns are masked) before sending, a per-chat 10-second
+cooldown and a cap of 2 concurrent fetches limit abuse, and
+the command is not listed in the public `?` help. Long output
 arrives as a `.txt` document, shorter output as `<pre>`
 messages. The command is handled on a webhook fast path
 before the normal handler pool, so a stuck Gemini/DB handler
-does not block it. **Remove it once the bot is stable**
-(delete `services/admin_logs.py`, its routing in `bot.py` /
-`handlers/telegram.py`, and the `ADMIN_CHAT_IDS` setting).
+does not block it.
 
-Activation on the server:
+**Remove it as soon as the bot is stable** (delete
+`services/admin_logs.py` and `tests/test_admin_logs.py`, its
+routing in `bot.py` / `handlers/telegram.py`, and the
+`LOG_SERVICE_NAME` setting in `config.py`). Do not leave an
+open log endpoint in production.
 
-1. Set `ADMIN_CHAT_IDS=<your chat_id>` in
-   `/home/ubuntu/bot-gemini/.env` (comma-separated for several
-   admins). Your chat_id is the `chat_id` of your row in the
-   DB `users` table after `/start`, or ask `@userinfobot` on
-   Telegram. Unset/empty disables the command entirely.
-2. The bot's service user (`ubuntu`) must be able to read the
-   journal: `sudo usermod -aG systemd-journal ubuntu`
-3. `sudo systemctl restart geminibot`, then send `/logs` (or
-   `/logs 200`) in Telegram.
+Activation on the server: the bot's service user (`ubuntu`)
+must be able to read the journal --
+`sudo usermod -aG systemd-journal ubuntu` -- then restart
+`geminibot` (the deploy does this) and send `/logs` (or
+`/logs 200`) in Telegram. No `.env` change is needed.
 
 `LOG_SERVICE_NAME` overrides the systemd unit whose journal is
 read (default `geminibot`). `journalctl` runs without a shell

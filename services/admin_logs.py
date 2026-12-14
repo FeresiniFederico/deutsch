@@ -1,17 +1,21 @@
 """
-Admin-only ``/logs`` command: recent journald logs in Telegram.
+Temporary open ``/logs`` command: recent journald logs in Telegram.
 
-Operator convenience so debugging does not require SSH. This is
-deliberately temporary surface area: it is restricted to the
-chat_ids in ``ADMIN_CHAT_IDS`` (unset/empty = disabled), it is
-not listed in the public help, log text is redacted before it is
-sent, and it should be removed once the bot is stable (see
-README, "Admin /logs command").
+Operator convenience so debugging does not require SSH. Per
+Federico's explicit decision for the current debugging phase,
+ANY chat may call it -- there is no allowlist. That makes the
+redaction below load-bearing: known secret values plus common
+secret patterns are masked before anything is sent. A per-chat
+cooldown and a small global concurrency cap keep it from being
+hammered. It is not listed in the public help.
+
+This is deliberately temporary surface area and MUST be removed
+once the bot is stable (see README, "Temporary /logs command").
 
 Fast path: ``bot.dispatch_webhook_update`` checks
 ``try_handle_admin_update`` *before* handing the update to
 TeleBot's handler pool, in its own thread. A stuck handler
-(Gemini/DB) therefore cannot block ``/logs`` — the whole point
+(Gemini/DB) therefore cannot block ``/logs`` -- the whole point
 of the command. The normal handler in ``handlers/telegram.py``
 also routes ``/logs`` here as a fallback for any other delivery
 path; the webhook fast path consumes it first, so it never runs
@@ -21,21 +25,19 @@ Security notes:
 
 - The webhook secret is validated before this code ever sees an
   update (services/telegram_webhook.py), so only Telegram can
-  trigger it, and only an allowlisted chat_id gets a reply.
-  Non-admins (and everyone, while disabled) get silence: the
-  command's existence is not revealed.
+  trigger it -- but any Telegram user who finds the bot can ask
+  for (redacted) logs while this exists. Remove it promptly.
 - ``journalctl`` is executed without a shell, with a fixed
   argument list; the only user input is the line count, parsed
   as an integer and clamped to 1..500.
-- Known secret values (bot token, webhook secret, API keys,
-  DB/wallet passwords when present in the environment) plus
-  common secret patterns are masked before sending.
 """
 import html
 import io
 import logging
 import re
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Iterable
 
 logger = logging.getLogger("deutsch_bot.admin_logs")
@@ -49,6 +51,11 @@ DOCUMENT_THRESHOLD_CHARS = 12000
 # Raw log characters per <pre> message; with the tags and HTML
 # escaping this stays under Telegram's 4096-char message limit.
 CHUNK_CHARS = 3500
+# Abuse guards (the command is open to anyone while debugging):
+# one /logs per chat per cooldown, and at most this many log
+# fetches in flight across all chats.
+LOGS_COOLDOWN_SECONDS = 10
+LOGS_MAX_CONCURRENT = 2
 
 _LOGS_COMMAND_RE = re.compile(
     r"^/logs(?:@[A-Za-z0-9_]+)?(?:\s+(\d+))?\s*$", re.IGNORECASE
@@ -84,15 +91,53 @@ _LONG_HEX_RE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
 _LONG_TOKEN_RE = re.compile(r"\b[A-Za-z0-9+/_-]{40,}={0,2}\b")
 
 
-def parse_admin_chat_ids(raw: str | Iterable | None) -> frozenset:
-    """Parses ADMIN_CHAT_IDS (comma list) into a frozenset of str."""
-    if raw is None:
-        return frozenset()
-    if isinstance(raw, str):
-        parts = raw.split(",")
-    else:
-        parts = list(raw)
-    return frozenset(str(part).strip() for part in parts if str(part).strip())
+class LogsRateLimiter:
+    """Per-chat cooldown + global concurrency cap for /logs.
+
+    ``acquire`` returns ``(True, 0)`` and reserves a slot (the
+    caller must ``release`` it), or ``(False, wait_seconds)``
+    when the chat is cooling down or all slots are busy.
+    """
+
+    def __init__(self, cooldown_seconds=LOGS_COOLDOWN_SECONDS,
+                 max_concurrent=LOGS_MAX_CONCURRENT):
+        self.cooldown_seconds = cooldown_seconds
+        self.max_concurrent = max_concurrent
+        self._lock = threading.Lock()
+        self._last_by_chat: dict[str, float] = {}
+        self._active = 0
+
+    def acquire(self, chat_id, now: float | None = None):
+        if now is None:
+            now = time.monotonic()
+        key = str(chat_id)
+        with self._lock:
+            last = self._last_by_chat.get(key)
+            if last is not None:
+                wait = self.cooldown_seconds - (now - last)
+                if wait > 0:
+                    return False, wait
+            if self._active >= self.max_concurrent:
+                return False, float(self.cooldown_seconds)
+            self._active += 1
+            self._last_by_chat[key] = now
+            # Prune stale entries so the dict cannot grow forever.
+            if len(self._last_by_chat) > 1000:
+                cutoff = now - self.cooldown_seconds
+                self._last_by_chat = {
+                    k: v for k, v in self._last_by_chat.items()
+                    if v > cutoff
+                }
+            return True, 0.0
+
+    def release(self) -> None:
+        with self._lock:
+            self._active = max(0, self._active - 1)
+
+
+# Shared by the webhook fast path and the handler fallback so
+# cooldown/concurrency apply across both delivery paths.
+DEFAULT_RATE_LIMITER = LogsRateLimiter()
 
 
 def parse_logs_command(text: str | None) -> int | None:
@@ -100,8 +145,7 @@ def parse_logs_command(text: str | None) -> int | None:
 
     Default 100, clamped to 1..500. Anything that is not exactly
     ``/logs`` with an optional integer argument is not the
-    command (so "/logs please" falls through to normal handling
-    for admins and reveals nothing to anyone else).
+    command (so "/logs please" falls through to normal handling).
     """
     if not text:
         return None
@@ -111,10 +155,6 @@ def parse_logs_command(text: str | None) -> int | None:
     if match.group(1) is None:
         return DEFAULT_LOG_LINES
     return max(1, min(MAX_LOG_LINES, int(match.group(1))))
-
-
-def is_admin(chat_id, admin_chat_ids) -> bool:
-    return str(chat_id) in parse_admin_chat_ids(admin_chat_ids)
 
 
 def redact_logs(text: str, known_secrets: Iterable[str] = ()) -> str:
@@ -246,60 +286,69 @@ def handle_logs_command(
     bot,
     chat_id,
     text: str | None,
-    admin_chat_ids,
     service_name: str = "geminibot",
     runner: Callable = subprocess.run,
     known_secrets: Iterable[str] = (),
+    rate_limiter: LogsRateLimiter | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> bool:
     """Handles ``/logs [n]``; True if the message was consumed.
 
-    Consumed silently for non-admins and while disabled
-    (ADMIN_CHAT_IDS unset): no reply, nothing revealed, and the
-    message is not treated as an exercise answer either.
+    Open to any chat (temporary debugging decision -- see module
+    docstring); redaction always applies. Throttled chats get a
+    brief wait message instead of logs.
     """
     lines = parse_logs_command(text)
     if lines is None:
         return False
-    if not is_admin(chat_id, admin_chat_ids):
-        logger.warning(
-            "Ignoring /logs from non-admin chat %s.", chat_id
+    limiter = rate_limiter if rate_limiter is not None else LogsRateLimiter()
+    allowed, wait = limiter.acquire(chat_id, now=clock())
+    if not allowed:
+        bot.send_message(
+            chat_id,
+            f"\u23f3 Troppi /logs: riprova tra {max(1, int(wait + 0.999))} secondi.",
         )
         return True
     try:
-        raw = fetch_logs(lines, service_name=service_name, runner=runner)
-    except LogsError as exc:
-        logger.error("Admin /logs failed for chat %s: %s", chat_id, exc)
-        bot.send_message(
-            chat_id,
-            f"⚠️ Impossibile leggere i log: {exc}\n\n"
-            "Se è un problema di permessi, l'utente del servizio "
-            "deve poter leggere il journal:\n"
-            "sudo usermod -aG systemd-journal ubuntu\n"
-            "sudo systemctl restart geminibot",
-        )
+        try:
+            raw = fetch_logs(lines, service_name=service_name, runner=runner)
+        except LogsError as exc:
+            logger.error("/logs failed for chat %s: %s", chat_id, exc)
+            bot.send_message(
+                chat_id,
+                f"\u26a0\ufe0f Impossibile leggere i log: {exc}\n\n"
+                "Se \u00e8 un problema di permessi, l'utente del servizio "
+                "deve poter leggere il journal:\n"
+                "sudo usermod -aG systemd-journal ubuntu\n"
+                "sudo systemctl restart geminibot",
+            )
+            return True
+        if not raw.strip():
+            bot.send_message(chat_id, "\U0001f4dc Nessuna riga di log disponibile.")
+            return True
+        send_logs(bot, chat_id, redact_logs(raw, known_secrets))
         return True
-    if not raw.strip():
-        bot.send_message(chat_id, "📜 Nessuna riga di log disponibile.")
-        return True
-    send_logs(bot, chat_id, redact_logs(raw, known_secrets))
-    return True
+    finally:
+        limiter.release()
 
 
 def try_handle_admin_update(
     bot,
     update: dict,
-    admin_chat_ids,
     service_name: str = "geminibot",
     runner: Callable = subprocess.run,
     known_secrets: Iterable[str] = (),
+    rate_limiter: LogsRateLimiter | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> bool:
     """Webhook fast path: consume ``/logs`` before normal dispatch.
 
-    Returns True when the update was a /logs command (handled or
-    silently ignored), so the caller must not dispatch it to the
-    TeleBot handler pool. Runs in the caller's thread; bot.py
-    calls it in a dedicated daemon thread so a stuck handler
-    pool cannot block it.
+    Returns True when the update was a /logs command, so the
+    caller must not dispatch it to the TeleBot handler pool.
+    Runs in the caller's thread; bot.py calls it in a dedicated
+    daemon thread so a stuck handler pool cannot block it.
+    (Name kept from the admin-only version; the command is
+    temporarily open to any chat.)
     """
     if not isinstance(update, dict):
         return False
@@ -313,8 +362,12 @@ def try_handle_admin_update(
         bot,
         chat_id,
         text,
-        admin_chat_ids,
         service_name=service_name,
         runner=runner,
         known_secrets=known_secrets,
+        rate_limiter=(
+            rate_limiter if rate_limiter is not None
+            else DEFAULT_RATE_LIMITER
+        ),
+        clock=clock,
     )

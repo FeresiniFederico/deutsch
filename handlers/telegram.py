@@ -19,7 +19,11 @@ from services.gemini import GeminiService
 from services.tts import create_audio_buffer
 from state import get_streak, format_streak_message, save_last_run_date
 from services.pdf_guide import html_to_pdf_buffer
-from services.admin_logs import handle_logs_command, parse_logs_command
+from services.admin_logs import (
+    DEFAULT_RATE_LIMITER,
+    handle_logs_command,
+    parse_logs_command,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -384,18 +388,18 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         chat_id = message.chat.id
         logger.info("Message received from %s: '%s'", chat_id, text)
 
-        # Admin-only /logs (services/admin_logs.py). Normally
+        # Temporary open /logs (services/admin_logs.py). Normally
         # consumed by the webhook fast path in bot.py before the
         # handler pool; this is the fallback for any other
-        # delivery path. Silent for non-admins/disabled, never
-        # listed in the public help, and checked before access
-        # tier/storage so a DB problem cannot block debugging.
+        # delivery path. Never listed in the public help, and
+        # checked before access tier/storage so a DB problem
+        # cannot block debugging.
         if parse_logs_command(text) is not None:
             handle_logs_command(
                 bot,
                 chat_id,
                 text,
-                getattr(settings, "admin_chat_ids", frozenset()),
+                rate_limiter=DEFAULT_RATE_LIMITER,
                 service_name=getattr(
                     settings, "log_service_name", "geminibot"
                 ),
