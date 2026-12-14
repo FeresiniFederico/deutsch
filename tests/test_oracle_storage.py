@@ -28,9 +28,10 @@ class FakeDB:
     def __init__(self):
         self.users = {}
         self.contexts = {
-            "A1": "TBD: common A1 context to be authored/migrated.",
-            "A2": "Contesto comune A2",
+            "A1": "TBD: common A1 word list to be authored/migrated.",
+            "A2": "Parole A2:\n- der Bahnhof — la stazione",
         }
+        # Legacy deprecated table rows: code must never read them.
         self.words = []          # (chat_id, word, translation, seq)
         self.user_exercises = []  # (chat_id, custom_content, seq)
         self.sessions = []       # dicts
@@ -75,23 +76,32 @@ class FakeCursor:
                 "level": "A1", "tier": "free", "tier_expires_at": None,
                 "status": "idle", "streak": 0, "max_streak": 0,
                 "last_run_date": None,
+                "personal_context": p.get("personal_context"),
             }
         elif s.startswith("UPDATE USERS SET LAST_SEEN_AT"):
             u = db.users[p["chat_id"]]
             u["username"] = p.get("username") or u["username"]
             u["first_name"] = p.get("first_name") or u["first_name"]
+        elif s.startswith("SELECT LEVEL_CODE, PERSONAL_CONTEXT FROM USERS"):
+            u = db.users.get(p["chat_id"])
+            self.rows = ([(u["level"], u["personal_context"])]
+                         if u else [])
         elif s.startswith("SELECT LEVEL_CODE FROM USERS"):
             u = db.users.get(p["chat_id"])
             self.rows = [(u["level"],)] if u else []
+        elif s.startswith("SELECT PERSONAL_CONTEXT FROM USERS"):
+            u = db.users.get(p["chat_id"])
+            self.rows = [(u["personal_context"],)] if u else []
+        elif s.startswith("UPDATE USERS SET PERSONAL_CONTEXT"):
+            db.users[p["chat_id"]]["personal_context"] = (
+                p["personal_context"])
         elif s.startswith("SELECT CONTEXT_TEXT FROM CONTEXT_LEVELS"):
-            self.rows = [(db.contexts.get(p["level_code"]),)]
-        elif s.startswith("SELECT WORD, TRANSLATION FROM USER_WORDS"):
-            rows = [(w, t) for cid, w, t, seq in
-                    sorted(db.words, key=lambda x: -x[3])
-                    if cid == p["chat_id"]]
-            self.rows = rows[:p["limit"]]
-        elif s.startswith("UPDATE CONTEXT_LEVELS"):
-            db.contexts[p["level_code"]] = p["context_text"]
+            # Missing level row reads as no row, like Oracle.
+            self.rows = ([(db.contexts[p["level_code"]],)]
+                         if p["level_code"] in db.contexts else [])
+        # Deliberately no USER_WORDS / UPDATE CONTEXT_LEVELS
+        # branch: touching the deprecated per-word table or
+        # mutating the common list from user code must fail.
         elif s.startswith("SELECT UE.CUSTOM_CONTENT"):
             rows = [(c, None) for cid, c, seq in
                     sorted(db.user_exercises, key=lambda x: -x[2])
@@ -254,6 +264,8 @@ class TestRegistration(unittest.TestCase):
         storage, db = make_storage()
         self.assertTrue(storage.ensure_user(111, username="anna"))
         self.assertEqual(db.users[111]["tier"], "free")
+        # New users start with an empty personal word-list blob.
+        self.assertFalse(db.users[111]["personal_context"])
         db.users[111]["tier"] = "paying"
         db.users[111]["status"] = "conversation"
         self.assertFalse(storage.ensure_user(111, first_name="Anna"))
@@ -288,10 +300,19 @@ class TestPerUserIsolation(unittest.TestCase):
         storage.ensure_user(2)
         db.users[1]["level"] = "A2"
         db.users[2]["level"] = "A2"
-        db.words.append((1, "der Bahnhof", "la stazione", db.next_seq()))
-        self.assertIn("Contesto comune A2", storage.get_context(1))
-        self.assertIn("der Bahnhof", storage.get_context(1))
-        self.assertNotIn("der Bahnhof", storage.get_context(2))
+        db.users[1]["personal_context"] = "- die Gemeinde — il comune"
+        # Legacy user_words rows are deprecated: never merged.
+        db.words.append((1, "der Flughafen", "l'aeroporto",
+                         db.next_seq()))
+        context1 = storage.get_context(1)
+        self.assertIn("Parole A2:", context1)
+        self.assertIn("Parole personali:\n- die Gemeinde", context1)
+        self.assertNotIn("der Flughafen", context1)
+        context2 = storage.get_context(2)
+        self.assertIn("Parole A2:", context2)
+        self.assertNotIn("die Gemeinde", context2)
+        # Empty personal blob: exactly the common word list.
+        self.assertEqual(context2, db.contexts["A2"])
 
         storage.update_exercise("Esercizio uno", chat_id=1)
         storage.update_exercise("Esercizio due", chat_id=2)
@@ -318,16 +339,107 @@ class TestPerUserIsolation(unittest.TestCase):
         storage.set_conversation_status(1, "")
         self.assertEqual(storage.get_conversation_status(1), "")
 
-    def test_placeholder_context_reads_empty_and_history_capped(self):
+    def test_placeholder_context_falls_back_to_word_list_and_history_capped(self):
+        # Regression (2026-12-14): placeholder/empty level context
+        # read as "", and run_morning_task then sent nothing —
+        # "ancora" got no reply. get_context must never be empty;
+        # it falls back to the built-in default word list.
+        from services.oracle_storage import default_level_context
+
         storage, db = make_storage()
         storage.ensure_user(7)  # A1 placeholder context
-        self.assertEqual(storage.get_context(7), "")
+        context = storage.get_context(7)
+        self.assertTrue(context)
+        self.assertEqual(context, default_level_context("A1"))
+        self.assertIn("Parole A1:", context)
+        # Empty text and a missing row fall back the same way,
+        # and the personal blob still merges on top in full.
+        db.contexts["A1"] = ""
+        db.users[7]["personal_context"] = "- der Bahnhof — la stazione"
+        context = storage.get_context(7)
+        self.assertTrue(context.startswith("Parole A1:"))
+        self.assertIn("Parole personali:\n- der Bahnhof", context)
+        del db.contexts["A1"]
+        self.assertIn("Parole A1:", storage.get_context(7))
+        # Unknown level falls back to the A2 word list.
+        db.users[7]["level"] = "C2"
+        db.users[7]["personal_context"] = None
+        self.assertEqual(storage.get_context(7),
+                         default_level_context("A2"))
         storage.set_conversation_status(7, CONVERSATION_STATUS)
         storage.set_conversation_history(
             7, [{"role": "user", "text": f"msg {i}"} for i in range(10)])
         history = storage.get_conversation_history(7)
         self.assertEqual(len(history), 7)
         self.assertEqual(history[0]["text"], "msg 3")
+
+
+class FakeClob:
+    """Mimics an oracledb LOB: text only via .read()."""
+
+    def __init__(self, text):
+        self._text = text
+
+    def read(self):
+        return self._text
+
+
+class TestWordListContext(unittest.TestCase):
+    def test_full_personal_blob_over_50_lines_preserved(self):
+        storage, db = make_storage()
+        storage.ensure_user(1)
+        db.users[1]["level"] = "A2"
+        blob = "\n".join(f"- Wort{i} — parola{i}" for i in range(80))
+        db.users[1]["personal_context"] = blob
+        context = storage.get_context(1)
+        # No 50-word cap: the whole blob, heading + every line.
+        self.assertTrue(context.endswith(blob))
+        self.assertEqual(context.count("- Wort"), 80)
+        self.assertIn("\n\nParole personali:\n- Wort0", context)
+
+    def test_clob_values_for_common_and_personal(self):
+        storage, db = make_storage()
+        storage.ensure_user(1)
+        db.users[1]["level"] = "A2"
+        db.contexts["A2"] = FakeClob("Parole A2:\n- der Zug — il treno")
+        db.users[1]["personal_context"] = FakeClob(
+            "- die Gemeinde — il comune")
+        context = storage.get_context(1)
+        self.assertIn("- der Zug", context)
+        self.assertIn("Parole personali:\n- die Gemeinde", context)
+
+    def test_update_and_replace_touch_personal_blob_only(self):
+        storage, db = make_storage()
+        storage.ensure_user(1)
+        db.users[1]["level"] = "A2"
+        common_before = db.contexts["A2"]
+        storage.update_context("- neu — nuovo", chat_id=1)
+        self.assertEqual(db.users[1]["personal_context"],
+                         "- neu — nuovo")
+        storage.update_context("- alt — vecchio", chat_id=1)
+        self.assertEqual(db.users[1]["personal_context"],
+                         "- neu — nuovo\n- alt — vecchio")
+        storage.replace_context("- gut — bene", chat_id=1)
+        self.assertEqual(db.users[1]["personal_context"],
+                         "- gut — bene")
+        self.assertEqual(db.contexts["A2"], common_before)
+
+    def test_context_command_sends_merged_blob_in_chunks(self):
+        from handlers.telegram import handle_context_command
+
+        storage, db = make_storage()
+        storage.ensure_user(9)
+        db.users[9]["level"] = "A2"
+        db.users[9]["personal_context"] = "\n".join(
+            f"- Wort{i} — parola numero {i}" for i in range(250))
+        bot = FakeBot()
+        handle_context_command(bot, 9, storage)
+        # send_long_message splits at 4000 chars; nothing lost.
+        self.assertGreater(len(bot.sent), 1)
+        joined = "".join(text for _chat, text in bot.sent)
+        self.assertIn("Parole A2:", joined)
+        self.assertIn("Parole personali:", joined)
+        self.assertIn("- Wort249", joined)
 
 
 class TestBackendSelection(unittest.TestCase):

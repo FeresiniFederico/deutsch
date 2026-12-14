@@ -30,13 +30,44 @@ interface, passing the sender's `chat_id`.
 The default implementation is the multi-user Oracle Autonomous
 Database (`services/oracle_storage.py`: `OracleStorage`):
 one `users` row per `chat_id` (status, tier free/paying/blocked,
-level, streak), one common learning context per CEFR level
-(`context_levels`) plus a small per-user vocabulary overlay
-(`user_words`, latest 50 merged at prompt time), per-user
-conversation sessions/messages, and shared daily exercises per
-level. Sending `/start` registers a new `chat_id` as a `free`
-user (idempotent: existing tier/status are preserved); a first
+level, streak, personal word list), one common word list per
+CEFR level (`context_levels`), per-user conversation
+sessions/messages, and shared daily exercises per level.
+Sending `/start` registers a new `chat_id` as a `free` user
+(idempotent: existing tier/status are preserved); a first
 message of any other kind auto-registers defensively.
+
+#### Learning context model (word lists only)
+
+The context is only lists of words, each stored as a **single
+string** — there is no row per word:
+
+- **Common word list per level**: `context_levels.context_text`
+  holds one word-list string for each of A1/A2/B1, shared by
+  every user at that level.
+- **Personal word list**: `users.personal_context` (CLOB) holds
+  one word-list string per user (empty/`NULL` for a new user).
+  It is merged in full at prompt time — no cap — appended after
+  the common list under `Parole personali:`. The daily/`ancora`
+  exercise, conversation mode, `text`, `flashcards` and the
+  `context` command all use this same merged string.
+- If the common list for a level is empty, missing, or still a
+  `TBD:` placeholder, the bot logs a warning and falls back to
+  a short built-in default word list for that level, so
+  `get_context` never returns empty and `ancora` never fails
+  silently. The Friday summary update appends to the user's
+  personal blob, never to the shared level list.
+- The legacy `user_words` table (one row per word) is
+  **deprecated**: it is retained in the schema for a possible
+  future per-word mastery feature, but the code neither reads
+  nor writes it.
+
+To edit a context, replace the single string, e.g. in SQL:
+`UPDATE context_levels SET context_text = '<word list>' WHERE
+level_code = 'A2'` for the common list, or
+`UPDATE users SET personal_context = '<word list>' WHERE
+chat_id = <id>` for one user (one word per line, e.g.
+`- der Bahnhof — la stazione`).
 
 Google Sheets (`services/sheets.py`: `SheetsService`, alias
 `GoogleSheetsStorage`) remains as the single-learner rollback:
