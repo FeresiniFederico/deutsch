@@ -17,8 +17,8 @@ import unittest
 
 from prompts import Prompts
 from services.word_of_day import (
-    choose_word,
-    parse_word_entries,
+    generate_word_message,
+    send_manual_word,
     send_word_of_day,
 )
 
@@ -82,61 +82,29 @@ class TestTeacherSentence(unittest.TestCase):
         self.assertNotIn("insegnante", between)
 
 
-class TestParseWordEntries(unittest.TestCase):
-    def test_parses_equals_and_dash_dedupes_skips_headers(self):
-        entries = parse_word_entries(CONTEXT)
-        self.assertEqual(entries, [
-            ("der Bahnhof", "la stazione"),
-            ("hinzufügen (fügt hinzu)",
-             "aggiungere (Verbo separabile)"),
-            ("die Krankenkasse", "la cassa malati"),
-            ("treu", "fedele"),
-        ])
-
-    def test_empty_context_no_entries(self):
-        self.assertEqual(parse_word_entries(""), [])
-        self.assertEqual(parse_word_entries(None), [])
-
-
-class TestChooseWord(unittest.TestCase):
-    def test_seeded_choice_and_exclusion(self):
-        entries = parse_word_entries(CONTEXT)
-        first = choose_word(entries, rng=random.Random(42))
-        self.assertEqual(
-            first, choose_word(entries, rng=random.Random(42)),
-        )
-        for seed in range(20):
-            chosen = choose_word(
-                entries, exclude=first[0], rng=random.Random(seed),
-            )
-            self.assertNotEqual(chosen[0], first[0])
-
-    def test_single_entry_exclusion_still_returns_it(self):
-        entries = [("treu", "fedele")]
-        self.assertEqual(
-            choose_word(entries, exclude="treu",
-                        rng=random.Random(1)),
-            ("treu", "fedele"),
-        )
-        self.assertIsNone(choose_word([]))
-
-
 def make_storage(last=None):
     storage = MagicMock()
     storage.get_last_word_of_day.return_value = last
     return storage
 
 
+def gemini_picking(picks, explanation="🌅 <b>Parola</b> testo"):
+    """Gemini mock: JSON picks in order, then the explanation."""
+    gemini = MagicMock()
+    replies = [
+        '{"german": "%s", "italian": "%s"}' % pick for pick in picks
+    ] + [explanation]
+    gemini.generate_content.side_effect = replies
+    return gemini
+
+
 class TestSendWordOfDay(unittest.TestCase):
-    def test_sends_and_records_word(self):
-        bot, gemini = MagicMock(), MagicMock()
-        gemini.generate_content.return_value = (
-            "🌅 <b>Parola del giorno</b> ..."
-        )
+    def test_sends_random_word_and_records(self):
+        bot = MagicMock()
+        gemini = gemini_picking([("der Schmetterling", "la farfalla")])
         storage = make_storage()
         ok = send_word_of_day(
-            bot, 123, storage, gemini, CONTEXT, "A2",
-            "2026-12-15", rng=random.Random(7),
+            bot, 123, storage, gemini, "A2", "2026-12-15",
         )
         self.assertTrue(ok)
         bot.send_message.assert_called_once()
@@ -144,37 +112,47 @@ class TestSendWordOfDay(unittest.TestCase):
             bot.send_message.call_args.kwargs.get("parse_mode"),
             "HTML",
         )
-        # Prompt carries teacher framing + chosen word.
-        prompt = gemini.generate_content.call_args.args[0]
-        self.assertIn("esame di certificazione di livello A2", prompt)
-        self.assertIn("Etimologia", prompt)
-        storage.set_last_word_of_day.assert_called_once()
-        word, date_str, chat_id = (
-            storage.set_last_word_of_day.call_args.args
+        pick_prompt = gemini.generate_content.call_args_list[0].args[0]
+        self.assertIn("esame di certificazione di livello A2", pick_prompt)
+        # No exclusion list: any random word is fine.
+        self.assertNotIn("der Bahnhof", pick_prompt)
+        explain_prompt = gemini.generate_content.call_args_list[1].args[0]
+        self.assertIn("der Schmetterling", explain_prompt)
+        self.assertIn("Etimologia", explain_prompt)
+        storage.set_last_word_of_day.assert_called_once_with(
+            "der Schmetterling", "2026-12-15", 123,
         )
-        self.assertIn(word, [e[0] for e in parse_word_entries(CONTEXT)])
-        self.assertEqual((date_str, chat_id), ("2026-12-15", 123))
 
-    def test_yesterdays_word_not_repeated(self):
-        bot, gemini = MagicMock(), MagicMock()
-        gemini.generate_content.return_value = "testo"
-        storage = make_storage(last=("der Bahnhof", "2026-12-14"))
-        for seed in range(10):
-            storage.set_last_word_of_day.reset_mock()
-            send_word_of_day(
-                bot, 123, storage, gemini, CONTEXT, "A1",
-                "2026-12-15", rng=random.Random(seed),
-            )
-            self.assertNotEqual(
-                storage.set_last_word_of_day.call_args.args[0],
-                "der Bahnhof",
-            )
+    def test_word_already_in_context_is_fine_no_retry(self):
+        bot = MagicMock()
+        # Pick is in the context: accepted as-is, one pick call.
+        gemini = gemini_picking([("der Bahnhof", "la stazione")])
+        storage = make_storage()
+        ok = send_word_of_day(
+            bot, 123, storage, gemini, "A1", "2026-12-15",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(gemini.generate_content.call_count, 2)
+        storage.set_last_word_of_day.assert_called_once_with(
+            "der Bahnhof", "2026-12-15", 123,
+        )
+
+    def test_yesterdays_word_excluded(self):
+        bot = MagicMock()
+        gemini = gemini_picking([("die Wolke", "la nuvola")])
+        storage = make_storage(last=("der Regenbogen", "2026-12-14"))
+        ok = send_word_of_day(
+            bot, 123, storage, gemini, "A1", "2026-12-15",
+        )
+        self.assertTrue(ok)
+        pick_prompt = gemini.generate_content.call_args_list[0].args[0]
+        self.assertIn("der Regenbogen", pick_prompt)
 
     def test_already_sent_today_skips(self):
         bot, gemini = MagicMock(), MagicMock()
         storage = make_storage(last=("treu", "2026-12-15"))
         ok = send_word_of_day(
-            bot, 123, storage, gemini, CONTEXT, "A1", "2026-12-15",
+            bot, 123, storage, gemini, "A1", "2026-12-15",
         )
         self.assertFalse(ok)
         gemini.generate_content.assert_not_called()
@@ -184,30 +162,153 @@ class TestSendWordOfDay(unittest.TestCase):
         bot, gemini = MagicMock(), MagicMock()
         gemini.generate_content.side_effect = RuntimeError("quota")
         ok = send_word_of_day(
-            bot, 123, make_storage(), gemini, CONTEXT, "A1",
+            bot, 123, make_storage(), gemini, "A1",
             "2026-12-15",
         )
         self.assertFalse(ok)
         bot.send_message.assert_not_called()
 
-    def test_empty_gemini_reply_skips(self):
-        bot, gemini = MagicMock(), MagicMock()
-        gemini.generate_content.return_value = "  "
+    def test_empty_explanation_skips(self):
+        bot = MagicMock()
+        gemini = gemini_picking(
+            [("die Wolke", "la nuvola")], explanation="  ",
+        )
         ok = send_word_of_day(
-            bot, 123, make_storage(), gemini, CONTEXT, "A1",
+            bot, 123, make_storage(), gemini, "A1",
             "2026-12-15",
         )
         self.assertFalse(ok)
         bot.send_message.assert_not_called()
 
-    def test_no_parseable_words_skips(self):
-        bot, gemini = MagicMock(), MagicMock()
+    def test_teaches_word_without_context(self):
+        bot = MagicMock()
+        gemini = gemini_picking([("die Wolke", "la nuvola")])
         ok = send_word_of_day(
-            bot, 123, make_storage(), gemini, "solo prosa", "A1",
-            "2026-12-15",
+            bot, 123, make_storage(), gemini, "A1", "2026-12-15",
+        )
+        self.assertTrue(ok)
+        bot.send_message.assert_called_once()
+
+
+class TestManualWord(unittest.TestCase):
+    def test_manual_word_records_value_only(self):
+        bot = MagicMock()
+        gemini = gemini_picking(
+            [("der Schmetterling", "la farfalla")],
+            explanation="✨ <b>Nuova parola</b> testo",
+        )
+        storage = make_storage(last=("die Wolke", "2026-12-15"))
+        ok = send_manual_word(bot, 123, storage, gemini, "B1")
+        self.assertTrue(ok)
+        bot.send_message.assert_called_once()
+        explain_prompt = gemini.generate_content.call_args_list[1].args[0]
+        self.assertIn("Nuova parola", explain_prompt)
+        self.assertIn("livello B1", explain_prompt)
+        # Value recorded, morning date untouched: the morning
+        # word (already sent today) is not re-marked, and a
+        # manual word before the morning run cannot suppress it.
+        storage.set_last_word.assert_called_once_with(
+            "der Schmetterling", 123,
+        )
+        storage.set_last_word_of_day.assert_not_called()
+
+    def test_manual_word_repeatable_excludes_previous(self):
+        bot = MagicMock()
+        storage = make_storage(last=("die Wolke", "2026-12-14"))
+        gemini = gemini_picking([("der Blitz", "il fulmine")])
+        self.assertTrue(
+            send_manual_word(bot, 123, storage, gemini, "A1")
+        )
+        pick_prompt = gemini.generate_content.call_args_list[0].args[0]
+        self.assertIn("die Wolke", pick_prompt)
+
+    def test_manual_word_failure_returns_false(self):
+        bot, gemini = MagicMock(), MagicMock()
+        gemini.generate_content.side_effect = RuntimeError("quota")
+        ok = send_manual_word(
+            bot, 123, make_storage(), gemini, "A1",
         )
         self.assertFalse(ok)
-        gemini.generate_content.assert_not_called()
+        bot.send_message.assert_not_called()
+
+    def test_generate_raises_on_unusable_pick(self):
+        gemini = MagicMock()
+        gemini.generate_content.return_value = "nessun json"
+        with self.assertRaises(ValueError):
+            generate_word_message(gemini, "A1")
+
+
+class TestWordCommandRouting(unittest.TestCase):
+    def _dispatch(self, text, in_conversation=False):
+        from handlers.telegram import register_handlers
+        from services.access import DefaultAccessService
+
+        handlers = []
+        bot = MagicMock()
+        bot.message_handler.side_effect = (
+            lambda **kw: (lambda fn: handlers.append(fn) or fn)
+        )
+        storage = MagicMock()
+        storage.get_conversation_status.return_value = (
+            "CONVERSATION" if in_conversation else ""
+        )
+        storage.get_context.return_value = CONTEXT
+        storage.get_user_level.return_value = "A1"
+        storage.get_last_word_of_day.return_value = None
+        gemini = gemini_picking([("die Wolke", "la nuvola")])
+        register_handlers(
+            bot, storage, gemini, MagicMock(),
+            access=DefaultAccessService(),
+        )
+        handler = handlers[0]
+        message = MagicMock()
+        message.text = text
+        message.chat.id = 123
+        message.message_id = 1
+        message.from_user.username = "federico"
+        message.from_user.first_name = "Federico"
+        with patch("handlers.telegram.threading.Thread") as thread:
+            def _start():
+                kwargs = thread.call_args.kwargs
+                if kwargs["target"].__name__ == "handle_word_command":
+                    kwargs["target"](*kwargs["args"])
+            thread.return_value.start.side_effect = _start
+            handler(message)
+        return bot, storage, gemini
+
+    def test_word_command_sends_word(self):
+        bot, storage, _gemini = self._dispatch("word")
+        texts = [c.args[1] for c in bot.send_message.call_args_list
+                 if len(c.args) > 1]
+        self.assertTrue(any("Parola" in t for t in texts))
+        storage.set_last_word.assert_called_once_with("die Wolke", 123)
+
+    def test_slash_word_command(self):
+        bot, storage, _gemini = self._dispatch("/word")
+        storage.set_last_word.assert_called_once_with("die Wolke", 123)
+
+    def test_word_in_conversation_is_reply_not_command(self):
+        bot, storage, _gemini = self._dispatch(
+            "word", in_conversation=True,
+        )
+        storage.set_last_word.assert_not_called()
+
+    def test_word_failure_replies_retry_message(self):
+        from handlers.telegram import handle_word_command
+
+        bot, storage, gemini = MagicMock(), MagicMock(), MagicMock()
+        storage.get_context.return_value = CONTEXT
+        storage.get_user_level.return_value = "A1"
+        storage.get_last_word_of_day.return_value = None
+        gemini.generate_content.side_effect = RuntimeError("quota")
+        handle_word_command(bot, 123, storage, gemini)
+        texts = [c.args[1] for c in bot.send_message.call_args_list]
+        self.assertTrue(any("Riprova" in t for t in texts))
+
+    def test_help_lists_word(self):
+        from handlers.telegram import format_supported_inputs
+
+        self.assertIn("word", format_supported_inputs())
 
 
 class TestMorningTaskOrder(unittest.TestCase):
@@ -228,7 +329,9 @@ class TestMorningTaskOrder(unittest.TestCase):
         gemini = MagicMock()
         gemini.generate_content.side_effect = (
             lambda prompt: (
-                "PAROLA DEL GIORNO TESTO"
+                '{"german": "die Wolke", "italian": "la nuvola"}'
+                if "Scelta di una parola" in prompt
+                else "PAROLA DEL GIORNO TESTO"
                 if "Parola del giorno" in prompt
                 else "ESERCIZIO TESTO"
             )

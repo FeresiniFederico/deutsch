@@ -138,7 +138,6 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                     chat_id=target_chat_id,
                     storage=storage_service,
                     gemini=gemini_service,
-                    context_text=context_text,
                     level=level,
                     today_str=today_str,
                 )

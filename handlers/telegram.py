@@ -24,6 +24,7 @@ from services.admin_logs import (
     handle_logs_command,
     parse_logs_command,
 )
+from services.word_of_day import send_manual_word
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ SUPPORTED_INPUTS = (
     ("/start", "Registrati (piano gratuito) e mostra il benvenuto"),
     ("?", "Mostra questo elenco dei comandi disponibili"),
     ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
+    ("word", "Una parola tedesca a caso per il tuo livello, con etimologia ed esempi"),
     ("audio", "Genera l'audio dell'esercizio del giorno"),
     ("context", "Mostra il contesto attuale di apprendimento"),
     ("streak", "Mostra la tua streak di giorni consecutivi"),
@@ -249,6 +251,37 @@ def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageSer
     except Exception as e:
         logger.error("Error fetching context: %s", e)
         bot.send_message(chat_id, f"⚠️ Errore nel recupero del contesto: {e}")
+
+
+def handle_word_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
+    """Handles 'word': one random German word for the DB level.
+
+    Any word is fine, in the learning context or not. The
+    explanation carries translation, etymology, derivations
+    and examples. Repeatable. A failure always replies with a
+    retry message — a manual command must never stay silent.
+    """
+    try:
+        sent = send_manual_word(
+            bot=bot,
+            chat_id=chat_id,
+            storage=storage,
+            gemini=gemini,
+            level=_user_level(storage, chat_id),
+        )
+        if not sent:
+            bot.send_message(
+                chat_id,
+                "⚠️ Non sono riuscito a generare una nuova parola. "
+                "Riprova tra poco con 'word'.",
+            )
+    except Exception as e:
+        logger.error("Error in word command: %s", e)
+        bot.send_message(
+            chat_id,
+            "⚠️ Non sono riuscito a generare una nuova parola. "
+            "Riprova tra poco con 'word'.",
+        )
 
 
 def handle_student_solution(
@@ -505,6 +538,18 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if command in ("ancora", "/ancora"):
             bot.reply_to(message, "🔄 Comando 'ancora' ricevuto. Avvio manuale del task mattutino...")
             threading.Thread(target=trigger_morning_task_fn,args=(chat_id,False), daemon=True).start()
+            return
+
+        # "word" is checked after conversation precedence above:
+        # inside conversation mode it is a conversation reply,
+        # like every other command word.
+        if command in ("word", "/word") or command_token == "/word":
+            bot.reply_to(message, "✨ Cerco una parola nuova per te...")
+            threading.Thread(
+                target=handle_word_command,
+                args=(bot, chat_id, storage, gemini),
+                daemon=True,
+            ).start()
             return
 
         if command in ("audio", "/audio"):

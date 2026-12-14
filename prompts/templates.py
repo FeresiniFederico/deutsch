@@ -45,20 +45,60 @@ class Prompts:
         )
 
     @staticmethod
-    def word_of_day(german: str, italian: str, level: str | None) -> str:
-        """Prompt for the morning 'word of the day' message."""
+    def new_word_pick(level: str | None,
+                      avoid_word: str | None = None) -> str:
+        """Prompt asking Gemini to pick a random German word.
+
+        Any word appropriate for the user's certificate level
+        is fine — it does not matter whether it is already in
+        the learning context or not, so there is no exclusion
+        list and no collision check. ``avoid_word`` only asks
+        not to repeat the last word sent. Gemini answers JSON
+        only; services/word_of_day.py parses it.
+        """
+        lvl = Prompts.normalise_level(level)
+        avoid = (
+            f"\nEvita solo di ripetere l'ultima parola già "
+            f"proposta: {avoid_word}."
+            if avoid_word else ""
+        )
+        return f"""
+{Prompts.teacher_sentence(lvl)}
+
+*** Scelta di una parola ***
+Scegli UNA parola tedesca a caso per lo studente, adatta al
+livello {lvl} dell'esame di certificazione e utile nella vita
+quotidiana in un paese di lingua tedesca. Non importa se la
+parola è già nel suo contesto di apprendimento o è nuova.{avoid}
+
+Rispondi SOLO con un oggetto JSON valido, senza markdown e
+senza testo fuori dal JSON, con esattamente queste chiavi:
+{{
+  "german": "La parola tedesca scelta (con articolo der/die/das se è un sostantivo, infinito se è un verbo)",
+  "italian": "Traduzione italiana breve"
+}}
+"""
+
+    @staticmethod
+    def word_of_day(german: str, italian: str, level: str | None,
+                    title: str = "Parola del giorno") -> str:
+        """Prompt explaining one German word in Italian.
+
+        Used for the morning word of the day and for the manual
+        ``word`` command (title "Nuova parola").
+        """
         lvl = Prompts.normalise_level(level)
         return f"""
 {Prompts.teacher_sentence(lvl)}
 
-*** Parola del giorno ***
+*** {title} ***
 Parola tedesca: {german}
 Traduzione italiana: {italian}
 
-Scrivi la "parola del giorno" per lo studente, in italiano,
+Scrivi la "{title.lower()}" per lo studente, in italiano,
 con esattamente questa struttura e nient'altro:
 
-🌅 <b>Parola del giorno: {german}</b>
+🌅 <b>{title}: {german}</b>
 🇮🇹 <b>Significato:</b> {italian} (aggiungi articolo e plurale se è un sostantivo, o le forme principali se è un verbo)
 📜 <b>Etimologia:</b> origine della parola in 2-3 frasi: da dove viene, come si è formata, eventuali radici o parole imparentate in altre lingue.
 🌱 <b>Derivati e famiglia di parole:</b> 3-5 parole derivate o composte con la traduzione italiana.

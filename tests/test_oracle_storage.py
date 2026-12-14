@@ -98,8 +98,11 @@ class FakeCursor:
         elif s.startswith("UPDATE USERS SET LAST_WORD_OF_DAY"):
             u = db.users[p["chat_id"]]
             u["last_word_of_day"] = p["word"]
-            u["last_word_of_day_date"] = datetime.strptime(
-                p["date_str"], "%Y-%m-%d").date()
+            # set_last_word (manual command) has no date_str: it
+            # must leave the morning date untouched.
+            if "date_str" in p:
+                u["last_word_of_day_date"] = datetime.strptime(
+                    p["date_str"], "%Y-%m-%d").date()
         elif s.startswith("SELECT PERSONAL_CONTEXT FROM USERS"):
             u = db.users.get(p["chat_id"])
             self.rows = [(u["personal_context"],)] if u else []
@@ -577,6 +580,16 @@ class TestLevelAndWordOfDay(unittest.TestCase):
         # Per-user isolation.
         storage.ensure_user(222)
         self.assertIsNone(storage.get_last_word_of_day(222))
+
+    def test_set_last_word_keeps_morning_date(self):
+        storage, db = make_storage()
+        storage.ensure_user(111)
+        storage.set_last_word_of_day("die Wolke", "2026-12-15", 111)
+        storage.set_last_word("der Blitz", 111)
+        self.assertEqual(
+            storage.get_last_word_of_day(111),
+            ("der Blitz", "2026-12-15"),
+        )
 
 
 if __name__ == "__main__":
