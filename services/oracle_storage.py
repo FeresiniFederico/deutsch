@@ -142,9 +142,9 @@ DEFAULT_LEVEL_WORD_LISTS = {
 
 
 def default_level_context(level: str) -> str:
-    """Built-in fallback word list for ``level`` (A2 if unknown)."""
+    """Built-in fallback word list for ``level`` (A1 if unknown)."""
     return DEFAULT_LEVEL_WORD_LISTS.get(
-        (level or "").strip().upper(), DEFAULT_LEVEL_WORD_LISTS["A2"]
+        (level or "").strip().upper(), DEFAULT_LEVEL_WORD_LISTS["A1"]
     )
 
 # Default schema owning the Deutsch tables (see module docstring).

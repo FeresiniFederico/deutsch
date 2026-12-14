@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 def _user_level(storage: StorageService, chat_id) -> str | None:
     """User's CEFR level for prompt framing (None = prompt fallback).
 
-    Oracle reads users.level_code; Sheets returns legacy A2.
+    Oracle reads users.level_code; Sheets returns DEFAULT_LEVEL
+    (default A1).
     A storage failure must not break the command: prompts fall
     back to A1 framing.
     """
@@ -288,6 +289,7 @@ def handle_student_solution(
                 exercise_context=exercise_context,
                 student_answer=solution_text,
                 correction_reply=correction_reply,
+                level=_user_level(storage, chat_id),
             )
             html_guide = gemini.generate_content(html_prompt)
 

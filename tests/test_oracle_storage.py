@@ -372,11 +372,11 @@ class TestPerUserIsolation(unittest.TestCase):
         self.assertIn("Parole personali:\n- der Bahnhof", context)
         del db.contexts["A1"]
         self.assertIn("Parole A1:", storage.get_context(7))
-        # Unknown level falls back to the A2 word list.
+        # Unknown level falls back to the A1 word list.
         db.users[7]["level"] = "C2"
         db.users[7]["personal_context"] = None
         self.assertEqual(storage.get_context(7),
-                         default_level_context("A2"))
+                         default_level_context("A1"))
         storage.set_conversation_status(7, CONVERSATION_STATUS)
         storage.set_conversation_history(
             7, [{"role": "user", "text": f"msg {i}"} for i in range(10)])

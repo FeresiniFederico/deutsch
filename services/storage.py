@@ -40,7 +40,7 @@ it):
   session messages (last 7). Sheets: cells K10 / J10.
 - **Level**: CEFR level code (``users.level_code``) used to
   frame AI prompts as certificate-exam preparation for that
-  level. Sheets has no level: legacy A2.
+  level. Sheets has no per-user level: DEFAULT_LEVEL.
 - **Word of the day**: last word sent + date, so the morning
   word does not repeat on consecutive days.
 """
@@ -84,7 +84,7 @@ class StorageService(ABC):
 
         Oracle reads ``users.level_code`` (fallback A1). Default
         A1 for backends without a level; Sheets overrides with
-        the legacy A2 the prompts were written for.
+        the configurable DEFAULT_LEVEL (default A1).
         """
         return "A1"
 

@@ -22,8 +22,13 @@ logger = logging.getLogger(__name__)
 
 class SheetsService(StorageService):
     def get_user_level(self, chat_id=None) -> str:
-        """No level in Sheets: keep the legacy A2 prompt framing."""
-        return "A2"
+        """No per-user level in Sheets: configurable DEFAULT_LEVEL.
+
+        Normalised to a valid CEFR code (A1 fallback) so prompts
+        never carry a bogus level; the level is not hardcoded.
+        """
+        from prompts.templates import Prompts
+        return Prompts.normalise_level(settings.default_level)
 
     def __init__(self):
         self._client = None

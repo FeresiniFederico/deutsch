@@ -106,7 +106,7 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
             # 2. Build dynamic prompt (Friday includes summary update instructions).
             # The prompt is framed as certificate-exam preparation
             # for the user's level from the DB (users.level_code,
-            # fallback A1; Sheets legacy A2). The teacher sentence
+            # fallback A1; Sheets uses DEFAULT_LEVEL). The teacher sentence
             # is added at prompt assembly, never stored in the
             # word-list context.
             try:

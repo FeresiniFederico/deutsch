@@ -226,8 +226,12 @@ Esempio di formattazione attesa per una singola frase con errore:
 <b><u>Spiegazione:</u></b> [...].
 """
     @staticmethod
-    def correction_study_guide_html(exercise_context: str, student_answer: str, correction_reply: str) -> str:
+    def correction_study_guide_html(exercise_context: str, student_answer: str, correction_reply: str, level: str | None = None) -> str:
+        lvl = Prompts.normalise_level(level)
         return f"""
+{Prompts.teacher_sentence(lvl)}
+Calibra spiegazioni, esempi e difficoltà al livello {lvl} dell'esame di certificazione dello studente.
+
         You are an experienced, patient, and thorough German professor and textbook author.
 Based on the assigned exercise and the correction already provided, generate a complete, well-structured, standalone HTML document designed to be converted into a high-density, comprehensive, full-lesson PDF study guide organized by topic.
 
@@ -303,7 +307,7 @@ Every topic section must contain all five of the following components:
 Crea un esercizio di conversazione per lo studente (adatta la difficoltà al contesto di apprendimento qui sotto, se presente).
 
 *** Contesto di apprendimento ***
-{context or "(nessun contesto disponibile: usa un livello A1/A2 semplice)"}
+{context or "(nessun contesto disponibile: usa un livello {lvl} semplice)"}
 
 *** Scenario suggerito ***
 {scenario_hint}
@@ -333,7 +337,7 @@ Rispondi SOLO con un oggetto JSON valido, senza markdown e senza testo fuori dal
 Sei contemporaneamente (1) un insegnante di tedesco paziente e (2) la persona finta di uno scenario di conversazione con lo studente.
 
 *** Contesto di apprendimento ***
-{context or "(nessun contesto disponibile: usa un livello A1/A2 semplice)"}
+{context or "(nessun contesto disponibile: usa un livello {lvl} semplice)"}
 
 *** Storico della conversazione (JSON, ultimi messaggi) ***
 {history_json}

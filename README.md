@@ -209,8 +209,9 @@ Every AI prompt that uses the learning context (daily/`ancora`
 exercise, conversation, `text`, `flashcards`, `audio`,
 correction) is framed at prompt-assembly time with a teacher
 sentence naming the user's level from the DB
-(`users.level_code`, fallback A1; Sheets rollback keeps the
-legacy A2): the AI is a German teacher preparing the student
+(`users.level_code`, fallback A1; Sheets rollback, which has
+no per-user level, uses the configurable `DEFAULT_LEVEL`,
+default A1): the AI is a German teacher preparing the student
 to pass the certificate exam for that level, so exercises are
 generated automatically at the right level. The sentence is
 **not** stored in the DB — `context_levels` and
