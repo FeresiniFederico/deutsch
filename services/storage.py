@@ -24,9 +24,12 @@ it):
 
 - **User**: registration/tier/status per chat_id. A new chat is
   registered as ``free`` on ``/start`` (``ensure_user``).
-- **Context**: learning context. Oracle: one common context per
-  CEFR level plus a small personal-words overlay per chat,
-  merged at read time. Sheets: block from cell A10 downwards.
+- **Context**: learning context, only word lists as single
+  strings. Oracle: one common word list per CEFR level
+  (``context_levels.context_text``) plus the user's personal
+  word-list blob (``users.personal_context``, full, no cap),
+  merged at read time; no row per word. Sheets: block from
+  cell A10 downwards.
 - **Exercise**: current daily exercise. Oracle: latest
   per-user exercise. Sheets: cell Z10.
 - **Streak**: current/maximum consecutive-day streak. Oracle:
@@ -77,7 +80,8 @@ class StorageService(ABC):
     def get_context(self, chat_id=None) -> str:
         """Returns the learning context for ``chat_id``.
 
-        Oracle: common level context + personal words overlay.
+        Oracle: common level word list + personal word-list
+        blob (never empty: built-in fallback word list).
         Sheets: first context cell (A10), stripped.
         """
 
@@ -89,7 +93,7 @@ class StorageService(ABC):
     def update_context(self, text: str, chat_id=None) -> None:
         """Adds ``text`` as a new context entry.
 
-        Oracle: appends to the common context of the user's level.
+        Oracle: appends to the user's personal word-list blob.
         Sheets: appends into the first empty cell from A10.
         """
 

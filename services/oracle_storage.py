@@ -2,8 +2,8 @@
 Oracle Autonomous Database storage backend (multi-user).
 
 Implements :class:`services.storage.StorageService` on the schema
-created in deutsch-db (users / context_levels / user_words /
-exercises / user_exercises / conversation_sessions /
+created in deutsch-db (users / context_levels / exercises /
+user_exercises / conversation_sessions /
 conversation_messages / subscriptions / payment_events).
 
 Design points (Federico's spec):
@@ -13,9 +13,14 @@ Design points (Federico's spec):
   last run date. ``ensure_user`` registers a new chat as ``free``
   (called on ``/start`` and defensively on first contact);
   existing users are never reset.
-- Context is NOT copied per user: one common context per CEFR
-  level (``context_levels``) plus a small personal-words overlay
-  (``user_words``, latest 50), merged at prompt time.
+- Context is only word lists, each a single string: one common
+  word list per CEFR level (``context_levels.context_text``)
+  plus the user's own word-list blob
+  (``users.personal_context``, CLOB, no length cap in code),
+  merged at prompt time. There is no row per word: the legacy
+  ``user_words`` table is deprecated (retained in the schema
+  for a possible future per-word mastery feature) and is
+  neither read nor written by this code.
 - Conversation history is per user (sessions + messages, last 7).
 - Tier expiry: ``users.tier_expires_at`` (migration 0002) lets the
   access check expire a paying tier lazily, in one PK read.
@@ -50,12 +55,97 @@ from services.storage import (
 
 logger = logging.getLogger(__name__)
 
-# Personal-words overlay cap merged into the level context.
-MAX_PERSONAL_WORDS = 50
-
-# Seeded placeholder level contexts start with this prefix; they are
-# not real curriculum, so they read as empty until authored/migrated.
+# Seeded placeholder level contexts start with this prefix; they
+# are not a real word list. They used to read as empty, which
+# silently suppressed the daily/ancora exercise (2026-12-14
+# incident: the A1/A2/B1 rows were still placeholders, so
+# get_context returned "" and run_morning_task returned without
+# sending anything). Now an empty/placeholder/missing common
+# word list falls back to the built-in default word list for
+# the level below, with a warning log, so a missing DB seed can
+# never silence the bot again. The real word lists live in
+# context_levels; these defaults are only a safety net.
 _PLACEHOLDER_PREFIX = "TBD:"
+
+DEFAULT_LEVEL_WORD_LISTS = {
+    "A1": (
+        "Parole A1:\n"
+        "- hallo — ciao\n- danke — grazie\n- bitte — prego/per favore\n"
+        "- ja — sì\n- nein — no\n- der Mann — l'uomo\n"
+        "- die Frau — la donna\n- das Kind — il bambino\n"
+        "- der Kaffee — il caffè\n- das Wasser — l'acqua\n"
+        "- das Brot — il pane\n- der Bahnhof — la stazione\n"
+        "- der Zug — il treno\n- die Stadt — la città\n"
+        "- das Haus — la casa\n- die Arbeit — il lavoro\n"
+        "- der Tag — il giorno\n- die Zeit — il tempo\n"
+        "- heute — oggi\n- morgen — domani\n- gestern — ieri\n"
+        "- gut — bene/buono\n- gross — grande\n- klein — piccolo\n"
+        "- neu — nuovo\n- alt — vecchio\n- gehen — andare\n"
+        "- kommen — venire\n- haben — avere\n- sein — essere\n"
+        "- machen — fare\n- sprechen — parlare\n- wohnen — abitare\n"
+        "- kaufen — comprare\n- essen — mangiare\n"
+        "- trinken — bere\n- lernen — imparare\n"
+        "- der Preis — il prezzo\n- links — a sinistra\n"
+        "- rechts — a destra"
+    ),
+    "A2": (
+        "Parole A2:\n"
+        "- der Termin — l'appuntamento\n- die Gemeinde — il comune\n"
+        "- die Krankenkasse — la cassa malati\n"
+        "- die Wohnung — l'appartamento\n- die Miete — l'affitto\n"
+        "- der Vertrag — il contratto\n- die Rechnung — la fattura\n"
+        "- die Verspätung — il ritardo\n- das Gleis — il binario\n"
+        "- die Fahrkarte — il biglietto\n- der Urlaub — le vacanze\n"
+        "- das Wetter — il tempo (meteo)\n- der Arzt — il medico\n"
+        "- die Schmerzen — i dolori\n- gesund — sano\n"
+        "- krank — malato\n- müde — stanco\n- wichtig — importante\n"
+        "- möglich — possibile\n- zuerst — prima\n"
+        "- danach — dopo\n- weil — perché\n- dass — che\n"
+        "- wenn — se/quando\n- aber — ma\n- oder — oppure\n"
+        "- vereinbaren — fissare (un appuntamento)\n"
+        "- beantragen — richiedere\n- melden — segnalare\n"
+        "- warten auf — aspettare\n- sich freuen auf — non vedere l'ora di\n"
+        "- sich krank melden — dichiararsi malato\n"
+        "- umziehen — traslocare\n- reparieren — riparare\n"
+        "- erklären — spiegare\n- verstehen — capire\n"
+        "- der Chef — il capo\n- die Kollegin — la collega\n"
+        "- das Büro — l'ufficio\n- die Besprechung — la riunione"
+    ),
+    "B1": (
+        "Parole B1:\n"
+        "- die Erfahrung — l'esperienza\n- die Meinung — l'opinione\n"
+        "- der Grund — il motivo\n- die Entscheidung — la decisione\n"
+        "- die Bewerbung — la candidatura\n"
+        "- die Steuererklärung — la dichiarazione dei redditi\n"
+        "- die Versicherung — l'assicurazione\n"
+        "- der Hausarzt — il medico di base\n"
+        "- die Nebenkosten — le spese accessorie\n"
+        "- der Schaden — il danno\n- der Vorteil — il vantaggio\n"
+        "- der Nachteil — lo svantaggio\n- die Umwelt — l'ambiente\n"
+        "- die Zukunft — il futuro\n- die Verantwortung — la responsabilità\n"
+        "- obwohl — sebbene\n- während — mentre\n- bevor — prima che\n"
+        "- deshalb — perciò\n- trotzdem — tuttavia\n"
+        "- einerseits — da un lato\n- andererseits — dall'altro lato\n"
+        "- meiner Meinung nach — secondo me\n"
+        "- entscheiden — decidere\n- vorschlagen — proporre\n"
+        "- beschweren (sich) — lamentarsi\n"
+        "- vermeiden — evitare\n- erreichen — raggiungere\n"
+        "- teilnehmen an — partecipare a\n"
+        "- abhängen von — dipendere da\n- achten auf — fare attenzione a\n"
+        "- sich kümmern um — occuparsi di\n"
+        "- notwendig — necessario\n- wahrscheinlich — probabile\n"
+        "- regelmässig — regolare\n- beruflich — professionale\n"
+        "- schriftlich — per iscritto\n- mündlich — orale\n"
+        "- der Antrag — la domanda/modulo\n- die Frist — la scadenza"
+    ),
+}
+
+
+def default_level_context(level: str) -> str:
+    """Built-in fallback word list for ``level`` (A2 if unknown)."""
+    return DEFAULT_LEVEL_WORD_LISTS.get(
+        (level or "").strip().upper(), DEFAULT_LEVEL_WORD_LISTS["A2"]
+    )
 
 # Default schema owning the Deutsch tables (see module docstring).
 DEFAULT_SCHEMA = "ADMIN"
@@ -269,8 +359,9 @@ class OracleStorage(StorageService):
             return False
         try:
             self._write(
-                "INSERT INTO users (chat_id, username, first_name, tier, status) "
-                "VALUES (:chat_id, :username, :first_name, 'free', 'idle')",
+                "INSERT INTO users (chat_id, username, first_name, tier, "
+                "status, personal_context) VALUES (:chat_id, :username, "
+                ":first_name, 'free', 'idle', NULL)",
                 {"chat_id": cid, "username": username,
                  "first_name": first_name},
             )
@@ -327,32 +418,47 @@ class OracleStorage(StorageService):
     # -- Context --------------------------------------------------------
 
     def _merged_context(self, cid: int) -> str:
-        level = self._level_for(cid)
+        """Common level word list + full personal word-list blob.
+
+        Both are single strings (no row per word): the common
+        list from ``context_levels.context_text`` for the user's
+        level, and ``users.personal_context`` appended in full
+        (no cap) under "Parole personali:" when non-empty. An
+        empty/placeholder/missing common list falls back to the
+        built-in default word list for the level, so this never
+        returns empty.
+        """
+        row = self._query_one(
+            "SELECT level_code, personal_context FROM users "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+        level = _text(row[0]).strip() if row else "A1"
+        personal = _text(row[1]).strip() if row and len(row) > 1 else ""
         row = self._query_one(
             "SELECT context_text FROM context_levels "
             "WHERE level_code = :level_code",
             {"level_code": level},
         )
         common = _text(row[0]).strip() if row else ""
-        if common.startswith(_PLACEHOLDER_PREFIX):
-            common = ""
-        words = self._query_all(
-            "SELECT word, translation FROM user_words "
-            "WHERE chat_id = :chat_id "
-            "ORDER BY added_at DESC, word_id DESC "
-            "FETCH FIRST :limit ROWS ONLY",
-            {"chat_id": cid, "limit": MAX_PERSONAL_WORDS},
-        )
-        parts = [common] if common else []
-        if words:
-            lines = []
-            for word, translation in words:
-                word = _text(word).strip()
-                translation = _text(translation).strip()
-                lines.append(f"- {word} — {translation}" if translation
-                             else f"- {word}")
-            parts.append("Parole personali:\n" + "\n".join(lines))
-        return "\n\n".join(parts)
+        if not common or common.startswith(_PLACEHOLDER_PREFIX):
+            # Never return an empty learning context: an empty
+            # context used to make run_morning_task skip sending
+            # the exercise silently. Fall back to the built-in
+            # default word list for this level and say so in
+            # the log.
+            logger.warning(
+                "Common word list for level %s is %s in "
+                "context_levels; using built-in default word "
+                "list. Seed context_levels to restore the full "
+                "curriculum.",
+                level,
+                "a placeholder" if common else "empty/missing",
+            )
+            common = default_level_context(level)
+        if personal:
+            return common + "\n\nParole personali:\n" + personal
+        return common
 
     def get_context(self, chat_id=None) -> str:
         cid = self._resolve_chat_id(chat_id)
@@ -365,40 +471,39 @@ class OracleStorage(StorageService):
         return self.get_context(chat_id)
 
     def update_context(self, text: str, chat_id=None) -> None:
-        """Appends to the COMMON context of the user's level.
+        """Appends ``text`` to the user's personal word-list blob.
 
-        There is deliberately no full per-user context; the Friday
-        summary update therefore extends the shared level context
-        (version bumped). Personal additions belong in user_words.
+        The Friday summary update is per user, so it extends
+        ``users.personal_context`` (a single string), never the
+        common level word list shared by everyone at that level.
         """
         cid = self._require_chat_id(chat_id)
         self.ensure_user(cid)
-        level = self._level_for(cid)
         row = self._query_one(
-            "SELECT context_text FROM context_levels "
-            "WHERE level_code = :level_code",
-            {"level_code": level},
+            "SELECT personal_context FROM users "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid},
         )
         existing = _text(row[0]).strip() if row else ""
-        if existing.startswith(_PLACEHOLDER_PREFIX):
-            existing = ""
         merged = (existing + "\n" + text).strip() if existing else text
         self._write(
-            "UPDATE context_levels SET context_text = :context_text, "
-            "version = version + 1, updated_at = SYSTIMESTAMP "
-            "WHERE level_code = :level_code",
-            {"context_text": merged, "level_code": level},
+            "UPDATE users SET personal_context = :personal_context, "
+            "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
+            {"personal_context": merged, "chat_id": cid},
         )
 
     def replace_context(self, text: str, chat_id=None) -> None:
+        """Replaces the user's personal word-list blob with ``text``.
+
+        The common level word list in ``context_levels`` is
+        operator-managed and is not touched here.
+        """
         cid = self._require_chat_id(chat_id)
         self.ensure_user(cid)
-        level = self._level_for(cid)
         self._write(
-            "UPDATE context_levels SET context_text = :context_text, "
-            "version = version + 1, updated_at = SYSTIMESTAMP "
-            "WHERE level_code = :level_code",
-            {"context_text": text, "level_code": level},
+            "UPDATE users SET personal_context = :personal_context, "
+            "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
+            {"personal_context": text, "chat_id": cid},
         )
 
     # -- Exercise ---------------------------------------------------------

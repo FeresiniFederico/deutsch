@@ -62,18 +62,44 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
             logger.info("Starting morning task (Attempt %d/%d)...", attempt, max_retries)
 
             # 1. Fetch learning context for this chat (Oracle:
-            # common level context + personal words; Sheets: A10)
+            # common level word list + personal word-list blob;
+            # Sheets: A10)
             context_text = storage_service.get_context(target_chat_id)
             today_str = datetime.now(settings.timezone).strftime("%Y-%m-%d")
 
             if not context_text:
-                logger.info(
-                    "Learning context for chat %s is empty. "
-                    "Task completed without sending.", target_chat_id,
+                # Never fail silently: an empty context used to
+                # swallow "ancora" with no reply at all
+                # (2026-12-14). Tell the user, log a warning, and
+                # for a manual "ancora" do not mark today as done,
+                # so fixing the context and retrying works. The
+                # automatic run marks today done after notifying,
+                # to avoid repeating the alert on every restart
+                # catch-up. (Oracle get_context already falls back
+                # to a built-in word list, so this mainly guards
+                # the Sheets backend.)
+                logger.warning(
+                    "Learning context for chat %s is empty; "
+                    "cannot generate exercise.", target_chat_id,
                 )
-                save_last_run_date(
-                    storage_service, today_str, chat_id=target_chat_id
-                )
+                try:
+                    bot.send_message(
+                        target_chat_id,
+                        "⚠️ Non riesco a generare l'esercizio: il "
+                        "contesto di apprendimento è vuoto. "
+                        "Riprova più tardi o scrivi 'context' "
+                        "per controllare.",
+                    )
+                except Exception as tg_err:
+                    logger.error(
+                        "Failed to send empty-context notice: %s",
+                        tg_err,
+                    )
+                if is_auto:
+                    save_last_run_date(
+                        storage_service, today_str,
+                        chat_id=target_chat_id,
+                    )
                 return
 
             # 2. Build dynamic prompt (Friday includes summary update instructions)
@@ -91,8 +117,9 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                 telegram_exercise = parts[0].strip()
                 new_context = parts[1].strip()
 
-                # Update context (Oracle: common level context;
-                # Sheets: append below A10)
+                # Update context (Oracle: append to the user's
+                # personal word-list blob; Sheets: append below
+                # A10)
                 storage_service.update_context(new_context, target_chat_id)
                 logger.info("New learning context saved for chat %s.", target_chat_id)
 
