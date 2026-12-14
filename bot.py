@@ -23,6 +23,7 @@ from handlers import register_handlers, send_long_message, send_payment_request
 from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
 from services.telegram_webhook import TelegramWebhook
+from services.admin_logs import parse_logs_command, try_handle_admin_update
 
 # Service instances
 # Storage goes through the StorageService interface: Oracle
@@ -165,7 +166,39 @@ def dispatch_webhook_update(update: dict) -> None:
     immediate; the registered handlers (access check, commands,
     conversation mode, correction flow) are transport-agnostic
     and see no difference from any other delivery mechanism.
+
+    Exception: the admin-only /logs command is handled here, in
+    its own thread, before TeleBot's handler pool — a stuck
+    handler (Gemini/DB) must not block the very command used to
+    debug it. The webhook secret has already been validated by
+    TelegramWebhook.handle; non-admins are silently ignored
+    inside try_handle_admin_update.
     """
+    message = update.get("message") or {} if isinstance(update, dict) else {}
+    if parse_logs_command(message.get("text")) is not None:
+        def _admin() -> None:
+            try:
+                try_handle_admin_update(
+                    bot,
+                    update,
+                    getattr(settings, "admin_chat_ids", frozenset()),
+                    service_name=getattr(
+                        settings, "log_service_name", "geminibot"
+                    ),
+                    known_secrets=(
+                        settings.telegram_token,
+                        settings.telegram_webhook_secret,
+                        settings.gen_api_key,
+                        settings.oracle_db_password,
+                        settings.oracle_wallet_password,
+                        settings.stripe_api_key,
+                    ),
+                )
+            except Exception:
+                logger.exception("Failed handling admin /logs update.")
+
+        threading.Thread(target=_admin, daemon=True).start()
+        return
 
     def _process() -> None:
         try:

@@ -351,6 +351,39 @@ python -m services.telegram_webhook delete # stops all update delivery
 Rollback from a bad deploy is redeploying the previous
 version; there is no polling mode to fall back to.
 
+## Admin `/logs` command (temporary)
+
+`/logs [n]` sends the last `n` journald lines of the bot
+service (default 100, max 500) to the requesting chat, so
+debugging does not require SSH. It is an operator-only,
+temporary surface: not listed in the public `?` help, silent
+for everyone except allowlisted chats, and log text is
+redacted (bot token, webhook secret, API keys, passwords and
+similar patterns are masked) before sending. Long output
+arrives as a `.txt` document, shorter output as `<pre>`
+messages. The command is handled on a webhook fast path
+before the normal handler pool, so a stuck Gemini/DB handler
+does not block it. **Remove it once the bot is stable**
+(delete `services/admin_logs.py`, its routing in `bot.py` /
+`handlers/telegram.py`, and the `ADMIN_CHAT_IDS` setting).
+
+Activation on the server:
+
+1. Set `ADMIN_CHAT_IDS=<your chat_id>` in
+   `/home/ubuntu/bot-gemini/.env` (comma-separated for several
+   admins). Your chat_id is the `chat_id` of your row in the
+   DB `users` table after `/start`, or ask `@userinfobot` on
+   Telegram. Unset/empty disables the command entirely.
+2. The bot's service user (`ubuntu`) must be able to read the
+   journal: `sudo usermod -aG systemd-journal ubuntu`
+3. `sudo systemctl restart geminibot`, then send `/logs` (or
+   `/logs 200`) in Telegram.
+
+`LOG_SERVICE_NAME` overrides the systemd unit whose journal is
+read (default `geminibot`). `journalctl` runs without a shell
+with a fixed argument list and a 10-second timeout; the only
+user input is the clamped line count.
+
 ## Running tests
 
 From the repository root:
