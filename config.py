@@ -130,6 +130,15 @@ class Settings:
         if cid.strip()
     )
 
+    # Temporary open /logs command (services/admin_logs.py):
+    # any chat may request recent (redacted) journald logs while
+    # debugging; there is deliberately no allowlist for now.
+    # Remove with the command once the bot is stable.
+    # LOG_SERVICE_NAME is the systemd unit whose journal is read.
+    log_service_name: str = (
+        os.getenv("LOG_SERVICE_NAME", "geminibot").strip() or "geminibot"
+    )
+
     # Telegram update delivery is webhook-only
     # (services/telegram_webhook.py); there is no polling mode
     # and no mode switch. Secret Telegram sends back in the
