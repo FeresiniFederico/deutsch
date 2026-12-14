@@ -27,6 +27,23 @@ from services.admin_logs import (
 
 logger = logging.getLogger(__name__)
 
+
+def _user_level(storage: StorageService, chat_id) -> str | None:
+    """User's CEFR level for prompt framing (None = prompt fallback).
+
+    Oracle reads users.level_code; Sheets returns DEFAULT_LEVEL
+    (default A1).
+    A storage failure must not break the command: prompts fall
+    back to A1 framing.
+    """
+    try:
+        return storage.get_user_level(chat_id)
+    except Exception as e:
+        logger.warning(
+            "Could not read user level for chat %s: %s", chat_id, e,
+        )
+        return None
+
 # Inputs recognised by on_text_message, as (input, description) pairs.
 # The "?" help reply is built from this list, so keep it in sync with
 # the dispatch branches in register_handlers below.
@@ -148,7 +165,7 @@ def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageServi
             bot.send_message(chat_id, "⚠️ Nessun esercizio presente, nessun testo da elaborare.")
             return
 
-        prompt = Prompts.audio_translation(exercise_text)
+        prompt = Prompts.audio_translation(exercise_text, level=_user_level(storage, chat_id))
         translated_text = gemini.generate_content(prompt)
 
         if not translated_text:
@@ -180,7 +197,7 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
             bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare il testo.")
             return
 
-        prompt = Prompts.text_msg(context_text)
+        prompt = Prompts.text_msg(context_text, level=_user_level(storage, chat_id))
         text_reply = gemini.generate_content(prompt)
 
         if not text_reply:
@@ -203,7 +220,7 @@ def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: Storage
             bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare le flashcards.")
             return
 
-        prompt = Prompts.flashcards(context_text)
+        prompt = Prompts.flashcards(context_text, level=_user_level(storage, chat_id))
         flashcards_reply = gemini.generate_content(prompt)
 
         if not flashcards_reply:
@@ -250,6 +267,7 @@ def handle_student_solution(
         prompt = Prompts.exercise_correction(
             exercise_context=exercise_context,
             student_answer=solution_text,
+            level=_user_level(storage, chat_id),
         )
         correction_reply = gemini.generate_content(prompt)
         send_long_message(bot=bot, chat_id=chat_id, text=correction_reply, parse_mode="HTML")
@@ -271,6 +289,7 @@ def handle_student_solution(
                 exercise_context=exercise_context,
                 student_answer=solution_text,
                 correction_reply=correction_reply,
+                level=_user_level(storage, chat_id),
             )
             html_guide = gemini.generate_content(html_prompt)
 

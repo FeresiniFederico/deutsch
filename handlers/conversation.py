@@ -116,6 +116,17 @@ def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
         bot.send_message(chat_id, caption, parse_mode="HTML")
 
 
+def _user_level(storage: StorageService, chat_id=None) -> str | None:
+    """User's CEFR level for prompt framing (None = A1 fallback)."""
+    try:
+        return storage.get_user_level(chat_id)
+    except Exception as e:
+        logger.warning(
+            "Could not read user level for chat %s: %s", chat_id, e,
+        )
+        return None
+
+
 def _learning_context(storage: StorageService, chat_id=None) -> str:
     try:
         try:
@@ -141,6 +152,7 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         prompt = Prompts.conversation_start(
             context=_learning_context(storage, chat_id),
             scenario_hint=random.choice(SCENARIO_HINTS),
+            level=_user_level(storage, chat_id),
         )
         data = parse_gemini_json(gemini.generate_content(prompt)) or {}
 
@@ -191,6 +203,7 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
             context=_learning_context(storage, chat_id),
             history_json=json.dumps(history, ensure_ascii=False),
             student_answer=text,
+            level=_user_level(storage, chat_id),
         )
         raw_reply = gemini.generate_content(prompt)
         data = parse_gemini_json(raw_reply)

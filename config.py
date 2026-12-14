@@ -199,6 +199,12 @@ class Settings:
     oracle_db_dsn_secret_ocid: str = _env("ORACLE_DB_DSN_SECRET_OCID", "")
     oracle_wallet_password_secret_ocid: str = _env("ORACLE_WALLET_PASSWORD_SECRET_OCID", "")
 
+    # CEFR level used to frame AI prompts when the backend has
+    # no per-user level (Sheets rollback). Oracle reads the level
+    # from users.level_code instead. Invalid values read as A1
+    # (prompts.templates.Prompts.normalise_level).
+    default_level: str = os.getenv("DEFAULT_LEVEL", "A1").strip().upper() or "A1"
+
     # Google Sheets (rollback backend)
     spreadsheet_name: str = os.getenv("SPREADSHEET_NAME", "")
     sheet_tab_name: str = os.getenv("SHEET_TAB_NAME", "")

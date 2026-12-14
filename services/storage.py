@@ -38,6 +38,11 @@ it):
   Oracle: users row. Sheets: cell F10.
 - **Conversation status / history**: Oracle: users.status +
   session messages (last 7). Sheets: cells K10 / J10.
+- **Level**: CEFR level code (``users.level_code``) used to
+  frame AI prompts as certificate-exam preparation for that
+  level. Sheets has no per-user level: DEFAULT_LEVEL.
+- **Word of the day**: last word sent + date, so the morning
+  word does not repeat on consecutive days.
 """
 
 from abc import ABC, abstractmethod
@@ -73,6 +78,28 @@ class StorageService(ABC):
     def get_user_tier(self, chat_id) -> str:
         """Returns "free" / "paying" / "blocked" for ``chat_id``."""
         return "free"
+
+    def get_user_level(self, chat_id=None) -> str:
+        """CEFR level code for ``chat_id`` (prompt framing).
+
+        Oracle reads ``users.level_code`` (fallback A1). Default
+        A1 for backends without a level; Sheets overrides with
+        the configurable DEFAULT_LEVEL (default A1).
+        """
+        return "A1"
+
+    # -- Word of the day ---------------------------------------------
+    # Non-abstract defaults: backends without storage for it
+    # simply never remember yesterday's word.
+
+    def get_last_word_of_day(self, chat_id=None) -> tuple[str, str] | None:
+        """(word, YYYY-MM-DD) of the last word of the day, or None."""
+        return None
+
+    def set_last_word_of_day(self, word: str, date_str: str,
+                             chat_id=None) -> None:
+        """Records the word of the day sent on ``date_str``."""
+        return None
 
     # -- Context -----------------------------------------------------
 

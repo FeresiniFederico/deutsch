@@ -142,9 +142,9 @@ DEFAULT_LEVEL_WORD_LISTS = {
 
 
 def default_level_context(level: str) -> str:
-    """Built-in fallback word list for ``level`` (A2 if unknown)."""
+    """Built-in fallback word list for ``level`` (A1 if unknown)."""
     return DEFAULT_LEVEL_WORD_LISTS.get(
-        (level or "").strip().upper(), DEFAULT_LEVEL_WORD_LISTS["A2"]
+        (level or "").strip().upper(), DEFAULT_LEVEL_WORD_LISTS["A1"]
     )
 
 # Default schema owning the Deutsch tables (see module docstring).
@@ -414,6 +414,78 @@ class OracleStorage(StorageService):
             {"chat_id": cid},
         )
         return _text(row[0]).strip() if row else "A1"
+
+    def get_user_level(self, chat_id=None) -> str:
+        """``users.level_code`` for the chat (fallback A1).
+
+        Used to frame AI prompts as preparation for that
+        level's certificate exam. Unknown/empty levels read
+        as A1; normalisation happens in the prompt layer.
+        """
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return "A1"
+        self.ensure_user(cid)
+        return self._level_for(cid) or "A1"
+
+    # -- Word of the day ------------------------------------------------
+
+    def get_last_word_of_day(self, chat_id=None) -> tuple[str, str] | None:
+        """(word, YYYY-MM-DD) last sent, or None.
+
+        Columns added by migration 0006_word_of_day; if they do
+        not exist yet (deploy ahead of migration) this logs and
+        returns None instead of breaking the morning task.
+        """
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return None
+        try:
+            row = self._query_one(
+                "SELECT last_word_of_day, last_word_of_day_date "
+                "FROM users WHERE chat_id = :chat_id",
+                {"chat_id": cid},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not read last word of the day (migration "
+                "0006 applied?): %s", e,
+            )
+            return None
+        if not row or not _text(row[0]).strip():
+            return None
+        value = row[1] if len(row) > 1 else None
+        if isinstance(value, (datetime, date)):
+            date_str = value.strftime("%Y-%m-%d")
+        else:
+            date_str = _text(value).strip()
+        return (_text(row[0]).strip(), date_str)
+
+    def set_last_word_of_day(self, word: str, date_str: str,
+                             chat_id=None) -> None:
+        """Records today's word (migration 0006 columns).
+
+        Failure is logged, never raised: remembering the word
+        must not break sending the morning exercise.
+        """
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return
+        try:
+            self.ensure_user(cid)
+            self._write(
+                "UPDATE users SET last_word_of_day = :word, "
+                "last_word_of_day_date = "
+                "TO_DATE(:date_str, 'YYYY-MM-DD'), "
+                "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
+                {"chat_id": cid, "word": word[:200],
+                 "date_str": date_str},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not store last word of the day (migration "
+                "0006 applied?): %s", e,
+            )
 
     # -- Context --------------------------------------------------------
 
