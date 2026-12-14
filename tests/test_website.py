@@ -6,6 +6,7 @@ startup, alongside the Telegram webhook endpoint. A bind failure
 must never crash the bot.
 """
 
+import gzip
 import http.client
 import os
 import sys
@@ -45,10 +46,10 @@ class WebsiteServerTestCase(unittest.TestCase):
         self.addCleanup(stop_website_server, self.server)
         self.port = self.server.server_address[1]
 
-    def request(self, method, path):
+    def request(self, method, path, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            conn.request(method, path)
+            conn.request(method, path, headers=headers or {})
             response = conn.getresponse()
             body = response.read()
             return response.status, dict(response.getheaders()), body
@@ -66,6 +67,42 @@ class WebsiteServerTestCase(unittest.TestCase):
         status, _headers, body = self.request("GET", "/index.html?x=1")
         self.assertEqual(status, 200)
         self.assertEqual(body, INDEX_BODY)
+
+    def test_gzip_when_accepted(self):
+        status, headers, body = self.request(
+            "GET", "/", {"Accept-Encoding": "gzip"})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Encoding"], "gzip")
+        self.assertEqual(gzip.decompress(body), INDEX_BODY)
+        self.assertEqual(int(headers["Content-Length"]), len(body))
+
+    def test_no_gzip_when_refused(self):
+        status, headers, body = self.request(
+            "GET", "/", {"Accept-Encoding": "gzip;q=0"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("Content-Encoding", headers)
+        self.assertEqual(body, INDEX_BODY)
+
+    def test_etag_304(self):
+        _status, headers, _body = self.request("GET", "/")
+        status, _headers, body = self.request(
+            "GET", "/", {"If-None-Match": headers["ETag"]})
+        self.assertEqual(status, 304)
+        self.assertEqual(body, b"")
+
+    def test_keep_alive_two_requests_one_connection(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            for _ in range(2):
+                conn.request("GET", "/healthz")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read(), b"ok\n")
+        finally:
+            conn.close()
+
+    def test_listen_backlog_raised(self):
+        self.assertEqual(self.server.request_queue_size, 128)
 
     def test_healthz(self):
         status, headers, body = self.request("GET", "/healthz")
