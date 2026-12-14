@@ -67,13 +67,36 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
             today_str = datetime.now(settings.timezone).strftime("%Y-%m-%d")
 
             if not context_text:
-                logger.info(
-                    "Learning context for chat %s is empty. "
-                    "Task completed without sending.", target_chat_id,
+                # Never fail silently: an empty context used to
+                # swallow "ancora" with no reply at all
+                # (2026-12-14). Tell the user, log a warning, and
+                # for a manual "ancora" do not mark today as done,
+                # so fixing the context and retrying works. The
+                # automatic run marks today done after notifying,
+                # to avoid repeating the alert on every restart
+                # catch-up.
+                logger.warning(
+                    "Learning context for chat %s is empty; "
+                    "cannot generate exercise.", target_chat_id,
                 )
-                save_last_run_date(
-                    storage_service, today_str, chat_id=target_chat_id
-                )
+                try:
+                    bot.send_message(
+                        target_chat_id,
+                        "⚠️ Non riesco a generare l'esercizio: il "
+                        "contesto di apprendimento è vuoto. "
+                        "Riprova più tardi o scrivi 'context' "
+                        "per controllare.",
+                    )
+                except Exception as tg_err:
+                    logger.error(
+                        "Failed to send empty-context notice: %s",
+                        tg_err,
+                    )
+                if is_auto:
+                    save_last_run_date(
+                        storage_service, today_str,
+                        chat_id=target_chat_id,
+                    )
                 return
 
             # 2. Build dynamic prompt (Friday includes summary update instructions)

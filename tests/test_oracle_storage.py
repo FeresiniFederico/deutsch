@@ -318,10 +318,27 @@ class TestPerUserIsolation(unittest.TestCase):
         storage.set_conversation_status(1, "")
         self.assertEqual(storage.get_conversation_status(1), "")
 
-    def test_placeholder_context_reads_empty_and_history_capped(self):
+    def test_placeholder_context_falls_back_to_default_and_history_capped(self):
+        # Regression (2026-12-14): placeholder/empty level context
+        # read as "", and run_morning_task then sent nothing —
+        # "ancora" got no reply. get_context must never be empty.
+        from services.oracle_storage import default_level_context
+
         storage, db = make_storage()
         storage.ensure_user(7)  # A1 placeholder context
-        self.assertEqual(storage.get_context(7), "")
+        context = storage.get_context(7)
+        self.assertTrue(context)
+        self.assertIn("A1", context)
+        self.assertEqual(context, default_level_context("A1"))
+        # Missing row and empty text fall back the same way, and
+        # personal words are still merged on top of the default.
+        db.contexts["A1"] = ""
+        db.words.append((7, "der Bahnhof", "la stazione", db.next_seq()))
+        context = storage.get_context(7)
+        self.assertIn("A1", context)
+        self.assertIn("der Bahnhof", context)
+        del db.contexts["A1"]
+        self.assertIn("A1", storage.get_context(7))
         storage.set_conversation_status(7, CONVERSATION_STATUS)
         storage.set_conversation_history(
             7, [{"role": "user", "text": f"msg {i}"} for i in range(10)])

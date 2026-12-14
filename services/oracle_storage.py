@@ -54,8 +54,72 @@ logger = logging.getLogger(__name__)
 MAX_PERSONAL_WORDS = 50
 
 # Seeded placeholder level contexts start with this prefix; they are
-# not real curriculum, so they read as empty until authored/migrated.
+# not real curriculum. They used to read as empty, which silently
+# suppressed the daily/ancora exercise (2026-12-14 incident: the
+# A1/A2/B1 rows were still placeholders, so get_context returned ""
+# and run_morning_task returned without sending anything). Now an
+# empty/placeholder/missing common context falls back to the
+# built-in default for the level below, with a warning log, so a
+# missing DB seed can never silence the bot again. The real
+# curriculum lives in context_levels (seeded 2026-12-14); these
+# defaults are only a safety net.
 _PLACEHOLDER_PREFIX = "TBD:"
+
+DEFAULT_LEVEL_CONTEXTS = {
+    "A1": (
+        "Contesto di apprendimento — tedesco A1 per italofoni in "
+        "Svizzera. Obiettivo: presentarsi, ordinare al bar, fare la "
+        "spesa, chiedere indicazioni, parlare di orari, famiglia, "
+        "lavoro e tempo libero. Grammatica: presente (sein, haben, "
+        "modali frequenti), verbo in seconda posizione, domande con "
+        "wer/was/wo/woher/wann/wie viel, articoli der/die/das e "
+        "ein/eine, accusativo di base, negazione nicht/kein, numeri "
+        "e ore. Situazioni: caffè e panetteria (Ich hätte gern "
+        "einen Kaffee, bitte), biglietto SBB e Gleis, Gemeinde e "
+        "permesso, Krankenkasse di base. Evitare genitivo, "
+        "Konjunktiv, Passiv e subordinate complesse; frasi brevi, "
+        "una informazione per frase. In Svizzera si scrive ss "
+        "invece di ß."
+    ),
+    "A2": (
+        "Contesto di apprendimento — tedesco A2 per italofoni in "
+        "Svizzera. Obiettivo: gestire in autonomia lavoro, casa, "
+        "salute, uffici e trasporti; raccontare il passato e "
+        "progetti futuri; traguardo fide/permesso C (A2 orale). "
+        "Grammatica: Perfekt con haben/sein, Präteritum di "
+        "sein/haben/modali, würde gern/könnte, subordinate con "
+        "weil/dass/wenn/als (verbo in fondo), dativo con "
+        "mit/nach/von/zu/bei, comparativo, verbi con preposizione "
+        "(warten auf, sich freuen auf). Situazioni svizzere: "
+        "Gemeinde (Anmeldung, permesso), Krankenkasse (Franchise, "
+        "Termin vereinbaren), affitto (Nebenkosten, Mängel "
+        "melden), SBB/ZVV (Halbtax, Verspätung), lavoro (sich "
+        "krank melden, Ferien beantragen). Evitare Konjunktiv II "
+        "completo, Passiv articolato e lessico specialistico; "
+        "spiegare in italiano, produrre in tedesco."
+    ),
+    "B1": (
+        "Contesto di apprendimento — tedesco B1 per italofoni in "
+        "Svizzera. Obiettivo: autonomia in vita e lavoro, opinioni "
+        "con ragioni, imprevisti e reclami, testi chiari su temi "
+        "familiari; traguardo B1 per permesso C anticipato / "
+        "naturalizzazione. Grammatica: Konjunktiv II (wenn... "
+        "hätte, würde), Passiv presente/passato, frasi relative, "
+        "obwohl/während/bevor, genitivo frequente, verbi con "
+        "preposizione e darauf/davon. Temi: lavoro e Bewerbung, "
+        "Steuererklärung, Krankenkasse e Hausarztmodell, "
+        "Mietrecht di base, opinioni (einerseits/andererseits, "
+        "meiner Meinung nach). Evitare Konjunktiv I formale e "
+        "stile burocratico denso."
+    ),
+}
+
+
+def default_level_context(level: str) -> str:
+    """Built-in fallback context for ``level`` (A2 if unknown)."""
+    return DEFAULT_LEVEL_CONTEXTS.get(
+        (level or "").strip().upper(), DEFAULT_LEVEL_CONTEXTS["A2"]
+    )
 
 # Default schema owning the Deutsch tables (see module docstring).
 DEFAULT_SCHEMA = "ADMIN"
@@ -334,8 +398,19 @@ class OracleStorage(StorageService):
             {"level_code": level},
         )
         common = _text(row[0]).strip() if row else ""
-        if common.startswith(_PLACEHOLDER_PREFIX):
-            common = ""
+        if not common or common.startswith(_PLACEHOLDER_PREFIX):
+            # Never return an empty learning context: an empty
+            # context used to make run_morning_task skip sending
+            # the exercise silently. Fall back to the built-in
+            # default for this level and say so in the log.
+            logger.warning(
+                "Common learning context for level %s is %s in "
+                "context_levels; using built-in default context. "
+                "Seed context_levels to restore the full curriculum.",
+                level,
+                "a placeholder" if common else "empty/missing",
+            )
+            common = default_level_context(level)
         words = self._query_all(
             "SELECT word, translation FROM user_words "
             "WHERE chat_id = :chat_id "
