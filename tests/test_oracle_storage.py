@@ -9,7 +9,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -35,6 +35,7 @@ class FakeDB:
         self.user_exercises = []  # (chat_id, custom_content, seq)
         self.sessions = []       # dicts
         self.messages = []       # dicts
+        self.current_schemas = []  # ALTER SESSION ... values seen
         self.seq = 0
 
     def next_seq(self):
@@ -61,7 +62,9 @@ class FakeCursor:
         s = " ".join(sql.upper().split())
         db = self.db
         self.rows = []
-        if s.startswith("SELECT TIER, TIER_EXPIRES_AT FROM USERS"):
+        if s.startswith("ALTER SESSION SET CURRENT_SCHEMA="):
+            db.current_schemas.append(s.rsplit("=", 1)[1])
+        elif s.startswith("SELECT TIER, TIER_EXPIRES_AT FROM USERS"):
             u = db.users.get(p["chat_id"])
             self.rows = [(u["tier"], u["tier_expires_at"])] if u else []
         elif s.startswith("SELECT CHAT_ID FROM USERS"):
@@ -176,6 +179,74 @@ class FakePool:
 def make_storage(db=None):
     db = db or FakeDB()
     return OracleStorage(pool_factory=lambda: FakePool(db)), db
+
+
+class TestCurrentSchema(unittest.TestCase):
+    """Tables live in ADMIN; deutsch_app needs CURRENT_SCHEMA set
+    on every pooled connection for unqualified names to resolve."""
+
+    def test_session_callback_sets_current_schema_admin_by_default(self):
+        storage = OracleStorage()
+        connection = MagicMock()
+        storage._session_callback(connection, None)
+        connection.cursor.return_value.execute.assert_called_once_with(
+            "ALTER SESSION SET CURRENT_SCHEMA=ADMIN")
+        connection.cursor.return_value.close.assert_called_once_with()
+
+    def test_custom_schema_normalised_and_invalid_rejected(self):
+        connection = MagicMock()
+        OracleStorage(schema="deutsch")._session_callback(connection)
+        connection.cursor.return_value.execute.assert_called_once_with(
+            "ALTER SESSION SET CURRENT_SCHEMA=DEUTSCH")
+        # Empty disables the ALTER (tables owned by connecting user).
+        disabled = MagicMock()
+        OracleStorage(schema="")._session_callback(disabled)
+        disabled.cursor.assert_not_called()
+        # The name cannot be a bind variable, so reject anything
+        # that is not a plain Oracle identifier.
+        with self.assertRaises(ValueError):
+            OracleStorage(schema="ADMIN; DROP TABLE users")
+
+    def test_create_pool_wires_session_callback(self):
+        captured = {}
+
+        def fake_create_pool(**kwargs):
+            captured.update(kwargs)
+            return FakePool(FakeDB())
+
+        fake_oracledb = SimpleNamespace(create_pool=fake_create_pool)
+        storage = OracleStorage(
+            user="deutsch_app", password="pw-sentinel",
+            dsn="deutschdb_tp", wallet_dir="/tmp/wallet",
+            wallet_password="wallet-sentinel")
+        with patch.dict(sys.modules, {"oracledb": fake_oracledb}):
+            with self.assertLogs("services.oracle_storage",
+                                 level="INFO") as logs:
+                storage._get_pool()
+        self.assertTrue(callable(captured["session_callback"]))
+        # Invoking the wired callback executes the ALTER SESSION.
+        connection = MagicMock()
+        captured["session_callback"](connection, None)
+        connection.cursor.return_value.execute.assert_called_once_with(
+            "ALTER SESSION SET CURRENT_SCHEMA=ADMIN")
+        # Schema is logged (non-secret); credentials never are.
+        joined = "\n".join(logs.output)
+        self.assertIn("current_schema ADMIN", joined)
+        self.assertNotIn("pw-sentinel", joined)
+        self.assertNotIn("wallet-sentinel", joined)
+
+    def test_schema_from_settings_defaults_to_admin(self):
+        from services import _oracle_config_from_settings
+
+        settings = SimpleNamespace(
+            oracle_db_user="deutsch_app", oracle_db_password="x",
+            oracle_db_dsn="deutschdb_tp", oracle_wallet_dir="/tmp/wallet",
+            oracle_wallet_password="y", oracle_pool_max=10,
+            telegram_chat_id="", oracle_db_schema="ADMIN")
+        with patch("config.settings", settings):
+            config = _oracle_config_from_settings()
+        self.assertEqual(config["schema"], "ADMIN")
+        self.assertEqual(OracleStorage(**config)._schema, "ADMIN")
 
 
 class TestRegistration(unittest.TestCase):

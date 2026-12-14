@@ -56,6 +56,10 @@ def _oracle_config_from_settings() -> dict:
         "wallet_password": settings.oracle_wallet_password,
         "pool_max": settings.oracle_pool_max,
         "default_chat_id": settings.telegram_chat_id or None,
+        # Non-secret: schema owning the tables (default ADMIN);
+        # pooled connections ALTER SESSION SET CURRENT_SCHEMA
+        # to it, since the bot connects as deutsch_app.
+        "schema": getattr(settings, "oracle_db_schema", "ADMIN") or "ADMIN",
     }
     # Overlay OCI Vault values fetched in memory at startup via
     # instance principal (services/vault_secrets.py). The secret

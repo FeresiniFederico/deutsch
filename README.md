@@ -67,9 +67,19 @@ backend switch, the wallet directory, and the Vault secret
 OCIDs (identifiers, not secrets).
 
 1. Create a dedicated database user (not `ADMIN`), e.g.
-   `deutsch_app`, with rights only on the Deutsch tables
-   (OCI console SQL worksheet or SQLcl, as `ADMIN`). Choose its
-   password yourself; it goes into Vault (step 3), not `.env`.
+   `deutsch_app`, with `CREATE SESSION` plus DML rights only on
+   the Deutsch tables (OCI console SQL worksheet or SQLcl, as
+   `ADMIN`). Choose its password yourself; it goes into Vault
+   (step 3), not `.env`. Note the tables themselves live in the
+   `ADMIN` schema, not in `deutsch_app`'s schema, and the code
+   uses unqualified table names — so every pooled connection
+   runs `ALTER SESSION SET CURRENT_SCHEMA=ADMIN` on creation
+   (the pool's `session_callback` in
+   `services/oracle_storage.py`). Without that, `deutsch_app`
+   cannot resolve the table names. If the tables ever move to
+   another schema, set the non-secret `ORACLE_DB_SCHEMA`
+   environment variable (default `ADMIN`); it is not a secret
+   and does not go in Vault.
 2. Download the wallet for the database from the OCI console
    (DB Connection → Download wallet), copy it to the bot server
    (deutsch-ff) at `/home/ubuntu/bot-gemini/wallet/`, and lock
@@ -102,6 +112,7 @@ OCIDs (identifiers, not secrets).
 
    ```
    STORAGE_BACKEND=oracle
+   ORACLE_DB_SCHEMA=ADMIN
    ORACLE_WALLET_DIR=/home/ubuntu/bot-gemini/wallet
    ORACLE_DB_USER_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
    ORACLE_DB_PASSWORD_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
@@ -110,7 +121,9 @@ OCIDs (identifiers, not secrets).
    ```
 
    `ORACLE_POOL_MAX` is optional (default 10, capped at 20 in
-   code; the free-tier database allows 30 sessions). No secret
+   code; the free-tier database allows 30 sessions), and
+   `ORACLE_DB_SCHEMA` is optional too (default `ADMIN`, the
+   schema owning the tables — see step 1). No secret
    values go in `.env`. For local development without Vault,
    the explicit `ORACLE_DB_USER` / `ORACLE_DB_PASSWORD` /
    `ORACLE_DB_DSN` / `ORACLE_WALLET_PASSWORD` environment

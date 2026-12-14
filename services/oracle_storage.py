@@ -25,9 +25,20 @@ wallet (mTLS), pool capped at 20 (free-tier DB allows 30
 sessions). The pool is created lazily on first use, so importing
 this module never touches the network. ``oracledb`` is imported
 lazily for the same reason; tests inject a fake pool instead.
+
+Schema ownership: the Deutsch tables live in the ``ADMIN``
+schema, while the bot connects as the dedicated ``deutsch_app``
+user (CREATE SESSION plus DML grants on the ADMIN tables only).
+The queries below use unqualified table names, so every pooled
+connection must run ``ALTER SESSION SET CURRENT_SCHEMA=ADMIN``
+before use; that is wired as the pool's ``session_callback``
+(python-oracledb invokes it whenever it creates a pooled
+connection). The schema is configurable via ``ORACLE_DB_SCHEMA``
+(non-secret, default ``ADMIN``) in case the tables ever move.
 """
 import json
 import logging
+import re
 from datetime import date, datetime, timezone
 
 from services.storage import (
@@ -45,6 +56,31 @@ MAX_PERSONAL_WORDS = 50
 # Seeded placeholder level contexts start with this prefix; they are
 # not real curriculum, so they read as empty until authored/migrated.
 _PLACEHOLDER_PREFIX = "TBD:"
+
+# Default schema owning the Deutsch tables (see module docstring).
+DEFAULT_SCHEMA = "ADMIN"
+
+# Oracle unquoted identifier. The schema name goes into an ALTER
+# SESSION statement, which cannot take a bind variable, so it is
+# validated strictly instead of interpolated unchecked.
+_SCHEMA_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]*$")
+
+
+def _normalise_schema(schema) -> str:
+    """Validates/normalises the CURRENT_SCHEMA value.
+
+    ``None`` means the default (``ADMIN``); an empty string
+    disables the ALTER SESSION (tables owned by the connecting
+    user). Anything else must be a plain Oracle identifier.
+    """
+    if schema is None:
+        return DEFAULT_SCHEMA
+    value = str(schema).strip().upper()
+    if not value:
+        return ""
+    if not _SCHEMA_RE.match(value):
+        raise ValueError(f"Invalid Oracle schema name: {schema!r}")
+    return value
 
 
 def _text(value) -> str:
@@ -70,12 +106,16 @@ class OracleStorage(StorageService):
         pool_max: int = 10,
         default_chat_id: int | str | None = None,
         pool_factory=None,
+        schema: str | None = None,
     ):
         self._user = user
         self._password = password
         self._dsn = dsn
         self._wallet_dir = wallet_dir
         self._wallet_password = wallet_password
+        # Schema owning the tables (ORACLE_DB_SCHEMA, non-secret,
+        # default ADMIN); see module docstring.
+        self._schema = _normalise_schema(schema)
         # Free-tier ADB allows 30 sessions total; stay well under.
         self._pool_max = max(1, min(int(pool_max or 10), 20))
         self._default_chat_id = default_chat_id
@@ -83,6 +123,29 @@ class OracleStorage(StorageService):
         self._pool = None
 
     # -- connection plumbing ------------------------------------------
+
+    def _session_callback(self, connection, requested_tag=None) -> None:
+        """Pool session init: point unqualified names at the schema
+        that owns the tables.
+
+        python-oracledb calls this whenever it creates a new
+        pooled connection (and when a requested tag does not
+        match), so every connection the pool hands out has run
+        ``ALTER SESSION SET CURRENT_SCHEMA=<schema>``. Without
+        it, ``deutsch_app`` (DML grants on the ADMIN tables, no
+        tables of its own) cannot resolve the unqualified table
+        names used by every query here. No secrets involved: the
+        schema name is non-secret configuration.
+        """
+        if not self._schema:
+            return
+        cursor = connection.cursor()
+        try:
+            cursor.execute(
+                f"ALTER SESSION SET CURRENT_SCHEMA={self._schema}"
+            )
+        finally:
+            cursor.close()
 
     def _get_pool(self):
         if self._pool is None:
@@ -98,6 +161,10 @@ class OracleStorage(StorageService):
                     min=1,
                     max=self._pool_max,
                     increment=1,
+                    # Runs ALTER SESSION SET CURRENT_SCHEMA=...
+                    # on each new pooled connection (tables live
+                    # in ADMIN, bot connects as deutsch_app).
+                    session_callback=self._session_callback,
                 )
                 if self._wallet_dir:
                     kwargs["config_dir"] = self._wallet_dir
@@ -106,7 +173,9 @@ class OracleStorage(StorageService):
                     kwargs["wallet_password"] = self._wallet_password
                 self._pool = oracledb.create_pool(**kwargs)
                 logger.info(
-                    "Oracle connection pool created (max %d).", self._pool_max
+                    "Oracle connection pool created (max %d, "
+                    "current_schema %s).",
+                    self._pool_max, self._schema or "(connecting user)",
                 )
         return self._pool
 

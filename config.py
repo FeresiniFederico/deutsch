@@ -83,6 +83,14 @@ class Settings:
     oracle_db_dsn: str = os.getenv("ORACLE_DB_DSN", "")
     oracle_wallet_dir: str = os.getenv("ORACLE_WALLET_DIR", "")
     oracle_wallet_password: str = os.getenv("ORACLE_WALLET_PASSWORD", "")
+    # Schema owning the Deutsch tables. They live in ADMIN while
+    # the bot connects as deutsch_app (CREATE SESSION + DML on
+    # the ADMIN tables), so each pooled connection runs ALTER
+    # SESSION SET CURRENT_SCHEMA=<this> (services/oracle_storage.py).
+    # Non-secret: safe in .env, never fetched from Vault.
+    oracle_db_schema: str = (
+        os.getenv("ORACLE_DB_SCHEMA", "ADMIN").strip().upper() or "ADMIN"
+    )
     # Free-tier DB allows 30 sessions; pool is capped at 20 in code.
     oracle_pool_max: int = _env_int("ORACLE_POOL_MAX", 10)
     # OCI Vault secret OCIDs for the values above (identifiers,
