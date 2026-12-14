@@ -22,7 +22,7 @@ from services import (
 from handlers import register_handlers, send_long_message, send_payment_request
 from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
-from services.telegram_webhook import TelegramWebhook, resolve_update_mode
+from services.telegram_webhook import TelegramWebhook
 
 # Service instances
 # Storage goes through the StorageService interface; by default this
@@ -140,7 +140,8 @@ def dispatch_webhook_update(update: dict) -> None:
 
     Runs in a daemon thread so the HTTP response to Telegram is
     immediate; the registered handlers (access check, commands,
-    correction flow) are exactly the ones long polling used.
+    conversation mode, correction flow) are transport-agnostic
+    and see no difference from any other delivery mechanism.
     """
 
     def _process() -> None:
@@ -168,41 +169,45 @@ def main() -> None:
         trigger_morning_task_fn=run_morning_task,
     )
 
-    # Update delivery: long polling by default; webhook only when
-    # TELEGRAM_UPDATE_MODE=webhook and a secret is configured.
-    # Registering the webhook with Telegram (setWebhook) is a
-    # separate, final cutover step — see services/telegram_webhook.py.
-    update_mode = resolve_update_mode(
-        settings.telegram_update_mode, settings.telegram_webhook_secret
-    )
-    webhook = None
-    if update_mode == "webhook":
-        webhook = TelegramWebhook(
-            secret=settings.telegram_webhook_secret,
-            dispatch=dispatch_webhook_update,
+    # Update delivery is webhook-only: there is no polling mode
+    # and no fallback. The webhook is registered with Telegram
+    # once (services/telegram_webhook.py CLI); registration
+    # persists across restarts/deploys.
+    if not settings.telegram_webhook_secret:
+        # Fail closed, but stay up: the endpoint answers 503 to
+        # every delivery (Telegram retries), while the website,
+        # /healthz and the morning-exercise scheduler keep
+        # working. Fix TELEGRAM_WEBHOOK_SECRET in the server
+        # environment and restart. Never accept updates without
+        # the secret, and never fall back to polling.
+        logger.critical(
+            "TELEGRAM_WEBHOOK_SECRET is not set: the webhook "
+            "endpoint will reject all updates with 503 until it "
+            "is configured and the bot is restarted."
         )
+    webhook = TelegramWebhook(
+        secret=settings.telegram_webhook_secret,
+        dispatch=dispatch_webhook_update,
+    )
 
-    # Serve the landing page (services/website/index.html) from this
-    # process, in a daemon thread. A bind failure is logged and
-    # never crashes the bot; WEBSITE_ENABLED=false disables it in
-    # polling mode. In webhook mode the same server carries
-    # POST /telegram/webhook, so it always runs.
+    # Serve the landing page (services/website/index.html) and
+    # POST /telegram/webhook from this process, in a daemon
+    # thread. The server always runs — it is the only way
+    # updates arrive. A bind failure is logged critically and
+    # never crashes the bot: the scheduler keeps running and
+    # Telegram retries deliveries until the port problem is
+    # fixed and the bot restarted.
     website_server = start_website_server(
-        enabled=settings.website_enabled or webhook is not None,
         port=settings.website_port,
         webhook=webhook,
     )
-    if webhook is not None and website_server is None:
-        # No server means no updates can arrive; polling at least
-        # keeps the bot alive until the bind problem is fixed.
-        # (After setWebhook this needs operator attention: Telegram
-        # will not deliver via getUpdates while a webhook is set.)
+    if website_server is None:
         logger.critical(
-            "Webhook mode but the HTTP server failed to start; "
-            "falling back to long polling."
+            "HTTP server failed to start on port %s: no Telegram "
+            "updates can arrive until this is fixed and the bot "
+            "is restarted.",
+            settings.website_port,
         )
-        update_mode = "polling"
-        webhook = None
 
     now = datetime.now(settings.timezone)
     today = now.strftime("%Y-%m-%d")
@@ -225,18 +230,14 @@ def main() -> None:
     logger.info("Scheduler started. Daily task set for 07:00 Europe/Rome.")
 
     try:
-        if update_mode == "webhook":
-            logger.info(
-                "Bot listening for Telegram updates via webhook "
-                "(POST /telegram/webhook on port %s)...",
-                settings.website_port,
-            )
-            # Updates arrive on the HTTP server thread; the main
-            # thread just waits for shutdown.
-            threading.Event().wait()
-        else:
-            logger.info("Bot listening for Telegram messages (Long Polling)...")
-            bot.infinity_polling()
+        logger.info(
+            "Bot listening for Telegram updates via webhook "
+            "(POST /telegram/webhook on port %s)...",
+            settings.website_port,
+        )
+        # Updates arrive on the HTTP server thread; the main
+        # thread just waits for shutdown.
+        threading.Event().wait()
     except (KeyboardInterrupt, SystemExit):
         logger.info("Shutting down bot...")
         stop_website_server(website_server)

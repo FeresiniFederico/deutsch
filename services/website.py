@@ -7,23 +7,23 @@ instance running the bot can also serve the site — the same page
 that until now was served separately on the second instance.
 
 Standard library only, no new dependencies. The server runs in a
-daemon thread started at bot startup; a failure to bind (for
-example the port is already taken) is logged and never crashes
-the bot. Disable with ``WEBSITE_ENABLED=false``; the port comes
-from ``WEBSITE_PORT`` (default 6767, matching the load-balancer
-backend/health-check port used for the website).
+daemon thread started at bot startup and always runs — it also
+carries the Telegram webhook, the bot's only update-delivery
+mechanism. A failure to bind (for example the port is already
+taken) is logged critically and never crashes the bot: the
+scheduler keeps running and Telegram retries deliveries. The
+port comes from ``WEBSITE_PORT`` (default 6767, matching the
+load-balancer backend/health-check port).
 
 The page lives under ``services/`` on purpose: the deploy
 workflow copies ``services/`` to the server, so the asset ships
 with the code without needing a workflow change.
 
-When the bot runs in Telegram webhook mode, the same server also
-mounts ``POST /telegram/webhook`` (see
+The same server mounts ``POST /telegram/webhook`` (see
 ``services/telegram_webhook.py``) on this port, so the load
-balancer's existing 443 -> 6767 routing carries both the site
-and Telegram updates and port 8080 stays free for certificate
-renewal. In polling mode no webhook handler is mounted and the
-path answers 404 like everything else unknown.
+balancer's 443 -> 6767 routing carries both the site and
+Telegram updates and port 8080 stays free for certificate
+renewal.
 """
 import logging
 import os
@@ -50,8 +50,9 @@ _MAX_WEBHOOK_BODY = 1_000_000
 def _make_handler(index_body: bytes, webhook: TelegramWebhook | None = None):
     """Builds a request handler serving ``index_body`` at ``/``.
 
-    With ``webhook`` given, ``POST /telegram/webhook`` is handed
-    to it; without one (polling mode) the path is a plain 404.
+    ``POST /telegram/webhook`` is handed to ``webhook`` (the bot
+    always passes one; ``None`` exists only for unit tests of the
+    plain website, where the path is a plain 404).
     """
 
     class WebsiteHandler(BaseHTTPRequestHandler):
@@ -140,7 +141,6 @@ def create_website_server(
 
 
 def start_website_server(
-    enabled: bool = True,
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     index_path: str | os.PathLike | None = None,
@@ -148,23 +148,18 @@ def start_website_server(
 ) -> ThreadingHTTPServer | None:
     """Starts the website server in a daemon thread.
 
-    Returns the running server, or ``None`` when disabled or when
-    startup fails. A bind/read failure is logged clearly and never
-    propagates: the bot must keep running without the website.
-    (In webhook mode the caller decides what ``None`` means —
-    without this server no updates can arrive.)
+    Returns the running server, or ``None`` when startup fails.
+    A bind/read failure is logged clearly and never propagates:
+    the bot process (and its scheduler) must keep running; the
+    caller logs critically that no updates can arrive.
     """
-    if not enabled:
-        logger.info("Website server disabled (WEBSITE_ENABLED=false).")
-        return None
     try:
         server = create_website_server(
             host=host, port=port, index_path=index_path, webhook=webhook
         )
     except OSError as exc:
         logger.error(
-            "Website server failed to start on %s:%s (%s); "
-            "continuing without the website.",
+            "Website/webhook server failed to start on %s:%s (%s).",
             host,
             port,
             exc,
