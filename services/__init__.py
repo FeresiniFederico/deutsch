@@ -48,7 +48,7 @@ __all__ = [
 def _oracle_config_from_settings() -> dict:
     from config import settings
 
-    return {
+    config = {
         "user": settings.oracle_db_user,
         "password": settings.oracle_db_password,
         "dsn": settings.oracle_db_dsn,
@@ -57,6 +57,25 @@ def _oracle_config_from_settings() -> dict:
         "pool_max": settings.oracle_pool_max,
         "default_chat_id": settings.telegram_chat_id or None,
     }
+    # Overlay OCI Vault values fetched in memory at startup via
+    # instance principal (services/vault_secrets.py). The secret
+    # OCIDs are non-secret identifiers from the environment; the
+    # explicit ORACLE_DB_* env values above stay as the fallback
+    # when Vault is unconfigured or unreachable. getattr keeps
+    # older settings objects (and test doubles) working.
+    secret_ocids = {
+        "user": getattr(settings, "oracle_db_user_secret_ocid", ""),
+        "password": getattr(
+            settings, "oracle_db_password_secret_ocid", ""),
+        "dsn": getattr(settings, "oracle_db_dsn_secret_ocid", ""),
+        "wallet_password": getattr(
+            settings, "oracle_wallet_password_secret_ocid", ""),
+    }
+    if any(str(ocid or "").strip() for ocid in secret_ocids.values()):
+        from services.vault_secrets import resolve_oracle_config
+
+        config = resolve_oracle_config(config, secret_ocids)
+    return config
 
 
 def create_storage(
@@ -70,8 +89,9 @@ def create_storage(
     the rollback if something does not work with the DB.
 
     Safety valve for deploy-before-setup: if Oracle is selected
-    but its configuration (ORACLE_DB_USER / ORACLE_DB_PASSWORD /
-    ORACLE_DB_DSN / ORACLE_WALLET_DIR) is absent, log critically
+    but its configuration (Vault secret OCIDs or the explicit
+    ORACLE_DB_USER / ORACLE_DB_PASSWORD / ORACLE_DB_DSN env
+    values, plus ORACLE_WALLET_DIR) is absent, log critically
     and fall back to Sheets, so merging/deploying before the
     server wallet+env are in place cannot take the bot down.
     Once the configuration is present, Oracle is used and errors
@@ -98,8 +118,9 @@ def create_storage(
             logger.critical(
                 "STORAGE_BACKEND=oracle but Oracle configuration is "
                 "missing (%s). Falling back to Google Sheets. Set "
-                "ORACLE_DB_USER, ORACLE_DB_PASSWORD, ORACLE_DB_DSN "
-                "and ORACLE_WALLET_DIR on the server and restart "
+                "the ORACLE_*_SECRET_OCID variables (OCI Vault) or "
+                "ORACLE_DB_USER, ORACLE_DB_PASSWORD, ORACLE_DB_DSN, "
+                "plus ORACLE_WALLET_DIR, on the server and restart "
                 "to use the database.",
                 ", ".join(missing),
             )

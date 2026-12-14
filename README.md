@@ -58,46 +58,87 @@ Backend selection via environment:
 ### Activating Oracle on the server (operator runbook)
 
 Do this **before** merging/deploying a version that defaults to
-Oracle. Secrets live only on the server — never in this
-repository, never in chat.
+Oracle. Secret values live in OCI Vault and are fetched by the
+bot instance at startup via instance principal
+(`services/vault_secrets.py`), kept in memory only — never
+written to `.env`, disk, or logs, and never in this repository
+or in chat. The `.env` holds only non-secret configuration: the
+backend switch, the wallet directory, and the Vault secret
+OCIDs (identifiers, not secrets).
 
 1. Create a dedicated database user (not `ADMIN`), e.g.
    `deutsch_app`, with rights only on the Deutsch tables
    (OCI console SQL worksheet or SQLcl, as `ADMIN`). Choose its
-   password yourself.
+   password yourself; it goes into Vault (step 3), not `.env`.
 2. Download the wallet for the database from the OCI console
    (DB Connection → Download wallet), copy it to the bot server
-   at `/home/ubuntu/bot-gemini/wallet/`, and lock it down:
-   `chmod 700 /home/ubuntu/bot-gemini/wallet` and
+   (deutsch-ff) at `/home/ubuntu/bot-gemini/wallet/`, and lock
+   it down: `chmod 700 /home/ubuntu/bot-gemini/wallet` and
    `chmod 600 /home/ubuntu/bot-gemini/wallet/*`.
    The deploy workflow copies only code and never touches the
    wallet or `.env`.
-3. Add to `/home/ubuntu/bot-gemini/.env` (keep it `chmod 600`):
+3. Set up OCI Vault (one-time, in the OCI console):
+   - Create a vault `deutsch-vault` with a **software** master
+     encryption key (free; no HSM needed).
+   - Create four secrets in it, holding the values as plain
+     text: `deutsch-oracle-db-user` (e.g. `deutsch_app`),
+     `deutsch-oracle-db-password`, `deutsch-oracle-db-dsn`
+     (the alias from the wallet `tnsnames.ora`, e.g.
+     `deutschdb_tp`), and `deutsch-oracle-wallet-password`.
+     Note each secret's OCID for step 5.
+   - Create a dynamic group `deutsch-bot` matching **only**
+     the bot instance deutsch-ff, e.g. matching rule
+     `instance.id = '<deutsch-ff-instance-ocid>'`. Do not add
+     other instances: membership is what grants Vault access.
+   - Add a policy letting that group read only this vault's
+     secret bundles, e.g.:
+     `Allow dynamic-group deutsch-bot to read secret-bundles in compartment <compartment-name> where target.vault.id = '<deutsch-vault-ocid>'`
+     (policy propagation can take a few minutes).
+4. The database firewall (ADB ACL) must whitelist the bot
+   instance's public IP.
+5. Add to `/home/ubuntu/bot-gemini/.env` on deutsch-ff (keep
+   it `chmod 600`; placeholders below — use the real secret
+   OCIDs from step 3):
 
    ```
    STORAGE_BACKEND=oracle
-   ORACLE_DB_USER=deutsch_app
-   ORACLE_DB_PASSWORD=<password chosen in step 1>
-   ORACLE_DB_DSN=deutschdb_tp
    ORACLE_WALLET_DIR=/home/ubuntu/bot-gemini/wallet
-   ORACLE_WALLET_PASSWORD=<password set when downloading the wallet>
+   ORACLE_DB_USER_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
+   ORACLE_DB_PASSWORD_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
+   ORACLE_DB_DSN_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
+   ORACLE_WALLET_PASSWORD_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
    ```
 
-   `ORACLE_DB_DSN` is the alias from the wallet `tnsnames.ora`
-   (`deutschdb_tp` recommended). `ORACLE_POOL_MAX` is optional
-   (default 10, capped at 20 in code; the free-tier database
-   allows 30 sessions). The database firewall must whitelist
-   the bot instance's public IP.
-4. Merge/deploy (the deploy installs `requirements.txt`, which
-   includes `oracledb`), then verify in Telegram: send `/start`
+   `ORACLE_POOL_MAX` is optional (default 10, capped at 20 in
+   code; the free-tier database allows 30 sessions). No secret
+   values go in `.env`. For local development without Vault,
+   the explicit `ORACLE_DB_USER` / `ORACLE_DB_PASSWORD` /
+   `ORACLE_DB_DSN` / `ORACLE_WALLET_PASSWORD` environment
+   variables still work: a value whose secret OCID is unset,
+   or whose Vault fetch fails, falls back to the explicit
+   environment value. If neither source provides the required
+   values, the bot logs critically and falls back to Sheets,
+   as before.
+6. Merge/deploy (the deploy pip-installs `requirements.txt`,
+   which includes `oracledb` and `oci`), then verify: journal
+   shows `Loaded Oracle configuration from OCI Vault: ...` and
+   `Storage backend: Oracle Autonomous Database.` with no
+   critical fallback line; in Telegram send `/start`
    (registered as `free`, welcome message), `ancora` (exercise
    flow), and `conversation` then `stop` (per-user conversation
-   state). Check the journal for `Storage backend: Oracle
-   Autonomous Database.` and no critical fallback line.
-5. Rollback if anything misbehaves: set `STORAGE_BACKEND=sheets`
+   state).
+7. Rollback if anything misbehaves: set `STORAGE_BACKEND=sheets`
    in `/home/ubuntu/bot-gemini/.env` and
    `sudo systemctl restart geminibot`. No re-registration of the
    Telegram webhook is needed either way.
+
+**Rotating a secret:** update the value in the DB (or download
+a fresh wallet for a new wallet password), create a new version
+of the corresponding Vault secret, then restart the bot — the
+fetch happens once at startup, so a restart is what picks the
+new value up. The secret OCID does not change across versions,
+so `.env` needs no edit. Delete/disable the old secret version
+once the bot is verified on the new one.
 
 ## Conversation mode
 

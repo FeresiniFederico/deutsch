@@ -70,8 +70,14 @@ class Settings:
     # Oracle Autonomous Database (services/oracle_storage.py).
     # Dedicated app user (not ADMIN), wallet directory on the
     # server, DSN alias from the wallet tnsnames.ora
-    # (e.g. deutschdb_tp). Secrets live only in the server
-    # environment / .env, never in the repository.
+    # (e.g. deutschdb_tp). On the server the secret values are
+    # fetched from OCI Vault at startup via instance principal
+    # (services/vault_secrets.py) and kept in memory only: the
+    # .env holds just the non-secret config below plus the Vault
+    # secret OCIDs (identifiers, not secrets). The explicit
+    # ORACLE_DB_* values remain as the fallback when Vault is
+    # unconfigured/unreachable, e.g. for local development.
+    # Never commit real secret values to the repository.
     oracle_db_user: str = os.getenv("ORACLE_DB_USER", "")
     oracle_db_password: str = os.getenv("ORACLE_DB_PASSWORD", "")
     oracle_db_dsn: str = os.getenv("ORACLE_DB_DSN", "")
@@ -79,6 +85,17 @@ class Settings:
     oracle_wallet_password: str = os.getenv("ORACLE_WALLET_PASSWORD", "")
     # Free-tier DB allows 30 sessions; pool is capped at 20 in code.
     oracle_pool_max: int = _env_int("ORACLE_POOL_MAX", 10)
+    # OCI Vault secret OCIDs for the values above (identifiers,
+    # not secrets; safe in .env). When set, the value is fetched
+    # from Vault at startup and overrides the explicit env value.
+    oracle_db_user_secret_ocid: str = os.getenv(
+        "ORACLE_DB_USER_SECRET_OCID", "")
+    oracle_db_password_secret_ocid: str = os.getenv(
+        "ORACLE_DB_PASSWORD_SECRET_OCID", "")
+    oracle_db_dsn_secret_ocid: str = os.getenv(
+        "ORACLE_DB_DSN_SECRET_OCID", "")
+    oracle_wallet_password_secret_ocid: str = os.getenv(
+        "ORACLE_WALLET_PASSWORD_SECRET_OCID", "")
 
     # Google Sheets (rollback backend)
     spreadsheet_name: str = os.getenv("SPREADSHEET_NAME", "")
