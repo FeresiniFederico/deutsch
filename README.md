@@ -62,9 +62,15 @@ Oracle. Secret values live in OCI Vault and are fetched by the
 bot instance at startup via instance principal
 (`services/vault_secrets.py`), kept in memory only — never
 written to `.env`, disk, or logs, and never in this repository
-or in chat. The `.env` holds only non-secret configuration: the
-backend switch, the wallet directory, and the Vault secret
-OCIDs (identifiers, not secrets).
+or in chat. The non-secret configuration — the backend switch,
+the wallet directory, and the Vault secret OCIDs (identifiers,
+not secrets) — is provisioned on deutsch-ff in
+`/var/lib/ocarun/deutsch-vault.env` and read by `config.py` as
+fallback defaults, so **no manual `.env` edit is needed** to
+activate Oracle. A value set explicitly in the environment or
+`.env` always wins over that file (see the rollback in step 7).
+The file path can be overridden with `DEUTSCH_VAULT_ENV_FILE`;
+a missing file is ignored.
 
 1. Create a dedicated database user (not `ADMIN`), e.g.
    `deutsch_app`, with `CREATE SESSION` plus DML rights only on
@@ -81,12 +87,13 @@ OCIDs (identifiers, not secrets).
    environment variable (default `ADMIN`); it is not a secret
    and does not go in Vault.
 2. Download the wallet for the database from the OCI console
-   (DB Connection → Download wallet), copy it to the bot server
-   (deutsch-ff) at `/home/ubuntu/bot-gemini/wallet/`, and lock
-   it down: `chmod 700 /home/ubuntu/bot-gemini/wallet` and
-   `chmod 600 /home/ubuntu/bot-gemini/wallet/*`.
-   The deploy workflow copies only code and never touches the
-   wallet or `.env`.
+   (DB Connection → Download wallet) and place it on the bot
+   server (deutsch-ff). It is provisioned at
+   `/var/lib/ocarun/deutsch-wallet/` (owned by `ocarun`, with an
+   ACL granting the bot's `ubuntu` user read/traverse only and
+   no access for others); `ORACLE_WALLET_DIR` in step 5 points
+   there. The deploy workflow copies only code and never
+   touches the wallet, the provisioned env file, or `.env`.
 3. Set up OCI Vault (one-time, in the OCI console):
    - Create a vault `deutsch-vault` with a **software** master
      encryption key (free; no HSM needed).
@@ -106,25 +113,33 @@ OCIDs (identifiers, not secrets).
      (policy propagation can take a few minutes).
 4. The database firewall (ADB ACL) must whitelist the bot
    instance's public IP.
-5. Add to `/home/ubuntu/bot-gemini/.env` on deutsch-ff (keep
-   it `chmod 600`; placeholders below — use the real secret
-   OCIDs from step 3):
+5. Provision the non-secret config on deutsch-ff at
+   `/var/lib/ocarun/deutsch-vault.env` (owned by `ocarun`, ACL
+   granting `ubuntu` read only, no access for others). This is
+   already done on deutsch-ff with the real secret OCIDs from
+   step 3, so merging needs **no manual `.env` edit**:
 
    ```
    STORAGE_BACKEND=oracle
    ORACLE_DB_SCHEMA=ADMIN
-   ORACLE_WALLET_DIR=/home/ubuntu/bot-gemini/wallet
+   ORACLE_WALLET_DIR=/var/lib/ocarun/deutsch-wallet
    ORACLE_DB_USER_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
    ORACLE_DB_PASSWORD_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
    ORACLE_DB_DSN_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
    ORACLE_WALLET_PASSWORD_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
    ```
 
+   `config.py` parses this file as plain `KEY=value` text (no
+   shell execution, allowlisted non-secret keys only) and uses
+   it as fallback defaults: any of these keys set explicitly in
+   the environment or in `/home/ubuntu/bot-gemini/.env` takes
+   precedence over the file.
+
    `ORACLE_POOL_MAX` is optional (default 10, capped at 20 in
    code; the free-tier database allows 30 sessions), and
    `ORACLE_DB_SCHEMA` is optional too (default `ADMIN`, the
    schema owning the tables — see step 1). No secret
-   values go in `.env`. For local development without Vault,
+   values go in the provisioned file or `.env`. For local development without Vault,
    the explicit `ORACLE_DB_USER` / `ORACLE_DB_PASSWORD` /
    `ORACLE_DB_DSN` / `ORACLE_WALLET_PASSWORD` environment
    variables still work: a value whose secret OCID is unset,
@@ -142,15 +157,19 @@ OCIDs (identifiers, not secrets).
    state).
 7. Rollback if anything misbehaves: set `STORAGE_BACKEND=sheets`
    in `/home/ubuntu/bot-gemini/.env` and
-   `sudo systemctl restart geminibot`. No re-registration of the
-   Telegram webhook is needed either way.
+   `sudo systemctl restart geminibot`. Because explicit `.env`
+   values win over the provisioned file, this overrides its
+   `STORAGE_BACKEND=oracle` — the provisioned file does not need
+   to be touched. (Removing the `.env` line and restarting
+   returns to Oracle.) No re-registration of the Telegram
+   webhook is needed either way.
 
 **Rotating a secret:** update the value in the DB (or download
 a fresh wallet for a new wallet password), create a new version
 of the corresponding Vault secret, then restart the bot — the
 fetch happens once at startup, so a restart is what picks the
 new value up. The secret OCID does not change across versions,
-so `.env` needs no edit. Delete/disable the old secret version
+so neither `.env` nor the provisioned file needs an edit. Delete/disable the old secret version
 once the bot is verified on the new one.
 
 ## Conversation mode
