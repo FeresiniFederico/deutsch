@@ -26,10 +26,11 @@ logger = logging.getLogger(__name__)
 # The "?" help reply is built from this list, so keep it in sync with
 # the dispatch branches in register_handlers below.
 SUPPORTED_INPUTS = (
+    ("/start", "Registrati (piano gratuito) e mostra il benvenuto"),
     ("?", "Mostra questo elenco dei comandi disponibili"),
     ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
     ("audio", "Genera l'audio dell'esercizio del giorno"),
-    ("context", "Mostra il contesto attuale di apprendimento (cella A10)"),
+    ("context", "Mostra il contesto attuale di apprendimento"),
     ("streak", "Mostra la tua streak di giorni consecutivi"),
     ("text", "Genera un testo di lettura dal contesto attuale"),
     ("flashcards", "Genera flashcards interattive dal contesto attuale"),
@@ -54,10 +55,25 @@ def format_supported_inputs() -> str:
     return "\n".join(lines)
 
 
+def format_welcome(created: bool) -> str:
+    """Welcome message for /start (new vs returning user)."""
+    greeting = (
+        "👋 Benvenuto! Ti ho registrato con il piano gratuito."
+        if created else
+        "👋 Bentornato! Il tuo account è già attivo."
+    )
+    return (
+        f"{greeting}\n\n"
+        "🇩🇪 Sono il tuo bot per imparare il tedesco: ogni mattina "
+        "ricevi un esercizio, puoi rispondere e ti correggo, e "
+        "puoi fare conversazione con una persona finta.\n\n"
+        + format_supported_inputs()
+    )
+
+
 def handle_help_command(bot: TeleBot, chat_id: int | str) -> None:
     """Handles '?' request: sends the list of supported inputs."""
     bot.send_message(chat_id, format_supported_inputs())
-
 
 
 def send_long_message(bot: TeleBot, chat_id: int | str, text: str, max_len: int = 4000, parse_mode: str | None = None) -> None:
@@ -118,13 +134,13 @@ def send_audio_message(
 
 
 def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'audio' request: translates Z10 context to German via Gemini, then generates TTS."""
+    """Handles 'audio': translates the current exercise to German, then TTS."""
     try:
         bot.send_message(chat_id, "🎙️ Elaborazione del testo con Gemini in corso...")
-        exercise_text = storage.get_exercise()
+        exercise_text = storage.get_exercise(chat_id)
 
         if not exercise_text:
-            bot.send_message(chat_id, f"⚠️ La cella {settings.cell_exercise} è vuota, nessun testo da elaborare.")
+            bot.send_message(chat_id, "⚠️ Nessun esercizio presente, nessun testo da elaborare.")
             return
 
         prompt = Prompts.audio_translation(exercise_text)
@@ -153,10 +169,10 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
     """Handles 'text' request: generates text."""
     try:
         bot.send_message(chat_id, "Generazione del testo in corso...")
-        context_text = storage.get_context()
+        context_text = storage.get_context(chat_id)
 
         if not context_text:
-            bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è vuota, impossibile generare il testo.")
+            bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare il testo.")
             return
 
         prompt = Prompts.text_msg(context_text)
@@ -166,22 +182,20 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
             bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta per il testo.")
             return
 
-        final_msg = (
-            f"{text_reply}"
-        )
-        bot.send_message(chat_id, final_msg, parse_mode="HTML")
+        bot.send_message(chat_id, text_reply, parse_mode="HTML")
     except Exception as e:
         logger.error("Error generating text: %s", e)
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione del testo: {e}")
 
+
 def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'flashcards' request: generates HTML spoiler flashcards from cell A10."""
+    """Handles 'flashcards': HTML spoiler flashcards from the context."""
     try:
         bot.send_message(chat_id, "🃏 Generazione delle Flashcards interattive in corso...")
-        context_text = storage.get_context()
+        context_text = storage.get_context(chat_id)
 
         if not context_text:
-            bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è vuota, impossibile generare le flashcards.")
+            bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare le flashcards.")
             return
 
         prompt = Prompts.flashcards(context_text)
@@ -203,13 +217,13 @@ def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: Storage
 
 
 def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageService) -> None:
-    """Handles 'context' request: retrieves current learning summary from cell A10."""
+    """Handles 'context': shows the current learning context."""
     try:
-        context_text = storage.get_context()
+        context_text = storage.get_context(chat_id)
         if not context_text:
-            bot.send_message(chat_id, f"⚠️ La cella {settings.cell_context} è attualmente vuota.")
+            bot.send_message(chat_id, "⚠️ Il contesto è attualmente vuoto.")
         else:
-            send_long_message(chat_id=chat_id, bot=bot, text=f"📚 **Contesto attuale (Cella {settings.cell_context}):**\n\n{context_text}")
+            send_long_message(chat_id=chat_id, bot=bot, text=f"📚 **Contesto attuale:**\n\n{context_text}")
     except Exception as e:
         logger.error("Error fetching context: %s", e)
         bot.send_message(chat_id, f"⚠️ Errore nel recupero del contesto: {e}")
@@ -223,9 +237,9 @@ def handle_student_solution(
     gemini: GeminiService,
     reply_to_message_id: int | None = None,
 ) -> None:
-    """Handles student exercise submissions: compares against cell Z10 and returns teacher feedback."""
+    """Handles student exercise submissions: correction + streak + PDF."""
     try:
-        exercise_context = storage.get_exercise()
+        exercise_context = storage.get_exercise(chat_id)
         logger.info("Correction request received from chat %s. Exercise length: %d", chat_id, len(exercise_context))
 
         prompt = Prompts.exercise_correction(
@@ -239,8 +253,8 @@ def handle_student_solution(
         from datetime import datetime
         from config import settings as cfg
         today_str = datetime.now(cfg.timezone).strftime("%Y-%m-%d")
-        save_last_run_date(storage, today_str)
-        streak, max_streak = get_streak(storage)
+        save_last_run_date(storage, today_str, chat_id=chat_id)
+        streak, max_streak = get_streak(storage, chat_id=chat_id)
         streak_msg = format_streak_message(streak, max_streak)
         if streak_msg:
             bot.send_message(chat_id, streak_msg.strip())
@@ -273,7 +287,7 @@ def handle_student_solution(
                 chat_id,
                 f"⚠️ La correzione è andata a buon fine, ma c'è stato un errore nel PDF: {pdf_err}",
             )
-            
+
     except Exception as e:
         logger.error("Error correcting student solution: %s", e)
         err_msg = f"⚠️ Errore nell'elaborazione della richiesta: {e}"
@@ -309,12 +323,7 @@ def send_payment_request(
 
 
 def handle_test_pay_command(bot: TeleBot, chat_id: int | str, access: AccessService) -> None:
-    """Handles 'test pay': a test feature reserved for paying chats.
-
-    Paying chats get the test feature; any other plan gets a message
-    explaining that the feature is for paying customers and that
-    their current plan is different.
-    """
+    """Handles 'test pay': a test feature reserved for paying chats."""
     tier = access.get_tier(chat_id)
     if tier is AccessTier.PAYING:
         bot.send_message(
@@ -335,21 +344,74 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
     if access is None:
         access = DefaultAccessService()
 
+    # Chats already registered in this process, so the defensive
+    # ensure_user on first contact costs one DB write per chat per
+    # process, not one per message. /start always ensures (it is
+    # idempotent and reports new vs returning).
+    registered_chats: set = set()
+
+    def ensure_registered(message, chat_id) -> bool:
+        """Registers chat_id as free if new; True when just created.
+
+        Sheets backend: no-op returning False. A storage failure
+        is logged and never blocks the reply.
+        """
+        ensure = getattr(storage, "ensure_user", None)
+        if ensure is None:
+            return False
+        from_user = getattr(message, "from_user", None)
+        try:
+            created = bool(ensure(
+                chat_id,
+                username=getattr(from_user, "username", None),
+                first_name=getattr(from_user, "first_name", None),
+            ))
+        except Exception:
+            logger.exception(
+                "Could not register chat %s in storage.", chat_id
+            )
+            return False
+        registered_chats.add(chat_id)
+        return created
+
     @bot.message_handler(func=lambda msg: bool(msg.text and msg.text.strip()))
     def on_text_message(message: Message):
         text = message.text.strip()
         command = text.lower()
+        # First token, without @botname suffix: "/start", "/start payload"
+        command_token = command.split()[0].split("@")[0] if command else ""
         chat_id = message.chat.id
         logger.info("Message received from %s: '%s'", chat_id, text)
 
-        # Access guard: the access service decides, from the chat_id,
-        # whether this chat may use the bot at all. Blocked chats get
-        # no feature; free and paying chats continue below.
+        # Access guard: blocked chats get no feature (and are not
+        # registered/refreshed); free and paying continue below.
         tier = access.get_tier(chat_id)
         if tier is AccessTier.BLOCKED:
             logger.warning("Blocked message from chat_id %s. Ignoring.", chat_id)
             bot.reply_to(message, "⛔ Non sei autorizzato ad usare questo bot.")
             return
+
+        # /start: register a new chat_id as free (idempotent for
+        # existing users: tier/status preserved), leave any
+        # conversation in progress, and welcome with the commands.
+        if command_token == "/start":
+            created = ensure_registered(message, chat_id)
+            try:
+                if storage.get_conversation_status(chat_id) == CONVERSATION_STATUS:
+                    storage.set_conversation_status(chat_id, "")
+                    storage.set_conversation_history(chat_id, [])
+            except Exception as e:
+                logger.warning(
+                    "Could not reset conversation on /start for %s: %s",
+                    chat_id, e,
+                )
+            bot.reply_to(message, format_welcome(created))
+            return
+
+        # Defensive auto-registration: a chat whose first message
+        # is not /start is still added as free (once per process).
+        if chat_id not in registered_chats:
+            ensure_registered(message, chat_id)
 
         # Conversation mode takes precedence over the normal
         # commands: "conversation" (re)starts it, "stop" ends it,
@@ -409,7 +471,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             return
 
         if command in ("streak", "/streak"):
-            streak, max_streak = get_streak(storage)
+            streak, max_streak = get_streak(storage, chat_id=chat_id)
             if streak == 0:
                 bot.send_message(chat_id, "📊 Non hai ancora iniziato nessuna streak. Scrivi 'ancora' per fare un esercizio!")
             else:
