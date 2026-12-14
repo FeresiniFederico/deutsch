@@ -22,33 +22,88 @@ python bot.py
 ## Storage
 
 All storage goes through an interface, `StorageService`
-(`services/storage.py`), which covers the learning context and the
-current daily exercise. Callers (bot and handlers) only use that
-interface.
+(`services/storage.py`), which covers the learning context, the
+current daily exercise, streak, conversation status/history and
+user registration. Callers (bot and handlers) only use that
+interface, passing the sender's `chat_id`.
 
-The default implementation is Google Sheets
-(`services/sheets.py`: `SheetsService`, alias `GoogleSheetsStorage`)
-— context in the block from cell A10 downwards, exercise in cell
+The default implementation is the multi-user Oracle Autonomous
+Database (`services/oracle_storage.py`: `OracleStorage`):
+one `users` row per `chat_id` (status, tier free/paying/blocked,
+level, streak), one common learning context per CEFR level
+(`context_levels`) plus a small per-user vocabulary overlay
+(`user_words`, latest 50 merged at prompt time), per-user
+conversation sessions/messages, and shared daily exercises per
+level. Sending `/start` registers a new `chat_id` as a `free`
+user (idempotent: existing tier/status are preserved); a first
+message of any other kind auto-registers defensively.
+
+Google Sheets (`services/sheets.py`: `SheetsService`, alias
+`GoogleSheetsStorage`) remains as the single-learner rollback:
+context in the block from cell A10 downwards, exercise in cell
 Z10, streak as JSON in cell E10, the last daily-exercise run
 date in cell F10, conversation history as JSON in cell J10 and
-conversation status in cell K10 — and the behaviour is
-unchanged. The streak and
-last-run date used to live in a local `last_run.json` file; they
-are now read and written through the same interface, with the
-streak rules kept in `state.py`.
+conversation status in cell K10.
 
-To migrate to a database or another backend:
+Backend selection via environment:
 
-1. Implement `StorageService` in a new module.
-2. Return it from `create_default_storage()` in `services/__init__.py`.
+- `STORAGE_BACKEND` — `oracle` (default) or `sheets` (rollback:
+  set it and restart the bot).
+- If Oracle is selected but its configuration below is absent,
+  the bot logs critically and falls back to Sheets, so deploying
+  before the server is configured cannot take the bot down. Once
+  the configuration is present, Oracle is used and errors surface
+  in the logs; the explicit `sheets` switch is the rollback.
 
-Nothing else needs to change.
+### Activating Oracle on the server (operator runbook)
+
+Do this **before** merging/deploying a version that defaults to
+Oracle. Secrets live only on the server — never in this
+repository, never in chat.
+
+1. Create a dedicated database user (not `ADMIN`), e.g.
+   `deutsch_app`, with rights only on the Deutsch tables
+   (OCI console SQL worksheet or SQLcl, as `ADMIN`). Choose its
+   password yourself.
+2. Download the wallet for the database from the OCI console
+   (DB Connection → Download wallet), copy it to the bot server
+   at `/home/ubuntu/bot-gemini/wallet/`, and lock it down:
+   `chmod 700 /home/ubuntu/bot-gemini/wallet` and
+   `chmod 600 /home/ubuntu/bot-gemini/wallet/*`.
+   The deploy workflow copies only code and never touches the
+   wallet or `.env`.
+3. Add to `/home/ubuntu/bot-gemini/.env` (keep it `chmod 600`):
+
+   ```
+   STORAGE_BACKEND=oracle
+   ORACLE_DB_USER=deutsch_app
+   ORACLE_DB_PASSWORD=<password chosen in step 1>
+   ORACLE_DB_DSN=deutschdb_tp
+   ORACLE_WALLET_DIR=/home/ubuntu/bot-gemini/wallet
+   ORACLE_WALLET_PASSWORD=<password set when downloading the wallet>
+   ```
+
+   `ORACLE_DB_DSN` is the alias from the wallet `tnsnames.ora`
+   (`deutschdb_tp` recommended). `ORACLE_POOL_MAX` is optional
+   (default 10, capped at 20 in code; the free-tier database
+   allows 30 sessions). The database firewall must whitelist
+   the bot instance's public IP.
+4. Merge/deploy (the deploy installs `requirements.txt`, which
+   includes `oracledb`), then verify in Telegram: send `/start`
+   (registered as `free`, welcome message), `ancora` (exercise
+   flow), and `conversation` then `stop` (per-user conversation
+   state). Check the journal for `Storage backend: Oracle
+   Autonomous Database.` and no critical fallback line.
+5. Rollback if anything misbehaves: set `STORAGE_BACKEND=sheets`
+   in `/home/ubuntu/bot-gemini/.env` and
+   `sudo systemctl restart geminibot`. No re-registration of the
+   Telegram webhook is needed either way.
 
 ## Conversation mode
 
 Typing `conversation` starts a conversation exercise: the
-chat's status becomes `CONVERSATION` (stored through the
-storage service; cell K10 in Google Sheets) and Gemini
+chat's status becomes `CONVERSATION` (stored per user through
+the storage service; cell K10 in the Sheets rollback) and Gemini
 introduces a real-life scenario and a fake person to talk to
 (e.g. a barista in a Zurich café). The person's first German
 sentence arrives as audio, with the written sentence and its
@@ -62,8 +117,8 @@ new scenario) and `stop` (end the mode) are treated as
 commands. Each reply gets a German-teacher correction in
 Italian, then the fake person's next sentence as audio with
 hidden translation. The last 7 messages are kept as history
-through the storage service (cell J10 in Google Sheets, as
-JSON) so Gemini can stay in character.
+per user through the storage service (cell J10 in the Sheets
+rollback, as JSON) so Gemini can stay in character.
 
 The mode ends on `stop` or when the automatic daily exercise
 is sent; a manual `ancora` run does not end it. Status and
@@ -72,9 +127,8 @@ clean.
 
 The storage interface is chat_id-aware
 (`get/set_conversation_status`, `get/set_conversation_history`)
-so a future database backend can keep them per chat; the
-Google Sheets cells J10/K10 are single-learner globals, like
-the other cells.
+and the Oracle backend keeps them per chat; the Google Sheets
+cells J10/K10 are single-learner globals, like the other cells.
 
 ## Access and plans
 
@@ -84,8 +138,12 @@ chat's plan — `free`, `paying`, or `blocked`. Blocked chats get no
 response features at all; free and paying chats can use all current
 features, and paying chats can also use paying-only features.
 
-The default implementation marks every chat as `free`. To change
-the policy, implement `AccessService` and return it from
+With the Oracle backend the tier comes from the user's database
+row (`DbAccessService`; `paying` only while `tier_expires_at` is
+in the future, unknown chats are `free` until `/start` registers
+them). With the Sheets rollback every chat is `free`, the
+original behaviour. To change the policy, implement
+`AccessService` and return it from
 `create_default_access_service()` in `services/__init__.py`.
 
 The message `test pay` is a paying-only test feature: paying chats
