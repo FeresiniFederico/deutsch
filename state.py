@@ -1,12 +1,10 @@
 """
 Streak and daily-run logic, on top of the storage service.
 
-This module used to keep its state in a local JSON file
-(``last_run.json``). It no longer touches the filesystem: the streak
-and the last daily-run date are read and written through the
-``StorageService`` interface (Google Sheets by default — streak as
-JSON in cell E10, last run date in cell F10), so they follow the
-storage backend like everything else.
+The streak and the last daily-run date are read and written
+through the ``StorageService`` interface (Oracle users row by
+default; Google Sheets cells E10/F10 on the rollback backend),
+per chat where the backend supports it.
 
 Only the *rules* live here: how a recorded date changes the streak.
 """
@@ -18,17 +16,28 @@ from services.storage import StorageService
 logger = logging.getLogger(__name__)
 
 
-def get_last_run_date(storage: StorageService) -> str | None:
+def _call(fn, *args, chat_id=None):
+    """Calls a storage method, passing chat_id only when known.
+
+    Keeps older storage implementations/fakes that do not accept
+    a chat_id working for the no-chat (single-learner) calls.
+    """
+    if chat_id is None:
+        return fn(*args)
+    return fn(*args, chat_id=chat_id)
+
+
+def get_last_run_date(storage: StorageService, chat_id=None) -> str | None:
     """Reads the last daily exercise run date (YYYY-MM-DD), if any."""
-    return storage.get_last_run_date()
+    return _call(storage.get_last_run_date, chat_id=chat_id)
 
 
-def get_streak(storage: StorageService) -> tuple[int, int]:
+def get_streak(storage: StorageService, chat_id=None) -> tuple[int, int]:
     """Returns (current_streak, max_streak) from storage."""
-    return storage.get_streak()
+    return _call(storage.get_streak, chat_id=chat_id)
 
 
-def save_last_run_date(storage: StorageService, date_str: str) -> None:
+def save_last_run_date(storage: StorageService, date_str: str, chat_id=None) -> None:
     """Records a daily exercise run on ``date_str`` and updates the streak.
 
     Streak rules (unchanged from the file-based version):
@@ -36,8 +45,8 @@ def save_last_run_date(storage: StorageService, date_str: str) -> None:
     of more than one day resets it to 1, and the first ever run
     starts it at 1.
     """
-    old_date_str = storage.get_last_run_date()
-    old_streak, max_streak = storage.get_streak()
+    old_date_str = _call(storage.get_last_run_date, chat_id=chat_id)
+    old_streak, max_streak = _call(storage.get_streak, chat_id=chat_id)
 
     if old_date_str:
         try:
@@ -58,8 +67,8 @@ def save_last_run_date(storage: StorageService, date_str: str) -> None:
 
     new_max = max(max_streak, new_streak)
 
-    storage.update_last_run_date(date_str)
-    storage.update_streak(new_streak, new_max)
+    _call(storage.update_last_run_date, date_str, chat_id=chat_id)
+    _call(storage.update_streak, new_streak, new_max, chat_id=chat_id)
     logger.info("Saved state: date=%s, streak=%d, max_streak=%d", date_str, new_streak, new_max)
 
 

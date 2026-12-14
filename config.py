@@ -56,7 +56,31 @@ class Settings:
         "https://144-24-237-80.sslip.io/telegram/webhook",
     )
 
-    # Google Sheets
+    # Storage backend: "oracle" (default, multi-user Oracle
+    # Autonomous Database) or "sheets" (Google Sheets, the
+    # single-learner rollback). Set STORAGE_BACKEND=sheets in the
+    # server environment and restart to switch back. If Oracle is
+    # selected but its configuration below is absent, the bot logs
+    # critically and falls back to Sheets, so deploying before the
+    # server is configured cannot take the bot down; if the
+    # configuration is present, Oracle errors surface in the logs
+    # and the manual switch above is the rollback.
+    storage_backend: str = os.getenv("STORAGE_BACKEND", "oracle").strip().lower()
+
+    # Oracle Autonomous Database (services/oracle_storage.py).
+    # Dedicated app user (not ADMIN), wallet directory on the
+    # server, DSN alias from the wallet tnsnames.ora
+    # (e.g. deutschdb_tp). Secrets live only in the server
+    # environment / .env, never in the repository.
+    oracle_db_user: str = os.getenv("ORACLE_DB_USER", "")
+    oracle_db_password: str = os.getenv("ORACLE_DB_PASSWORD", "")
+    oracle_db_dsn: str = os.getenv("ORACLE_DB_DSN", "")
+    oracle_wallet_dir: str = os.getenv("ORACLE_WALLET_DIR", "")
+    oracle_wallet_password: str = os.getenv("ORACLE_WALLET_PASSWORD", "")
+    # Free-tier DB allows 30 sessions; pool is capped at 20 in code.
+    oracle_pool_max: int = _env_int("ORACLE_POOL_MAX", 10)
+
+    # Google Sheets (rollback backend)
     spreadsheet_name: str = os.getenv("SPREADSHEET_NAME", "")
     sheet_tab_name: str = os.getenv("SHEET_TAB_NAME", "")
     cred_file: str = os.getenv("CRED_FILE", "")
@@ -88,7 +112,7 @@ class Settings:
     # Application settings
     timezone: ZoneInfo = ZoneInfo("Europe/Rome")
 
-    # Sheet Cell Coordinates
+    # Sheet Cell Coordinates (Sheets rollback backend)
     cell_context: str = "A10"   # Vocabulary, grammar, learning summary
     cell_exercise: str = "Z10"  # Daily exercise text
     cell_streak: str = "E10"    # Streak data, as JSON {"streak": n, "max_streak": n}
