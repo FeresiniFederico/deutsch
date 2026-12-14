@@ -1,10 +1,14 @@
 """
 Google Sheets interaction service.
 
-This is the default implementation of the storage interface
-(``services.storage.StorageService``). Its behaviour is unchanged
-from the original Sheets integration; other backends can replace
-it by implementing the same interface.
+This is the rollback implementation of the storage interface
+(``services.storage.StorageService``), selected with
+``STORAGE_BACKEND=sheets``. The default backend is Oracle
+(``services.oracle_storage.OracleStorage``, multi-user); Sheets
+remains single-learner: every cell below is a global, so the
+``chat_id`` parameters are accepted and ignored, and
+``ensure_user`` / ``get_user_tier`` keep the interface defaults
+(no registration, everyone free).
 """
 import json
 import logging
@@ -45,19 +49,19 @@ class SheetsService(StorageService):
 
         return entries
 
-    def get_context(self) -> str:
+    def get_context(self, chat_id=None) -> str:
         """Reads learning context and vocabulary summary from cell A10."""
         ws = self._get_worksheet()
         val = ws.acell(settings.cell_context).value
         return val.strip() if val else ""
 
-    def read_full_context(self) -> str:
+    def read_full_context(self, chat_id=None) -> str:
         """Reads and joins all context from cell_context down to the first empty cell."""
         ws = self._get_worksheet()
         entries = self._get_contiguous_context_entries(ws)
         return "\n".join(entries)
 
-    def update_context(self, text: str) -> None:
+    def update_context(self, text: str, chat_id=None) -> None:
         """Appends new context into the first empty cell starting at cell_context."""
         ws = self._get_worksheet()
         start_row, col = a1_to_rowcol(settings.cell_context)
@@ -69,7 +73,7 @@ class SheetsService(StorageService):
         ws.update([[text]], target_cell)
         logger.info("Appended context to cell %s (length: %d)", target_cell, len(text))
 
-    def replace_context(self, text: str) -> None:
+    def replace_context(self, text: str, chat_id=None) -> None:
         """Archives existing context to the adjacent column, clears the column down, and writes new context."""
         ws = self._get_worksheet()
         start_row, col = a1_to_rowcol(settings.cell_context)
@@ -91,21 +95,19 @@ class SheetsService(StorageService):
         ws.update([[text]], settings.cell_context)
         logger.info("Replaced %s with new context (length: %d)", settings.cell_context, len(text))
 
-    def get_exercise(self) -> str:
+    def get_exercise(self, chat_id=None) -> str:
         """Reads the current daily exercise from cell Z10."""
         ws = self._get_worksheet()
         val = ws.acell(settings.cell_exercise).value
         return val.strip() if val else ""
 
-    def update_exercise(self, text: str) -> None:
+    def update_exercise(self, text: str, chat_id=None) -> None:
         """Writes the exercise to cell Z10."""
         ws = self._get_worksheet()
         ws.update([[text]], settings.cell_exercise)
         logger.info("Updated cell %s with exercise (length: %d)", settings.cell_exercise, len(text))
 
-
-
-    def get_streak(self) -> tuple[int, int]:
+    def get_streak(self, chat_id=None) -> tuple[int, int]:
         """Reads (streak, max_streak) from the JSON stored in cell E10."""
         ws = self._get_worksheet()
         val = ws.acell(settings.cell_streak).value
@@ -118,33 +120,27 @@ class SheetsService(StorageService):
             logger.warning("Could not parse streak data in cell %s: %s", settings.cell_streak, e)
             return 0, 0
 
-    def update_streak(self, streak: int, max_streak: int) -> None:
+    def update_streak(self, streak: int, max_streak: int, chat_id=None) -> None:
         """Writes the streak data as JSON to cell E10."""
         ws = self._get_worksheet()
         payload = json.dumps({"streak": streak, "max_streak": max_streak})
         ws.update([[payload]], settings.cell_streak)
         logger.info("Updated cell %s with streak data: %s", settings.cell_streak, payload)
 
-    def get_last_run_date(self) -> str | None:
+    def get_last_run_date(self, chat_id=None) -> str | None:
         """Reads the last daily exercise run date (YYYY-MM-DD) from cell F10."""
         ws = self._get_worksheet()
         val = ws.acell(settings.cell_last_run).value
         return val.strip() if val else None
 
-    def update_last_run_date(self, date_str: str) -> None:
+    def update_last_run_date(self, date_str: str, chat_id=None) -> None:
         """Writes the last daily exercise run date to cell F10."""
         ws = self._get_worksheet()
         ws.update([[date_str]], settings.cell_last_run)
         logger.info("Updated cell %s with last run date: %s", settings.cell_last_run, date_str)
 
     def get_conversation_status(self, chat_id: int | str) -> str:
-        """Reads the conversation status from cell K10.
-
-        The Sheets backend is single-learner: K10 is a global cell,
-        so ``chat_id`` does not select a different value today. The
-        parameter exists so a future per-chat backend can implement
-        the same interface without caller changes.
-        """
+        """Reads the conversation status from cell K10 (global cell)."""
         ws = self._get_worksheet()
         val = ws.acell(settings.cell_conversation_status).value
         return val.strip() if val else ""
@@ -159,13 +155,7 @@ class SheetsService(StorageService):
         )
 
     def get_conversation_history(self, chat_id: int | str) -> list[dict]:
-        """Reads the conversation history from the JSON stored in cell J10.
-
-        Returns at most the last 7 messages; an empty or
-        unparseable cell means no history. Like K10, J10 is a
-        single-learner global cell today (see
-        get_conversation_status).
-        """
+        """Reads conversation history JSON from cell J10 (global cell)."""
         ws = self._get_worksheet()
         val = ws.acell(settings.cell_conversation_history).value
         if not val:
@@ -188,7 +178,7 @@ class SheetsService(StorageService):
         return trim_conversation_history(messages)
 
     def set_conversation_history(self, chat_id: int | str, messages: list[dict]) -> None:
-        """Writes the conversation history as JSON to cell J10, keeping only the last 7 messages."""
+        """Writes conversation history JSON to cell J10, last 7 messages."""
         ws = self._get_worksheet()
         trimmed = trim_conversation_history(messages)
         payload = json.dumps(trimmed, ensure_ascii=False)

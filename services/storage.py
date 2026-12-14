@@ -4,40 +4,37 @@ Storage interface for the German learning bot.
 This module defines the contract that every storage backend must
 implement, independently of where the data actually lives.
 
-Today the only implementation is Google Sheets
-(``services.sheets.SheetsService``, also exported as
-``GoogleSheetsStorage``), and it is the default everywhere.
-To migrate to a database or any other storage system in the future:
+Implementations:
 
-1. Create a new class implementing :class:`StorageService`
-   (for example ``services/db_storage.py`` with a ``DbStorage`` class).
-2. Return it from ``services.create_default_storage()`` — or pass it
-   wherever a ``StorageService`` is expected.
+- ``services.oracle_storage.OracleStorage`` — Oracle Autonomous
+  Database, multi-user (one row per chat_id). This is the default
+  (``STORAGE_BACKEND=oracle``).
+- ``services.sheets.SheetsService`` (alias
+  ``GoogleSheetsStorage``) — Google Sheets, single-learner. Kept
+  as the rollback: ``STORAGE_BACKEND=sheets``.
 
-No caller needs to change: the bot and the handlers only ever talk
-to this interface, never to a concrete backend directly.
+Select the backend in ``services.create_storage()``; callers only
+ever talk to this interface, never to a concrete backend.
 
 What is stored
 ---------------
-Two kinds of data, in storage-neutral terms:
+All state is per chat where the backend supports it (``chat_id``
+parameter; the Sheets cells are single-learner globals and ignore
+it):
 
-- **Context**: the learning context / vocabulary summary.
-  In Google Sheets this is the block starting at cell A10 and
-  continuing downwards until the first empty cell.
-- **Exercise**: the current daily exercise, sent every morning or
-  after an ``ancora`` message. In Google Sheets this is cell Z10.
-- **Streak**: the current and maximum consecutive-day streak.
-  In Google Sheets this is stored as JSON in cell E10.
-- **Last run date**: the date (YYYY-MM-DD) of the last daily
-  exercise run, used to run it at most once a day.
-  In Google Sheets this is cell F10.
-- **Conversation status / history**: whether a chat is in
-  conversation-exercise mode, and the last messages of that
-  conversation. In Google Sheets these are cells K10 (status)
-  and J10 (history as a JSON list, capped at the last 7
-  messages). The interface is chat_id-aware so a future
-  database backend can store them per chat; the Sheets cells
-  are single-learner globals, like the other cells above.
+- **User**: registration/tier/status per chat_id. A new chat is
+  registered as ``free`` on ``/start`` (``ensure_user``).
+- **Context**: learning context. Oracle: one common context per
+  CEFR level plus a small personal-words overlay per chat,
+  merged at read time. Sheets: block from cell A10 downwards.
+- **Exercise**: current daily exercise. Oracle: latest
+  per-user exercise. Sheets: cell Z10.
+- **Streak**: current/maximum consecutive-day streak. Oracle:
+  users row. Sheets: JSON in cell E10.
+- **Last run date**: YYYY-MM-DD of the last daily exercise run.
+  Oracle: users row. Sheets: cell F10.
+- **Conversation status / history**: Oracle: users.status +
+  session messages (last 7). Sheets: cells K10 / J10.
 """
 
 from abc import ABC, abstractmethod
@@ -58,128 +55,92 @@ def trim_conversation_history(messages: list[dict]) -> list[dict]:
 class StorageService(ABC):
     """Interface for reading and writing the bot's stored data."""
 
+    # -- User registration / tier -------------------------------------
+    # Non-abstract defaults keep single-learner backends (Sheets)
+    # working unchanged: no registration, everyone free.
+
+    def ensure_user(self, chat_id, username=None, first_name=None) -> bool:
+        """Registers ``chat_id`` as a free user if new.
+
+        Idempotent: existing users keep tier/status. Returns True
+        when a new user was created. Default: no-op (Sheets).
+        """
+        return False
+
+    def get_user_tier(self, chat_id) -> str:
+        """Returns "free" / "paying" / "blocked" for ``chat_id``."""
+        return "free"
+
     # -- Context -----------------------------------------------------
 
     @abstractmethod
-    def get_context(self) -> str:
-        """Returns the current learning context.
+    def get_context(self, chat_id=None) -> str:
+        """Returns the learning context for ``chat_id``.
 
-        In Google Sheets: the value of the first context cell (A10),
-        stripped, or an empty string when there is none.
+        Oracle: common level context + personal words overlay.
+        Sheets: first context cell (A10), stripped.
         """
 
     @abstractmethod
-    def read_full_context(self) -> str:
-        """Returns the full learning context, as a single string.
+    def read_full_context(self, chat_id=None) -> str:
+        """Returns the full learning context as a single string."""
 
-        In Google Sheets: every contiguous context entry from A10
-        downwards, joined with newlines.
+    @abstractmethod
+    def update_context(self, text: str, chat_id=None) -> None:
+        """Adds ``text`` as a new context entry.
+
+        Oracle: appends to the common context of the user's level.
+        Sheets: appends into the first empty cell from A10.
         """
 
     @abstractmethod
-    def update_context(self, text: str) -> None:
-        """Adds ``text`` as a new context entry, after the existing ones.
-
-        In Google Sheets: appends ``text`` into the first empty cell
-        starting at A10.
-        """
-
-    @abstractmethod
-    def replace_context(self, text: str) -> None:
-        """Replaces the whole learning context with ``text``.
-
-        In Google Sheets: archives the existing context to the adjacent
-        column, clears the context column, and writes ``text`` at A10.
-        """
+    def replace_context(self, text: str, chat_id=None) -> None:
+        """Replaces the whole learning context with ``text``."""
 
     # -- Exercise ----------------------------------------------------
 
     @abstractmethod
-    def get_exercise(self) -> str:
-        """Returns the current daily exercise.
-
-        In Google Sheets: the value of cell Z10, stripped, or an empty
-        string when there is none.
-        """
+    def get_exercise(self, chat_id=None) -> str:
+        """Returns the current daily exercise for ``chat_id``."""
 
     @abstractmethod
-    def update_exercise(self, text: str) -> None:
-        """Stores ``text`` as the current daily exercise.
-
-        In Google Sheets: writes ``text`` to cell Z10, replacing any
-        previous exercise.
-        """
+    def update_exercise(self, text: str, chat_id=None) -> None:
+        """Stores ``text`` as the current exercise for ``chat_id``."""
 
     # -- Streak ------------------------------------------------------
 
     @abstractmethod
-    def get_streak(self) -> tuple[int, int]:
-        """Returns (current_streak, max_streak), or (0, 0) when unset.
-
-        In Google Sheets: parsed from the JSON stored in cell E10.
-        """
+    def get_streak(self, chat_id=None) -> tuple[int, int]:
+        """Returns (current_streak, max_streak), or (0, 0) when unset."""
 
     @abstractmethod
-    def update_streak(self, streak: int, max_streak: int) -> None:
-        """Stores the current and maximum streak.
-
-        In Google Sheets: writes both values as JSON to cell E10.
-        """
+    def update_streak(self, streak: int, max_streak: int, chat_id=None) -> None:
+        """Stores the current and maximum streak for ``chat_id``."""
 
     # -- Daily routine -----------------------------------------------
 
     @abstractmethod
-    def get_last_run_date(self) -> str | None:
-        """Returns the date (YYYY-MM-DD) of the last daily exercise
-        run, or None when it has never run.
-
-        In Google Sheets: the value of cell F10.
-        """
+    def get_last_run_date(self, chat_id=None) -> str | None:
+        """Returns the last daily-run date (YYYY-MM-DD) or None."""
 
     @abstractmethod
-    def update_last_run_date(self, date_str: str) -> None:
-        """Stores ``date_str`` (YYYY-MM-DD) as the last daily
-        exercise run date.
-
-        In Google Sheets: writes ``date_str`` to cell F10.
-        """
-
+    def update_last_run_date(self, date_str: str, chat_id=None) -> None:
+        """Stores ``date_str`` as the last daily-run date."""
 
     # -- Conversation mode -------------------------------------------
 
     @abstractmethod
     def get_conversation_status(self, chat_id: int | str) -> str:
-        """Returns the conversation status for ``chat_id``.
-
-        ``CONVERSATION_STATUS`` ("CONVERSATION") while the chat is
-        in conversation-exercise mode, otherwise an empty string.
-        In Google Sheets: the value of cell K10 (a single-learner
-        global cell; ``chat_id`` is accepted for future backends).
-        """
+        """``CONVERSATION_STATUS`` while in conversation mode, else ""."""
 
     @abstractmethod
     def set_conversation_status(self, chat_id: int | str, status: str) -> None:
-        """Stores ``status`` as the conversation status for ``chat_id``.
-
-        Pass ``CONVERSATION_STATUS`` to enter conversation mode and
-        an empty string to leave it. In Google Sheets: writes cell
-        K10.
-        """
+        """Stores conversation status (empty string leaves the mode)."""
 
     @abstractmethod
     def get_conversation_history(self, chat_id: int | str) -> list[dict]:
-        """Returns the stored conversation history for ``chat_id``.
-
-        A list of message dicts (at least ``role`` and ``text``),
-        oldest first, capped at the last
-        ``MAX_CONVERSATION_HISTORY`` messages. In Google Sheets:
-        parsed from the JSON stored in cell J10.
-        """
+        """Last <=7 history message dicts (role/text), oldest first."""
 
     @abstractmethod
     def set_conversation_history(self, chat_id: int | str, messages: list[dict]) -> None:
-        """Stores ``messages`` as the conversation history for ``chat_id``.
-
-        Only the last ``MAX_CONVERSATION_HISTORY`` messages are
-        kept. In Google Sheets: writes them as JSON to cell J10.
-        """
+        """Stores history, keeping only the last 7 messages."""

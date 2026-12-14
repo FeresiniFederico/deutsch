@@ -22,33 +22,161 @@ python bot.py
 ## Storage
 
 All storage goes through an interface, `StorageService`
-(`services/storage.py`), which covers the learning context and the
-current daily exercise. Callers (bot and handlers) only use that
-interface.
+(`services/storage.py`), which covers the learning context, the
+current daily exercise, streak, conversation status/history and
+user registration. Callers (bot and handlers) only use that
+interface, passing the sender's `chat_id`.
 
-The default implementation is Google Sheets
-(`services/sheets.py`: `SheetsService`, alias `GoogleSheetsStorage`)
-— context in the block from cell A10 downwards, exercise in cell
+The default implementation is the multi-user Oracle Autonomous
+Database (`services/oracle_storage.py`: `OracleStorage`):
+one `users` row per `chat_id` (status, tier free/paying/blocked,
+level, streak), one common learning context per CEFR level
+(`context_levels`) plus a small per-user vocabulary overlay
+(`user_words`, latest 50 merged at prompt time), per-user
+conversation sessions/messages, and shared daily exercises per
+level. Sending `/start` registers a new `chat_id` as a `free`
+user (idempotent: existing tier/status are preserved); a first
+message of any other kind auto-registers defensively.
+
+Google Sheets (`services/sheets.py`: `SheetsService`, alias
+`GoogleSheetsStorage`) remains as the single-learner rollback:
+context in the block from cell A10 downwards, exercise in cell
 Z10, streak as JSON in cell E10, the last daily-exercise run
 date in cell F10, conversation history as JSON in cell J10 and
-conversation status in cell K10 — and the behaviour is
-unchanged. The streak and
-last-run date used to live in a local `last_run.json` file; they
-are now read and written through the same interface, with the
-streak rules kept in `state.py`.
+conversation status in cell K10.
 
-To migrate to a database or another backend:
+Backend selection via environment:
 
-1. Implement `StorageService` in a new module.
-2. Return it from `create_default_storage()` in `services/__init__.py`.
+- `STORAGE_BACKEND` — `oracle` (default) or `sheets` (rollback:
+  set it and restart the bot).
+- If Oracle is selected but its configuration below is absent,
+  the bot logs critically and falls back to Sheets, so deploying
+  before the server is configured cannot take the bot down. Once
+  the configuration is present, Oracle is used and errors surface
+  in the logs; the explicit `sheets` switch is the rollback.
 
-Nothing else needs to change.
+### Activating Oracle on the server (operator runbook)
+
+Do this **before** merging/deploying a version that defaults to
+Oracle. Secret values live in OCI Vault and are fetched by the
+bot instance at startup via instance principal
+(`services/vault_secrets.py`), kept in memory only — never
+written to `.env`, disk, or logs, and never in this repository
+or in chat. The non-secret configuration — the backend switch,
+the wallet directory, and the Vault secret OCIDs (identifiers,
+not secrets) — is provisioned on deutsch-ff in
+`/var/lib/ocarun/deutsch-vault.env` and read by `config.py` as
+fallback defaults, so **no manual `.env` edit is needed** to
+activate Oracle. A value set explicitly in the environment or
+`.env` always wins over that file (see the rollback in step 7).
+The file path can be overridden with `DEUTSCH_VAULT_ENV_FILE`;
+a missing file is ignored.
+
+1. Create a dedicated database user (not `ADMIN`), e.g.
+   `deutsch_app`, with `CREATE SESSION` plus DML rights only on
+   the Deutsch tables (OCI console SQL worksheet or SQLcl, as
+   `ADMIN`). Choose its password yourself; it goes into Vault
+   (step 3), not `.env`. Note the tables themselves live in the
+   `ADMIN` schema, not in `deutsch_app`'s schema, and the code
+   uses unqualified table names — so every pooled connection
+   runs `ALTER SESSION SET CURRENT_SCHEMA=ADMIN` on creation
+   (the pool's `session_callback` in
+   `services/oracle_storage.py`). Without that, `deutsch_app`
+   cannot resolve the table names. If the tables ever move to
+   another schema, set the non-secret `ORACLE_DB_SCHEMA`
+   environment variable (default `ADMIN`); it is not a secret
+   and does not go in Vault.
+2. Download the wallet for the database from the OCI console
+   (DB Connection → Download wallet) and place it on the bot
+   server (deutsch-ff). It is provisioned at
+   `/var/lib/ocarun/deutsch-wallet/` (owned by `ocarun`, with an
+   ACL granting the bot's `ubuntu` user read/traverse only and
+   no access for others); `ORACLE_WALLET_DIR` in step 5 points
+   there. The deploy workflow copies only code and never
+   touches the wallet, the provisioned env file, or `.env`.
+3. Set up OCI Vault (one-time, in the OCI console):
+   - Create a vault `deutsch-vault` with a **software** master
+     encryption key (free; no HSM needed).
+   - Create four secrets in it, holding the values as plain
+     text: `deutsch-oracle-db-user` (e.g. `deutsch_app`),
+     `deutsch-oracle-db-password`, `deutsch-oracle-db-dsn`
+     (the alias from the wallet `tnsnames.ora`, e.g.
+     `deutschdb_tp`), and `deutsch-oracle-wallet-password`.
+     Note each secret's OCID for step 5.
+   - Create a dynamic group `deutsch-bot` matching **only**
+     the bot instance deutsch-ff, e.g. matching rule
+     `instance.id = '<deutsch-ff-instance-ocid>'`. Do not add
+     other instances: membership is what grants Vault access.
+   - Add a policy letting that group read only this vault's
+     secret bundles, e.g.:
+     `Allow dynamic-group deutsch-bot to read secret-bundles in compartment <compartment-name> where target.vault.id = '<deutsch-vault-ocid>'`
+     (policy propagation can take a few minutes).
+4. The database firewall (ADB ACL) must whitelist the bot
+   instance's public IP.
+5. Provision the non-secret config on deutsch-ff at
+   `/var/lib/ocarun/deutsch-vault.env` (owned by `ocarun`, ACL
+   granting `ubuntu` read only, no access for others). This is
+   already done on deutsch-ff with the real secret OCIDs from
+   step 3, so merging needs **no manual `.env` edit**:
+
+   ```
+   STORAGE_BACKEND=oracle
+   ORACLE_DB_SCHEMA=ADMIN
+   ORACLE_WALLET_DIR=/var/lib/ocarun/deutsch-wallet
+   ORACLE_DB_USER_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
+   ORACLE_DB_PASSWORD_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
+   ORACLE_DB_DSN_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
+   ORACLE_WALLET_PASSWORD_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
+   ```
+
+   `config.py` parses this file as plain `KEY=value` text (no
+   shell execution, allowlisted non-secret keys only) and uses
+   it as fallback defaults: any of these keys set explicitly in
+   the environment or in `/home/ubuntu/bot-gemini/.env` takes
+   precedence over the file.
+
+   `ORACLE_POOL_MAX` is optional (default 10, capped at 20 in
+   code; the free-tier database allows 30 sessions), and
+   `ORACLE_DB_SCHEMA` is optional too (default `ADMIN`, the
+   schema owning the tables — see step 1). No secret
+   values go in the provisioned file or `.env`. For local development without Vault,
+   the explicit `ORACLE_DB_USER` / `ORACLE_DB_PASSWORD` /
+   `ORACLE_DB_DSN` / `ORACLE_WALLET_PASSWORD` environment
+   variables still work: a value whose secret OCID is unset,
+   or whose Vault fetch fails, falls back to the explicit
+   environment value. If neither source provides the required
+   values, the bot logs critically and falls back to Sheets,
+   as before.
+6. Merge/deploy (the deploy pip-installs `requirements.txt`,
+   which includes `oracledb` and `oci`), then verify: journal
+   shows `Loaded Oracle configuration from OCI Vault: ...` and
+   `Storage backend: Oracle Autonomous Database.` with no
+   critical fallback line; in Telegram send `/start`
+   (registered as `free`, welcome message), `ancora` (exercise
+   flow), and `conversation` then `stop` (per-user conversation
+   state).
+7. Rollback if anything misbehaves: set `STORAGE_BACKEND=sheets`
+   in `/home/ubuntu/bot-gemini/.env` and
+   `sudo systemctl restart geminibot`. Because explicit `.env`
+   values win over the provisioned file, this overrides its
+   `STORAGE_BACKEND=oracle` — the provisioned file does not need
+   to be touched. (Removing the `.env` line and restarting
+   returns to Oracle.) No re-registration of the Telegram
+   webhook is needed either way.
+
+**Rotating a secret:** update the value in the DB (or download
+a fresh wallet for a new wallet password), create a new version
+of the corresponding Vault secret, then restart the bot — the
+fetch happens once at startup, so a restart is what picks the
+new value up. The secret OCID does not change across versions,
+so neither `.env` nor the provisioned file needs an edit. Delete/disable the old secret version
+once the bot is verified on the new one.
 
 ## Conversation mode
 
 Typing `conversation` starts a conversation exercise: the
-chat's status becomes `CONVERSATION` (stored through the
-storage service; cell K10 in Google Sheets) and Gemini
+chat's status becomes `CONVERSATION` (stored per user through
+the storage service; cell K10 in the Sheets rollback) and Gemini
 introduces a real-life scenario and a fake person to talk to
 (e.g. a barista in a Zurich café). The person's first German
 sentence arrives as audio, with the written sentence and its
@@ -62,8 +190,8 @@ new scenario) and `stop` (end the mode) are treated as
 commands. Each reply gets a German-teacher correction in
 Italian, then the fake person's next sentence as audio with
 hidden translation. The last 7 messages are kept as history
-through the storage service (cell J10 in Google Sheets, as
-JSON) so Gemini can stay in character.
+per user through the storage service (cell J10 in the Sheets
+rollback, as JSON) so Gemini can stay in character.
 
 The mode ends on `stop` or when the automatic daily exercise
 is sent; a manual `ancora` run does not end it. Status and
@@ -72,9 +200,8 @@ clean.
 
 The storage interface is chat_id-aware
 (`get/set_conversation_status`, `get/set_conversation_history`)
-so a future database backend can keep them per chat; the
-Google Sheets cells J10/K10 are single-learner globals, like
-the other cells.
+and the Oracle backend keeps them per chat; the Google Sheets
+cells J10/K10 are single-learner globals, like the other cells.
 
 ## Access and plans
 
@@ -84,8 +211,12 @@ chat's plan — `free`, `paying`, or `blocked`. Blocked chats get no
 response features at all; free and paying chats can use all current
 features, and paying chats can also use paying-only features.
 
-The default implementation marks every chat as `free`. To change
-the policy, implement `AccessService` and return it from
+With the Oracle backend the tier comes from the user's database
+row (`DbAccessService`; `paying` only while `tier_expires_at` is
+in the future, unknown chats are `free` until `/start` registers
+them). With the Sheets rollback every chat is `free`, the
+original behaviour. To change the policy, implement
+`AccessService` and return it from
 `create_default_access_service()` in `services/__init__.py`.
 
 The message `test pay` is a paying-only test feature: paying chats

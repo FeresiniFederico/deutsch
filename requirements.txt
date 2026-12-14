@@ -5,3 +5,5 @@ gTTS>=2.5
 APScheduler>=3.10
 python-dotenv>=1.0
 weasyprint>=62.0
+oracledb>=2.0
+oci>=2.0

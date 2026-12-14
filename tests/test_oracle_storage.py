@@ -1,0 +1,435 @@
+"""
+Tests for Oracle storage, DB-backed access, backend selection, /start.
+
+No live DB: a fake in-memory pool/cursor implements just enough SQL
+dispatch to verify per-user isolation, idempotent registration, tier
+expiry, context merge and conversation history logic.
+"""
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
+import unittest
+
+from services.access import AccessTier, DbAccessService, DefaultAccessService
+from services.oracle_storage import OracleStorage
+from services.storage import CONVERSATION_STATUS
+
+
+class FakeDB:
+    def __init__(self):
+        self.users = {}
+        self.contexts = {
+            "A1": "TBD: common A1 context to be authored/migrated.",
+            "A2": "Contesto comune A2",
+        }
+        self.words = []          # (chat_id, word, translation, seq)
+        self.user_exercises = []  # (chat_id, custom_content, seq)
+        self.sessions = []       # dicts
+        self.messages = []       # dicts
+        self.current_schemas = []  # ALTER SESSION ... values seen
+        self.seq = 0
+
+    def next_seq(self):
+        self.seq += 1
+        return self.seq
+
+
+class FakeCursor:
+    def __init__(self, db):
+        self.db = db
+        self.rows = []
+
+    def close(self):
+        pass
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def execute(self, sql, params=None):
+        p = params or {}
+        s = " ".join(sql.upper().split())
+        db = self.db
+        self.rows = []
+        if s.startswith("ALTER SESSION SET CURRENT_SCHEMA="):
+            db.current_schemas.append(s.rsplit("=", 1)[1])
+        elif s.startswith("SELECT TIER, TIER_EXPIRES_AT FROM USERS"):
+            u = db.users.get(p["chat_id"])
+            self.rows = [(u["tier"], u["tier_expires_at"])] if u else []
+        elif s.startswith("SELECT CHAT_ID FROM USERS"):
+            self.rows = [(p["chat_id"],)] if p["chat_id"] in db.users else []
+        elif s.startswith("INSERT INTO USERS"):
+            db.users[p["chat_id"]] = {
+                "username": p.get("username"), "first_name": p.get("first_name"),
+                "level": "A1", "tier": "free", "tier_expires_at": None,
+                "status": "idle", "streak": 0, "max_streak": 0,
+                "last_run_date": None,
+            }
+        elif s.startswith("UPDATE USERS SET LAST_SEEN_AT"):
+            u = db.users[p["chat_id"]]
+            u["username"] = p.get("username") or u["username"]
+            u["first_name"] = p.get("first_name") or u["first_name"]
+        elif s.startswith("SELECT LEVEL_CODE FROM USERS"):
+            u = db.users.get(p["chat_id"])
+            self.rows = [(u["level"],)] if u else []
+        elif s.startswith("SELECT CONTEXT_TEXT FROM CONTEXT_LEVELS"):
+            self.rows = [(db.contexts.get(p["level_code"]),)]
+        elif s.startswith("SELECT WORD, TRANSLATION FROM USER_WORDS"):
+            rows = [(w, t) for cid, w, t, seq in
+                    sorted(db.words, key=lambda x: -x[3])
+                    if cid == p["chat_id"]]
+            self.rows = rows[:p["limit"]]
+        elif s.startswith("UPDATE CONTEXT_LEVELS"):
+            db.contexts[p["level_code"]] = p["context_text"]
+        elif s.startswith("SELECT UE.CUSTOM_CONTENT"):
+            rows = [(c, None) for cid, c, seq in
+                    sorted(db.user_exercises, key=lambda x: -x[2])
+                    if cid == p["chat_id"]]
+            self.rows = rows[:1]
+        elif s.startswith("SELECT E.CONTENT FROM USERS"):
+            self.rows = []
+        elif s.startswith("INSERT INTO USER_EXERCISES"):
+            db.user_exercises.append(
+                (p["chat_id"], p["custom_content"], db.next_seq()))
+        elif s.startswith("SELECT STREAK, MAX_STREAK FROM USERS"):
+            u = db.users[p["chat_id"]]
+            self.rows = [(u["streak"], u["max_streak"])]
+        elif s.startswith("UPDATE USERS SET STREAK"):
+            u = db.users[p["chat_id"]]
+            u["streak"], u["max_streak"] = p["streak"], p["max_streak"]
+        elif s.startswith("SELECT LAST_RUN_DATE FROM USERS"):
+            self.rows = [(db.users[p["chat_id"]]["last_run_date"],)]
+        elif s.startswith("UPDATE USERS SET LAST_RUN_DATE"):
+            db.users[p["chat_id"]]["last_run_date"] = datetime.strptime(
+                p["date_str"], "%Y-%m-%d").date()
+        elif s.startswith("SELECT STATUS FROM USERS"):
+            self.rows = [(db.users[p["chat_id"]]["status"],)]
+        elif s.startswith("UPDATE USERS SET STATUS"):
+            db.users[p["chat_id"]]["status"] = p["status"]
+        elif s.startswith("SELECT SESSION_ID FROM CONVERSATION_SESSIONS"):
+            active = [x for x in db.sessions
+                      if x["chat_id"] == p["chat_id"] and x["status"] == "active"]
+            self.rows = [(active[-1]["id"],)] if active else []
+        elif s.startswith("INSERT INTO CONVERSATION_SESSIONS"):
+            db.sessions.append({
+                "id": db.next_seq(), "chat_id": p["chat_id"],
+                "scenario": p.get("scenario"), "status": "active",
+            })
+        elif s.startswith("UPDATE CONVERSATION_SESSIONS"):
+            for x in db.sessions:
+                if x["chat_id"] == p["chat_id"] and x["status"] == "active":
+                    x["status"] = "ended"
+        elif s.startswith("DELETE FROM CONVERSATION_MESSAGES"):
+            db.messages = [m for m in db.messages
+                           if m["session_id"] != p["session_id"]]
+        elif s.startswith("INSERT INTO CONVERSATION_MESSAGES"):
+            db.messages.append({
+                "id": db.next_seq(), "session_id": p["session_id"],
+                "chat_id": p["chat_id"], "role": p["role"],
+                "content": p["content"],
+            })
+        elif s.startswith("SELECT CONTENT, ROLE FROM CONVERSATION_MESSAGES"):
+            rows = [(m["content"], m["role"]) for m in
+                    sorted(db.messages, key=lambda x: -x["id"])
+                    if m["session_id"] == p["session_id"]]
+            self.rows = rows[:p["limit"]]
+        else:  # pragma: no cover - guards against unimplemented SQL
+            raise AssertionError(f"FakeDB cannot handle SQL: {s}")
+
+
+class FakeConnection:
+    def __init__(self, db):
+        self.db = db
+
+    def cursor(self):
+        return FakeCursor(self.db)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+
+class FakePool:
+    def __init__(self, db):
+        self.db = db
+
+    def acquire(self):
+        return FakeConnection(self.db)
+
+    def release(self, conn):
+        pass
+
+    def close(self):
+        pass
+
+
+def make_storage(db=None):
+    db = db or FakeDB()
+    return OracleStorage(pool_factory=lambda: FakePool(db)), db
+
+
+class TestCurrentSchema(unittest.TestCase):
+    """Tables live in ADMIN; deutsch_app needs CURRENT_SCHEMA set
+    on every pooled connection for unqualified names to resolve."""
+
+    def test_session_callback_sets_current_schema_admin_by_default(self):
+        storage = OracleStorage()
+        connection = MagicMock()
+        storage._session_callback(connection, None)
+        connection.cursor.return_value.execute.assert_called_once_with(
+            "ALTER SESSION SET CURRENT_SCHEMA=ADMIN")
+        connection.cursor.return_value.close.assert_called_once_with()
+
+    def test_custom_schema_normalised_and_invalid_rejected(self):
+        connection = MagicMock()
+        OracleStorage(schema="deutsch")._session_callback(connection)
+        connection.cursor.return_value.execute.assert_called_once_with(
+            "ALTER SESSION SET CURRENT_SCHEMA=DEUTSCH")
+        # Empty disables the ALTER (tables owned by connecting user).
+        disabled = MagicMock()
+        OracleStorage(schema="")._session_callback(disabled)
+        disabled.cursor.assert_not_called()
+        # The name cannot be a bind variable, so reject anything
+        # that is not a plain Oracle identifier.
+        with self.assertRaises(ValueError):
+            OracleStorage(schema="ADMIN; DROP TABLE users")
+
+    def test_create_pool_wires_session_callback(self):
+        captured = {}
+
+        def fake_create_pool(**kwargs):
+            captured.update(kwargs)
+            return FakePool(FakeDB())
+
+        fake_oracledb = SimpleNamespace(create_pool=fake_create_pool)
+        storage = OracleStorage(
+            user="deutsch_app", password="pw-sentinel",
+            dsn="deutschdb_tp", wallet_dir="/tmp/wallet",
+            wallet_password="wallet-sentinel")
+        with patch.dict(sys.modules, {"oracledb": fake_oracledb}):
+            with self.assertLogs("services.oracle_storage",
+                                 level="INFO") as logs:
+                storage._get_pool()
+        self.assertTrue(callable(captured["session_callback"]))
+        # Invoking the wired callback executes the ALTER SESSION.
+        connection = MagicMock()
+        captured["session_callback"](connection, None)
+        connection.cursor.return_value.execute.assert_called_once_with(
+            "ALTER SESSION SET CURRENT_SCHEMA=ADMIN")
+        # Schema is logged (non-secret); credentials never are.
+        joined = "\n".join(logs.output)
+        self.assertIn("current_schema ADMIN", joined)
+        self.assertNotIn("pw-sentinel", joined)
+        self.assertNotIn("wallet-sentinel", joined)
+
+    def test_schema_from_settings_defaults_to_admin(self):
+        from services import _oracle_config_from_settings
+
+        settings = SimpleNamespace(
+            oracle_db_user="deutsch_app", oracle_db_password="x",
+            oracle_db_dsn="deutschdb_tp", oracle_wallet_dir="/tmp/wallet",
+            oracle_wallet_password="y", oracle_pool_max=10,
+            telegram_chat_id="", oracle_db_schema="ADMIN")
+        with patch("config.settings", settings):
+            config = _oracle_config_from_settings()
+        self.assertEqual(config["schema"], "ADMIN")
+        self.assertEqual(OracleStorage(**config)._schema, "ADMIN")
+
+
+class TestRegistration(unittest.TestCase):
+    def test_new_user_registered_free_existing_preserved(self):
+        storage, db = make_storage()
+        self.assertTrue(storage.ensure_user(111, username="anna"))
+        self.assertEqual(db.users[111]["tier"], "free")
+        db.users[111]["tier"] = "paying"
+        db.users[111]["status"] = "conversation"
+        self.assertFalse(storage.ensure_user(111, first_name="Anna"))
+        self.assertEqual(db.users[111]["tier"], "paying")
+        self.assertEqual(db.users[111]["status"], "conversation")
+        self.assertEqual(db.users[111]["first_name"], "Anna")
+
+
+class TestTierExpiry(unittest.TestCase):
+    def test_paying_expired_blocked_and_unknown(self):
+        storage, db = make_storage()
+        storage.ensure_user(1)
+        storage.ensure_user(2)
+        storage.ensure_user(3)
+        future = datetime.now(timezone.utc) + timedelta(days=10)
+        past = datetime.now(timezone.utc) - timedelta(days=1)
+        db.users[1].update(tier="paying", tier_expires_at=future)
+        db.users[2].update(tier="paying", tier_expires_at=past)
+        db.users[3].update(tier="blocked")
+        access = DbAccessService(storage)
+        self.assertIs(access.get_tier(1), AccessTier.PAYING)
+        self.assertTrue(access.can_use_paying_features(1))
+        self.assertIs(access.get_tier(2), AccessTier.FREE)
+        self.assertIs(access.get_tier(3), AccessTier.BLOCKED)
+        self.assertIs(access.get_tier(999), AccessTier.FREE)
+
+
+class TestPerUserIsolation(unittest.TestCase):
+    def test_context_words_exercise_streak_conversation(self):
+        storage, db = make_storage()
+        storage.ensure_user(1)
+        storage.ensure_user(2)
+        db.users[1]["level"] = "A2"
+        db.users[2]["level"] = "A2"
+        db.words.append((1, "der Bahnhof", "la stazione", db.next_seq()))
+        self.assertIn("Contesto comune A2", storage.get_context(1))
+        self.assertIn("der Bahnhof", storage.get_context(1))
+        self.assertNotIn("der Bahnhof", storage.get_context(2))
+
+        storage.update_exercise("Esercizio uno", chat_id=1)
+        storage.update_exercise("Esercizio due", chat_id=2)
+        self.assertEqual(storage.get_exercise(1), "Esercizio uno")
+        self.assertEqual(storage.get_exercise(2), "Esercizio due")
+
+        storage.update_streak(5, 9, chat_id=1)
+        self.assertEqual(storage.get_streak(1), (5, 9))
+        self.assertEqual(storage.get_streak(2), (0, 0))
+        storage.update_last_run_date("2026-12-14", chat_id=1)
+        self.assertEqual(storage.get_last_run_date(1), "2026-12-14")
+        self.assertIsNone(storage.get_last_run_date(2))
+
+        storage.set_conversation_status(1, CONVERSATION_STATUS)
+        storage.set_conversation_history(1, [
+            {"role": "scenario", "text": "Al caffè"},
+            {"role": "assistant", "text": "Hallo!", "text_it": "Ciao!"},
+        ])
+        self.assertEqual(storage.get_conversation_status(1), CONVERSATION_STATUS)
+        self.assertEqual(storage.get_conversation_status(2), "")
+        history = storage.get_conversation_history(1)
+        self.assertEqual([m["role"] for m in history], ["scenario", "assistant"])
+        self.assertEqual(storage.get_conversation_history(2), [])
+        storage.set_conversation_status(1, "")
+        self.assertEqual(storage.get_conversation_status(1), "")
+
+    def test_placeholder_context_reads_empty_and_history_capped(self):
+        storage, db = make_storage()
+        storage.ensure_user(7)  # A1 placeholder context
+        self.assertEqual(storage.get_context(7), "")
+        storage.set_conversation_status(7, CONVERSATION_STATUS)
+        storage.set_conversation_history(
+            7, [{"role": "user", "text": f"msg {i}"} for i in range(10)])
+        history = storage.get_conversation_history(7)
+        self.assertEqual(len(history), 7)
+        self.assertEqual(history[0]["text"], "msg 3")
+
+
+class TestBackendSelection(unittest.TestCase):
+    def test_default_oracle_missing_config_falls_back_to_sheets(self):
+        from services import create_storage
+        from services.sheets import SheetsService
+
+        with self.assertLogs("services", level="CRITICAL"):
+            storage = create_storage(backend="oracle", oracle_config={})
+        self.assertIsInstance(storage, SheetsService)
+
+    def test_explicit_sheets_rollback(self):
+        from services import create_storage
+        from services.sheets import SheetsService
+
+        self.assertIsInstance(create_storage(backend="sheets"), SheetsService)
+
+    def test_configured_oracle_selected(self):
+        from services import create_storage
+
+        storage = create_storage(backend="oracle", oracle_config={
+            "user": "deutsch_app", "password": "x", "dsn": "deutschdb_tp",
+            "wallet_dir": "/tmp/wallet", "wallet_password": "y",
+        })
+        self.assertIsInstance(storage, OracleStorage)
+
+    def test_unknown_backend_rejected(self):
+        from services import create_storage
+
+        with self.assertRaises(ValueError):
+            create_storage(backend="mongodb")
+
+    def test_access_follows_storage(self):
+        from services import create_access_service
+        from services.sheets import SheetsService
+
+        storage, _db = make_storage()
+        self.assertIsInstance(create_access_service(storage), DbAccessService)
+        self.assertIsInstance(
+            create_access_service(SheetsService()), DefaultAccessService)
+
+
+class FakeBot:
+    def __init__(self):
+        self.handler = None
+        self.replies = []
+        self.sent = []
+
+    def message_handler(self, func=None):
+        def decorator(fn):
+            self.handler = fn
+            return fn
+        return decorator
+
+    def reply_to(self, message, text, **kwargs):
+        self.replies.append(text)
+
+    def send_message(self, chat_id, text, **kwargs):
+        self.sent.append((chat_id, text))
+
+
+def make_message(text, chat_id=555):
+    return SimpleNamespace(
+        text=text, chat=SimpleNamespace(id=chat_id), message_id=1,
+        from_user=SimpleNamespace(username="anna", first_name="Anna"),
+    )
+
+
+class TestStartCommand(unittest.TestCase):
+    def _dispatch(self, storage, text="/start", chat_id=555):
+        from handlers.telegram import register_handlers
+
+        bot = FakeBot()
+        register_handlers(bot=bot, storage=storage, gemini=MagicMock(),
+                          trigger_morning_task_fn=MagicMock(),
+                          access=DefaultAccessService())
+        bot.handler(make_message(text, chat_id))
+        return bot
+
+    def test_start_registers_new_user_free_and_welcomes(self):
+        storage, db = make_storage()
+        bot = self._dispatch(storage)
+        self.assertIn(555, db.users)
+        self.assertEqual(db.users[555]["tier"], "free")
+        self.assertEqual(db.users[555]["username"], "anna")
+        self.assertTrue(any("Benvenuto" in r for r in bot.replies))
+        self.assertTrue(any("ancora" in r for r in bot.replies))
+
+    def test_start_existing_user_idempotent(self):
+        storage, db = make_storage()
+        storage.ensure_user(555)
+        db.users[555]["tier"] = "paying"
+        bot = self._dispatch(storage)
+        self.assertEqual(db.users[555]["tier"], "paying")
+        self.assertTrue(any("Bentornato" in r for r in bot.replies))
+
+    def test_first_other_message_auto_registers_once(self):
+        storage, db = make_storage()
+        bot = self._dispatch(storage, text="?")
+        self.assertIn(555, db.users)
+        self.assertTrue(bot.replies)
+
+
+if __name__ == "__main__":
+    unittest.main()

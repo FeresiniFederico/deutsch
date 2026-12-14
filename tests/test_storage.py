@@ -2,7 +2,7 @@
 Tests for the storage interface (services.storage.StorageService).
 
 These verify the contract that lets the backend be swapped:
-Google Sheets today, a database or anything else tomorrow.
+Oracle Autonomous Database by default, Google Sheets as rollback.
 """
 
 import os
@@ -17,12 +17,14 @@ from tests.stubs import install_stubs
 install_stubs()
 
 import unittest
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 
 from services.storage import StorageService
 from services.sheets import SheetsService, GoogleSheetsStorage
-from services import create_default_storage
+from services.oracle_storage import OracleStorage
+from services import create_default_storage, create_storage
 
 
 class InMemoryStorage(StorageService):
@@ -87,12 +89,37 @@ class InMemoryStorage(StorageService):
 
 
 class TestStorageInterface(unittest.TestCase):
-    def test_sheets_is_the_default_implementation(self):
+    def test_oracle_is_the_default_implementation(self):
         self.assertTrue(issubclass(SheetsService, StorageService))
+        self.assertTrue(issubclass(OracleStorage, StorageService))
         self.assertIs(GoogleSheetsStorage, SheetsService)
-        default = create_default_storage()
+        # Default backend is Oracle (STORAGE_BACKEND unset): with
+        # Oracle configuration present, the factory returns it.
+        oracle_config = {
+            "user": "deutsch_app", "password": "x", "dsn": "deutschdb_tp",
+            "wallet_dir": "/tmp/wallet", "wallet_password": "y",
+        }
+        with patch("config.settings",
+                   SimpleNamespace(storage_backend="oracle")), \
+                patch("services._oracle_config_from_settings",
+                      return_value=oracle_config):
+            default = create_default_storage()
         self.assertIsInstance(default, StorageService)
+        self.assertIsInstance(default, OracleStorage)
+
+    def test_oracle_default_missing_config_falls_back_to_sheets(self):
+        # Deploy-before-setup safety valve: Oracle selected but its
+        # configuration absent -> critical log + Sheets fallback.
+        with patch("config.settings",
+                   SimpleNamespace(storage_backend="oracle")), \
+                patch("services._oracle_config_from_settings",
+                      return_value={}):
+            with self.assertLogs("services", level="CRITICAL"):
+                default = create_default_storage()
         self.assertIsInstance(default, SheetsService)
+
+    def test_sheets_is_the_explicit_rollback(self):
+        self.assertIsInstance(create_storage(backend="sheets"), SheetsService)
 
     def test_interface_cannot_be_instantiated_directly(self):
         with self.assertRaises(TypeError):
