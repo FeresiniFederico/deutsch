@@ -22,13 +22,6 @@ logging.basicConfig(
 logger = logging.getLogger("deutsch_bot")
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() not in ("0", "false", "no", "off", "")
-
-
 def _env_int(name: str, default: int) -> int:
     value = os.getenv(name)
     if value is None:
@@ -51,19 +44,12 @@ class Settings:
         if cid.strip()
     )
 
-    # Telegram update delivery (services/telegram_webhook.py).
-    # TELEGRAM_UPDATE_MODE is "polling" (default) or "webhook".
-    # The default stays polling on purpose: merging/deploying the
-    # webhook code must not change behaviour before the cutover
-    # (firewall, load-balancer routing, then setWebhook last).
-    # Flip it to "webhook" in the server environment at cutover;
-    # a later change can flip the default once webhooks are proven.
-    telegram_update_mode: str = os.getenv(
-        "TELEGRAM_UPDATE_MODE", "polling"
-    ).strip().lower()
-    # Secret Telegram sends back in the
-    # X-Telegram-Bot-Api-Secret-Token header. Required in webhook
-    # mode; lives only in the server environment, like the token.
+    # Telegram update delivery is webhook-only
+    # (services/telegram_webhook.py); there is no polling mode
+    # and no mode switch. Secret Telegram sends back in the
+    # X-Telegram-Bot-Api-Secret-Token header. Required: without
+    # it the webhook endpoint fails closed (503). Lives only in
+    # the server environment, like the token.
     telegram_webhook_secret: str = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
     telegram_webhook_url: str = os.getenv(
         "TELEGRAM_WEBHOOK_URL",
@@ -92,14 +78,11 @@ class Settings:
     stripe_success_url: str = os.getenv("STRIPE_SUCCESS_URL", "")
     stripe_cancel_url: str = os.getenv("STRIPE_CANCEL_URL", "")
 
-    # Landing-page website (services/website.py), served by the
-    # bot process itself. WEBSITE_ENABLED=false disables it;
-    # WEBSITE_PORT defaults to 6767, the load-balancer
-    # backend/health-check port used for the website. In webhook
-    # mode the Telegram endpoint shares this server/port, so the
-    # server runs even if WEBSITE_ENABLED=false (the page itself
-    # is then still served; only polling mode honours the flag).
-    website_enabled: bool = _env_bool("WEBSITE_ENABLED", True)
+    # Landing-page website + Telegram webhook endpoint
+    # (services/website.py), served by the bot process itself.
+    # The server always runs: it carries POST /telegram/webhook,
+    # the only way updates arrive. WEBSITE_PORT defaults to
+    # 6767, the load-balancer backend/health-check port.
     website_port: int = _env_int("WEBSITE_PORT", 6767)
 
     # Application settings

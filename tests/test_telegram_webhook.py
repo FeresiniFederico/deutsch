@@ -26,7 +26,6 @@ from services.telegram_webhook import (  # noqa: E402
     delete_webhook,
     get_webhook_info,
     register_webhook,
-    resolve_update_mode,
 )
 from services.website import create_website_server  # noqa: E402
 
@@ -119,21 +118,6 @@ class DuplicateGuardTests(unittest.TestCase):
         self.assertTrue(guard.is_duplicate(1))
         self.assertFalse(guard.is_duplicate(3))  # evicts 1
         self.assertFalse(guard.is_duplicate(1))
-
-
-class ModeSelectionTests(unittest.TestCase):
-    def test_default_and_polling(self):
-        self.assertEqual(resolve_update_mode("polling", ""), "polling")
-        self.assertEqual(resolve_update_mode("", ""), "polling")
-
-    def test_webhook_requires_secret(self):
-        self.assertEqual(resolve_update_mode("webhook", SECRET), "webhook")
-        with self.assertLogs("deutsch_bot.telegram_webhook", level="ERROR"):
-            self.assertEqual(resolve_update_mode("webhook", ""), "polling")
-
-    def test_unknown_mode_falls_back_to_polling(self):
-        with self.assertLogs("deutsch_bot.telegram_webhook", level="ERROR"):
-            self.assertEqual(resolve_update_mode("carrier-pigeon", SECRET), "polling")
 
 
 class RegistrationHelperTests(unittest.TestCase):

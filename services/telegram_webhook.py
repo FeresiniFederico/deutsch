@@ -1,6 +1,8 @@
 """
-Telegram webhook support: receiving updates over HTTPS instead of
-long polling.
+Telegram webhook support: receiving updates over HTTPS.
+
+This is the bot's only update-delivery mechanism; long polling
+was removed after the webhook cutover (2026-12-14).
 
 The webhook endpoint is ``POST /telegram/webhook`` on the same
 HTTP server (and port, default 6767) that serves the landing page
@@ -16,16 +18,15 @@ with 403, so only Telegram can inject updates. The secret value
 itself lives only in the server environment (like
 ``TELEGRAM_TOKEN``) — never in this repository.
 
-Cutover order matters: registering the webhook with Telegram
-(``setWebhook``) immediately stops ``getUpdates`` delivery, so it
-must be the LAST step, after the code is deployed, the host
-firewall allows the port, and the load balancer routes
-``/telegram/*`` to an instance running the bot. The helpers and
-CLI below exist for that step and for rollback
-(``deleteWebhook`` + polling); nothing here runs at import or at
-bot startup.
+The webhook is registered with Telegram once and the
+registration persists across restarts and deploys; re-register
+only if the public URL or the secret changes. The helpers and
+CLI below are operator tools for that; nothing here runs at
+import or at bot startup. There is no polling fallback:
+rollback from a bad deploy means redeploying the previous
+version, not switching delivery mode.
 
-CLI (run manually at cutover/rollback time, reads
+CLI (run manually, reads
 ``TELEGRAM_TOKEN`` / ``TELEGRAM_WEBHOOK_SECRET`` /
 ``TELEGRAM_WEBHOOK_URL`` from the environment)::
 
@@ -49,8 +50,7 @@ WEBHOOK_PATH = "/telegram/webhook"
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
 DEFAULT_WEBHOOK_URL = "https://144-24-237-80.sslip.io/telegram/webhook"
 # The bot only handles text messages (handlers/telegram.py), so
-# that is all Telegram needs to deliver. Long polling received
-# other update types too, but no handler ever consumed them.
+# that is all Telegram needs to deliver.
 ALLOWED_UPDATES = ["message"]
 
 _API_BASE = "https://api.telegram.org"
@@ -138,8 +138,7 @@ class TelegramWebhook:
         except Exception:
             # Answer 200 anyway: a handler bug must not make
             # Telegram retry the same update for hours. The error
-            # is in the log; polling had the same failure mode of
-            # dropping an update whose handler raised.
+            # is in the log.
             logger.exception("Failed to dispatch webhook update %s.", update_id)
         return 200, b'{"ok":true}'
 
@@ -195,11 +194,11 @@ def register_webhook(
     drop_pending_updates: bool = False,
     http_post: HttpPost | None = None,
 ) -> dict:
-    """Calls ``setWebhook``. FINAL cutover step only — see module docstring.
+    """Calls ``setWebhook`` (initial registration / URL or secret change).
 
-    Registering immediately stops long-polling delivery, so the
-    endpoint must already be reachable through the load balancer
-    before this is called.
+    The endpoint must already be reachable through the load
+    balancer before this is called: Telegram starts delivering
+    to it immediately.
     """
     _validate_token_and_secret(token, secret)
     payload = build_set_webhook_payload(
@@ -214,7 +213,7 @@ def delete_webhook(
     drop_pending_updates: bool = False,
     http_post: HttpPost | None = None,
 ) -> dict:
-    """Calls ``deleteWebhook`` (rollback to long polling)."""
+    """Calls ``deleteWebhook`` (operator use; stops all update delivery)."""
     _validate_token_and_secret(token)
     post = http_post if http_post is not None else _default_http_post
     return post(
@@ -231,13 +230,13 @@ def get_webhook_info(token: str, http_get: HttpGet | None = None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Manual cutover/rollback CLI. Never invoked by the bot itself."""
+    """Manual operator CLI. Never invoked by the bot itself."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("action", choices=["register", "info", "delete"])
     parser.add_argument(
         "--drop-pending-updates",
         action="store_true",
-        help="drop updates queued while switching modes (default: keep)",
+        help="drop updates queued at Telegram (default: keep)",
     )
     args = parser.parse_args(argv)
 
@@ -270,26 +269,3 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-def resolve_update_mode(mode: str, secret: str) -> str:
-    """Returns the effective update mode: ``"webhook"`` or ``"polling"``.
-
-    Webhook mode needs a secret; without one (or with an unknown
-    mode value) the bot falls back to polling and logs loudly,
-    rather than starting deaf. The default mode is polling until
-    the webhook cutover flips ``TELEGRAM_UPDATE_MODE``.
-    """
-    normalized = (mode or "").strip().lower()
-    if normalized == "webhook":
-        if secret:
-            return "webhook"
-        logger.error(
-            "TELEGRAM_UPDATE_MODE=webhook but TELEGRAM_WEBHOOK_SECRET "
-            "is not set; falling back to long polling."
-        )
-        return "polling"
-    if normalized != "polling":
-        logger.error(
-            "Unknown TELEGRAM_UPDATE_MODE=%r; falling back to long polling.",
-            mode,
-        )
-    return "polling"

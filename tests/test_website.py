@@ -2,8 +2,8 @@
 Tests for the landing-page website server (services/website.py).
 
 The bot serves services/website/index.html from its own process at
-startup. A bind failure must never crash the bot, and
-WEBSITE_ENABLED=false disables the server entirely.
+startup, alongside the Telegram webhook endpoint. A bind failure
+must never crash the bot.
 """
 
 import http.client
@@ -39,7 +39,7 @@ class WebsiteServerTestCase(unittest.TestCase):
             self.index_path = tmp.name
         self.addCleanup(os.unlink, self.index_path)
         self.server = start_website_server(
-            enabled=True, host="127.0.0.1", port=0, index_path=self.index_path
+            host="127.0.0.1", port=0, index_path=self.index_path
         )
         self.assertIsNotNone(self.server)
         self.addCleanup(stop_website_server, self.server)
@@ -85,9 +85,6 @@ class WebsiteServerTestCase(unittest.TestCase):
 
 
 class TestWebsiteStartup(unittest.TestCase):
-    def test_disabled_returns_none(self):
-        self.assertIsNone(start_website_server(enabled=False, port=0))
-
     def test_bind_failure_returns_none_instead_of_raising(self):
         # Occupy a port, then try to start on the same port.
         blocker = create_website_server(host="127.0.0.1", port=0)
@@ -95,14 +92,13 @@ class TestWebsiteStartup(unittest.TestCase):
         taken_port = blocker.server_address[1]
         with self.assertLogs("deutsch_bot.website", level="ERROR"):
             server = start_website_server(
-                enabled=True, host="127.0.0.1", port=taken_port
+                host="127.0.0.1", port=taken_port
             )
         self.assertIsNone(server)
 
     def test_missing_index_returns_none_instead_of_raising(self):
         with self.assertLogs("deutsch_bot.website", level="ERROR"):
             server = start_website_server(
-                enabled=True,
                 host="127.0.0.1",
                 port=0,
                 index_path="/nonexistent/index.html",
