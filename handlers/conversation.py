@@ -3,19 +3,20 @@ Conversation exercise mode ("conversation" / "stop").
 
 Flow:
 - The user types ``conversation``: the chat's status becomes
-  ``CONVERSATION`` (stored through the storage service; cell K10
-  in Google Sheets) and the stored history is reset (cell J10).
-  Gemini introduces a real-life scenario and a fake person to
-  talk to, then that person's first German sentence is sent as
-  audio with the written sentence + Italian translation hidden
-  in a Telegram spoiler, so the user listens first and can tap
-  to reveal the text.
+  ``CONVERSATION`` (stored through the storage service, per chat
+  in Oracle / cell K10 in Google Sheets) and the stored history
+  is reset. Gemini introduces a real-life scenario and a fake
+  person to talk to, then that person's first German sentence
+  is sent as audio with the written sentence + Italian
+  translation hidden in a Telegram spoiler, so the user listens
+  first and can tap to reveal the text.
 - While in conversation mode, every message except
-  ``conversation`` (restart with a new scenario) and ``stop``
-  is a reply in the conversation — including words that are
-  commands outside the mode, such as ``ancora``. Gemini replies
-  as a German teacher correcting the user's sentence, plus the
-  fake person's next sentence as audio with hidden translation.
+  ``conversation`` (restart with a new scenario), ``stop`` and
+  ``/start`` is a reply in the conversation — including words
+  that are commands outside the mode, such as ``ancora``.
+  Gemini replies as a German teacher correcting the user's
+  sentence, plus the fake person's next sentence as audio with
+  hidden translation.
 - ``stop`` ends the mode. The automatic daily exercise also
   ends it when it is sent (see bot.run_morning_task); a manual
   ``ancora`` run does not.
@@ -115,9 +116,13 @@ def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
         bot.send_message(chat_id, caption, parse_mode="HTML")
 
 
-def _learning_context(storage: StorageService) -> str:
+def _learning_context(storage: StorageService, chat_id=None) -> str:
     try:
-        return storage.get_context() or ""
+        try:
+            return storage.get_context(chat_id) or ""
+        except TypeError:
+            # Legacy storage/fake without chat_id parameter.
+            return storage.get_context() or ""
     except Exception as e:
         logger.warning("Could not read learning context: %s", e)
         return ""
@@ -134,7 +139,7 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         storage.set_conversation_history(chat_id, [])
 
         prompt = Prompts.conversation_start(
-            context=_learning_context(storage),
+            context=_learning_context(storage, chat_id),
             scenario_hint=random.choice(SCENARIO_HINTS),
         )
         data = parse_gemini_json(gemini.generate_content(prompt)) or {}
@@ -183,7 +188,7 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
     try:
         history = storage.get_conversation_history(chat_id)
         prompt = Prompts.conversation_reply(
-            context=_learning_context(storage),
+            context=_learning_context(storage, chat_id),
             history_json=json.dumps(history, ensure_ascii=False),
             student_answer=text,
         )

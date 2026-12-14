@@ -25,10 +25,16 @@ from services.website import start_website_server, stop_website_server
 from services.telegram_webhook import TelegramWebhook
 
 # Service instances
-# Storage goes through the StorageService interface; by default this
-# is Google Sheets. Swap the backend in create_default_storage().
+# Storage goes through the StorageService interface: Oracle
+# Autonomous Database by default (STORAGE_BACKEND=oracle,
+# multi-user), Google Sheets with STORAGE_BACKEND=sheets (the
+# rollback). If Oracle is selected but not configured on the
+# server, create_default_storage logs critically and falls back
+# to Sheets so a deploy cannot take the bot down. The access
+# service follows the actual storage: DB tiers with Oracle,
+# everyone-free with Sheets. Both share one connection pool.
 storage_service = create_default_storage()
-access_service = create_default_access_service()
+access_service = create_default_access_service(storage_service)
 # Payment goes through the PaymentService interface; by default this
 # is the fake implementation (a fake checkout link, no real money).
 # Stripe is opt-in only — see services/payment.py — because the
@@ -39,7 +45,13 @@ bot = TeleBot(settings.telegram_token)
 
 
 def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> None:
-    """Executes the daily morning exercise generator with retry logic."""
+    """Executes the daily morning exercise generator with retry logic.
+
+    NOTE: the automatic run still targets the single configured
+    chat (TELEGRAM_CHAT_ID) / the chat that typed "ancora".
+    Per-user morning fan-out over all registered users is the
+    next step; storage is already per chat.
+    """
     target_chat_id = chat_id if chat_id is not None else settings.telegram_chat_id
     max_retries = settings.morning_task_max_retries
     retry_delay = settings.morning_task_retry_delay_seconds
@@ -48,13 +60,19 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
         try:
             logger.info("Starting morning task (Attempt %d/%d)...", attempt, max_retries)
 
-            # 1. Fetch learning context from cell A10
-            context_text = storage_service.get_context()
+            # 1. Fetch learning context for this chat (Oracle:
+            # common level context + personal words; Sheets: A10)
+            context_text = storage_service.get_context(target_chat_id)
             today_str = datetime.now(settings.timezone).strftime("%Y-%m-%d")
 
             if not context_text:
-                logger.info("Context cell %s is empty. Task completed without sending.", settings.cell_context)
-                save_last_run_date(storage_service, today_str)
+                logger.info(
+                    "Learning context for chat %s is empty. "
+                    "Task completed without sending.", target_chat_id,
+                )
+                save_last_run_date(
+                    storage_service, today_str, chat_id=target_chat_id
+                )
                 return
 
             # 2. Build dynamic prompt (Friday includes summary update instructions)
@@ -72,21 +90,24 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                 telegram_exercise = parts[0].strip()
                 new_context = parts[1].strip()
 
-                # Update context in cell A10
-                storage_service.update_context(new_context)
-                logger.info("New learning context successfully saved to %s.", settings.cell_context)
+                # Update context (Oracle: common level context;
+                # Sheets: append below A10)
+                storage_service.update_context(new_context, target_chat_id)
+                logger.info("New learning context saved for chat %s.", target_chat_id)
 
-                # Send exercise to Telegram and save to cell Z10
+                # Send exercise to Telegram and store it
                 if telegram_exercise:
                     msg = f"🌅{telegram_exercise}"
                     send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
-                    storage_service.update_exercise(telegram_exercise)
+                    storage_service.update_exercise(
+                        telegram_exercise, target_chat_id
+                    )
                     exercise_sent = True
             else:
                 # Normal exercise flow
                 msg = f"🌅 {gemini_reply}"
                 send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
-                storage_service.update_exercise(gemini_reply)
+                storage_service.update_exercise(gemini_reply, target_chat_id)
                 exercise_sent = True
 
             # 5. After the daily exercise, ask free chats to subscribe
@@ -111,7 +132,9 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                 )
 
             # Mark today as completed
-            save_last_run_date(storage_service, today_str)
+            save_last_run_date(
+                storage_service, today_str, chat_id=target_chat_id
+            )
             logger.info("Morning task completed successfully.")
             return
 
@@ -211,7 +234,20 @@ def main() -> None:
 
     now = datetime.now(settings.timezone)
     today = now.strftime("%Y-%m-%d")
-    last_run = get_last_run_date(storage_service)
+    try:
+        last_run = get_last_run_date(
+            storage_service, chat_id=settings.telegram_chat_id or None
+        )
+    except Exception:
+        # Configured-but-unreachable storage must not prevent the
+        # webhook/website from starting; errors surface here and
+        # on each use, rollback is STORAGE_BACKEND=sheets.
+        logger.exception(
+            "Could not read last run date at startup; continuing. "
+            "Check storage configuration (rollback: "
+            "STORAGE_BACKEND=sheets and restart)."
+        )
+        last_run = today
 
     logger.info("Last recorded run: %s (Today: %s)", last_run, today)
 
