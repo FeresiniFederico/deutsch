@@ -35,6 +35,7 @@ def render_all_prompts(level):
     return {
         "teacher_sentence": Prompts.teacher_sentence(level),
         "word_of_day": Prompts.word_of_day("der Hund", "il cane", level),
+        "new_word_pick": Prompts.new_word_pick(level, ["der Hund"]),
         "audio_translation": Prompts.audio_translation(CONTEXT, level),
         "daily_exercise": Prompts.daily_exercise(CONTEXT, False, level),
         "daily_exercise_friday": Prompts.daily_exercise(CONTEXT, True, level),

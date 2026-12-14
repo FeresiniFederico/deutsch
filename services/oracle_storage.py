@@ -487,6 +487,30 @@ class OracleStorage(StorageService):
                 "0006 applied?): %s", e,
             )
 
+    def set_last_word(self, word: str, chat_id=None) -> None:
+        """Records a manual ``word`` without touching the date.
+
+        Only ``last_word_of_day`` is updated, so the morning
+        already-sent check (which compares the date) is
+        unaffected; the next pick excludes this word.
+        Failure is logged, never raised.
+        """
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return
+        try:
+            self.ensure_user(cid)
+            self._write(
+                "UPDATE users SET last_word_of_day = :word, "
+                "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
+                {"chat_id": cid, "word": word[:200]},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not store last word (migration "
+                "0006 applied?): %s", e,
+            )
+
     # -- Context --------------------------------------------------------
 
     def _merged_context(self, cid: int) -> str:

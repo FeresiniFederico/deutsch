@@ -98,7 +98,17 @@ class StorageService(ABC):
 
     def set_last_word_of_day(self, word: str, date_str: str,
                              chat_id=None) -> None:
-        """Records the word of the day sent on ``date_str``."""
+        """Records the morning word of the day sent on ``date_str``."""
+        return None
+
+    def set_last_word(self, word: str, chat_id=None) -> None:
+        """Records a manually requested word (``word`` command).
+
+        Updates the stored word value only, never the morning
+        date, so a manual word cannot mark the morning word of
+        the day as already sent. The next pick (manual or
+        morning) excludes it.
+        """
         return None
 
     # -- Context -----------------------------------------------------

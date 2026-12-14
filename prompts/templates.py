@@ -45,20 +45,61 @@ class Prompts:
         )
 
     @staticmethod
-    def word_of_day(german: str, italian: str, level: str | None) -> str:
-        """Prompt for the morning 'word of the day' message."""
+    def new_word_pick(level: str | None,
+                      excluded_words: list[str]) -> str:
+        """Prompt asking Gemini to pick a NEW German word.
+
+        The word must be appropriate for the user's certificate
+        level and must NOT already be in the learning context:
+        the context word list is passed as an exclusion list.
+        Gemini answers JSON only; services/word_of_day.py parses
+        it, validates the pick against the context, and retries
+        once on a collision.
+        """
+        lvl = Prompts.normalise_level(level)
+        excluded = "\n".join(f"- {word}" for word in excluded_words)
+        return f"""
+{Prompts.teacher_sentence(lvl)}
+
+*** Scelta di una parola nuova ***
+Scegli UNA parola tedesca completamente nuova per lo studente:
+- adatta al livello {lvl} dell'esame di certificazione;
+- utile nella vita quotidiana in un paese di lingua tedesca;
+- NON presente nell'elenco di esclusione qui sotto (parole che
+  lo studente conosce già dal suo contesto di apprendimento),
+  nemmeno come parte di un'espressione o con articolo diverso.
+
+*** Elenco di esclusione (parole già note) ***
+{excluded or "(nessuna parola da escludere)"}
+
+Rispondi SOLO con un oggetto JSON valido, senza markdown e
+senza testo fuori dal JSON, con esattamente queste chiavi:
+{{
+  "german": "La parola tedesca scelta (con articolo der/die/das se è un sostantivo, infinito se è un verbo)",
+  "italian": "Traduzione italiana breve"
+}}
+"""
+
+    @staticmethod
+    def word_of_day(german: str, italian: str, level: str | None,
+                    title: str = "Parola del giorno") -> str:
+        """Prompt explaining one (new) German word in Italian.
+
+        Used for the morning word of the day and for the manual
+        ``word`` command (title "Nuova parola").
+        """
         lvl = Prompts.normalise_level(level)
         return f"""
 {Prompts.teacher_sentence(lvl)}
 
-*** Parola del giorno ***
+*** {title} ***
 Parola tedesca: {german}
 Traduzione italiana: {italian}
 
-Scrivi la "parola del giorno" per lo studente, in italiano,
+Scrivi la "{title.lower()}" per lo studente, in italiano,
 con esattamente questa struttura e nient'altro:
 
-🌅 <b>Parola del giorno: {german}</b>
+🌅 <b>{title}: {german}</b>
 🇮🇹 <b>Significato:</b> {italian} (aggiungi articolo e plurale se è un sostantivo, o le forme principali se è un verbo)
 📜 <b>Etimologia:</b> origine della parola in 2-3 frasi: da dove viene, come si è formata, eventuali radici o parole imparentate in altre lingue.
 🌱 <b>Derivati e famiglia di parole:</b> 3-5 parole derivate o composte con la traduzione italiana.
