@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 
 class SheetsService(StorageService):
+    def get_user_level(self, chat_id=None) -> str:
+        """No level in Sheets: keep the legacy A2 prompt framing."""
+        return "A2"
+
     def __init__(self):
         self._client = None
         self._worksheet = None

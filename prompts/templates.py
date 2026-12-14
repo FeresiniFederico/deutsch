@@ -1,3 +1,4 @@
+import re
 from datetime import date
 
 """
@@ -9,13 +10,82 @@ class Prompts:
     MARKER_SUMMARY = "--- ECCO IL RIASSUNTO ---"
 
     @staticmethod
-    def audio_translation(context: str) -> str:
-        """Prompt to translate Italian context into A2 German for audio review."""
+    def normalise_level(level: str | None) -> str:
+        """CEFR level code (A1..C2), falling back to A1.
+
+        The level comes from the user's DB row
+        (``users.level_code``); anything unrecognised (empty,
+        NULL, free text) reads as A1 so prompts never carry a
+        bogus level.
+        """
+        value = (level or "").strip().upper()
+        return value if re.fullmatch(r"[ABC][12]", value) else "A1"
+
+    @staticmethod
+    def teacher_sentence(level: str | None) -> str:
+        """Teacher framing prepended to AI prompts at assembly time.
+
+        Federico's spec: the context sent to the AI specifies
+        that the AI is a teacher preparing the student to pass
+        the certificate exam for the user's level (from the DB),
+        so exercises are generated automatically at that level.
+        The sentence is added when the prompt is built — it is
+        NOT stored in the DB context, which stays a pure word
+        list.
+        """
+        lvl = Prompts.normalise_level(level)
+        return (
+            "Sei un insegnante di tedesco che prepara uno studente "
+            f"italiano a superare l'esame di certificazione di "
+            f"livello {lvl}. Adatta vocabolario, grammatica e "
+            f"difficoltà al livello {lvl}: usa soprattutto le "
+            "parole del contesto di apprendimento qui sotto e "
+            f"introduci solo elementi nuovi coerenti con il "
+            f"livello {lvl}."
+        )
+
+    @staticmethod
+    def word_of_day(german: str, italian: str, level: str | None) -> str:
+        """Prompt for the morning 'word of the day' message."""
+        lvl = Prompts.normalise_level(level)
         return f"""
-*** Exercise Context (A2 German Level) ***
+{Prompts.teacher_sentence(lvl)}
+
+*** Parola del giorno ***
+Parola tedesca: {german}
+Traduzione italiana: {italian}
+
+Scrivi la "parola del giorno" per lo studente, in italiano,
+con esattamente questa struttura e nient'altro:
+
+🌅 <b>Parola del giorno: {german}</b>
+🇮🇹 <b>Significato:</b> {italian} (aggiungi articolo e plurale se è un sostantivo, o le forme principali se è un verbo)
+📜 <b>Etimologia:</b> origine della parola in 2-3 frasi: da dove viene, come si è formata, eventuali radici o parole imparentate in altre lingue.
+🌱 <b>Derivati e famiglia di parole:</b> 3-5 parole derivate o composte con la traduzione italiana.
+💬 <b>Esempi:</b>
+1. Frase in tedesco semplice (livello {lvl}) — traduzione italiana.
+2. Seconda frase in tedesco — traduzione italiana.
+3. Terza frase in tedesco — traduzione italiana.
+
+Regole:
+- Spiegazioni in italiano, esempi in tedesco con traduzione.
+- Usa SOLO tag HTML supportati da Telegram (<b>, <i>); niente Markdown.
+- Escapa <, > e & nel testo normale come &lt; &gt; &amp;.
+- Sii preciso sull'etimologia: se un'origine è incerta, dillo invece di inventarla.
+- Massimo circa 250 parole.
+"""
+
+    @staticmethod
+    def audio_translation(context: str, level: str | None = None) -> str:
+        """Prompt to translate Italian context into German for audio review."""
+        lvl = Prompts.normalise_level(level)
+        return f"""
+{Prompts.teacher_sentence(lvl)}
+
+*** Exercise Context ({lvl} German Level) ***
 {context}
 
-Task: Translate the Italian text contained in the context above into German, suitable for an A2 German learner.
+Task: Translate the Italian text contained in the context above into German, suitable for a {lvl} German learner.
 
 CRITICAL INSTRUCTIONS:
 - Return ONLY and EXCLUSIVELY the German translation.
@@ -25,7 +95,7 @@ CRITICAL INSTRUCTIONS:
 """
 
     @staticmethod
-    def daily_exercise(context: str, is_friday: bool) -> str:
+    def daily_exercise(context: str, is_friday: bool, level: str | None = None) -> str:
         """Prompt to generate the daily German exercise. Friday includes summary expansion."""
         today_without_year = date.today().strftime("%B %d")
         # Rotate historical periods daily so the model explores different centuries
@@ -40,9 +110,12 @@ CRITICAL INSTRUCTIONS:
         ]
         suggested_era = eras[date.today().timetuple().tm_yday % len(eras)]
         
+        lvl = Prompts.normalise_level(level)
         base_prompt = f"""
+{Prompts.teacher_sentence(lvl)}
+
 *** Task ***
-Write a short, coherent paragraph in Italian (approximately 4 sentences) for me to translate into German. The text must be added good translation exercise for an A2 German language student. Use the following context to write the text:
+Write a short, coherent paragraph in Italian (approximately 4 sentences) for me to translate into German. The text must be a good translation exercise for a {lvl} German language student preparing for the {lvl} certificate exam. Use the following context to write the text:
 ** CONTEXT START**
 {context}
 ** CONTEXT END **
@@ -73,17 +146,20 @@ At the very end of your response, output the exact marker:
 {Prompts.MARKER_SUMMARY}
 
 Immediately after this marker, output the **complete updated Learning Context** to be saved for future exercises:
-- Start by copying the exact Learning Context provided at the top of this prompt word-for-word.
+- Start by copying the exact Learning Context between the CONTEXT START/END markers word-for-word (not the teacher sentence above it).
 - Append the newly introduced vocabulary and verbs from today's exercise to it.
 - Do NOT rewrite, summarize, or omit anything from the original Learning Context—only append the new additions so nothing learned so far is lost.
 """
         return f"{base_prompt.strip()}\n\n{friday_extension.strip()}"
 
     @staticmethod
-    def flashcards(context: str) -> str:
+    def flashcards(context: str, level: str | None = None) -> str:
         """Prompt to generate interactive spoiler flashcards."""
+        lvl = Prompts.normalise_level(level)
         return f"""
-*** Learning Context (German A2 Level) ***
+{Prompts.teacher_sentence(lvl)}
+
+*** Learning Context (German {lvl} Level) ***
 {context}
 
 Task: Create 10 flashcards to review random words or verbs extracted ONLY from the context above.
@@ -102,10 +178,11 @@ EXAMPLE FORMAT:
 """
 
     @staticmethod
-    def exercise_correction(exercise_context: str, student_answer: str) -> str:
+    def exercise_correction(exercise_context: str, student_answer: str, level: str | None = None) -> str:
         """Prompt to correct user's German translation solutions."""
         return f"""
-Sei un insegnante di tedesco. Devi correggere i miei esercizi in modo chiaro, ordinato e ben formattato per Telegram.
+{Prompts.teacher_sentence(level)}
+Devi correggere i miei esercizi in modo chiaro, ordinato e ben formattato per Telegram.
 
 Esercizi:
 {exercise_context}
@@ -214,14 +291,16 @@ Every topic section must contain all five of the following components:
 """.strip()
 
     @staticmethod
-    def conversation_start(context: str, scenario_hint: str) -> str:
+    def conversation_start(context: str, scenario_hint: str, level: str | None = None) -> str:
         """Prompt to open a conversation exercise: scenario, fake person, first sentence.
 
         Gemini must answer with JSON only; handlers/conversation.py
         parses it and falls back gracefully if parsing fails.
         """
+        lvl = Prompts.normalise_level(level)
         return f"""
-Sei un insegnante di tedesco che crea un esercizio di conversazione per uno studente italiano di livello A2 (adatta la difficoltà al contesto di apprendimento qui sotto, se presente).
+{Prompts.teacher_sentence(lvl)}
+Crea un esercizio di conversazione per lo studente (adatta la difficoltà al contesto di apprendimento qui sotto, se presente).
 
 *** Contesto di apprendimento ***
 {context or "(nessun contesto disponibile: usa un livello A1/A2 semplice)"}
@@ -236,20 +315,22 @@ Rispondi SOLO con un oggetto JSON valido, senza markdown e senza testo fuori dal
   "scenario_intro_it": "Introduzione in italiano (2-4 frasi): descrivi la situazione e presenta la persona finta con nome e ruolo. Dai del tu allo studente.",
   "person_name": "Nome della persona finta",
   "person_role_it": "Ruolo della persona in italiano (es. la barista del caffè)",
-  "first_sentence_de": "La prima frase che la persona dice allo studente, in tedesco semplice e breve (una sola frase, livello A1/A2), coerente con lo scenario. Deve invitare lo studente a rispondere.",
+  "first_sentence_de": "La prima frase che la persona dice allo studente, in tedesco semplice e breve (una sola frase, livello {lvl}), coerente con lo scenario. Deve invitare lo studente a rispondere.",
   "first_sentence_it": "Traduzione italiana fedele di first_sentence_de"
 }}
 """
 
     @staticmethod
-    def conversation_reply(context: str, history_json: str, student_answer: str) -> str:
+    def conversation_reply(context: str, history_json: str, student_answer: str, level: str | None = None) -> str:
         """Prompt for one conversation turn: teacher correction + next in-character sentence.
 
         Gemini must answer with JSON only; handlers/conversation.py
         parses it and falls back gracefully if parsing fails.
         """
+        lvl = Prompts.normalise_level(level)
         return f"""
-Sei contemporaneamente (1) un insegnante di tedesco paziente e (2) la persona finta di uno scenario di conversazione con uno studente italiano di livello A2.
+{Prompts.teacher_sentence(lvl)}
+Sei contemporaneamente (1) un insegnante di tedesco paziente e (2) la persona finta di uno scenario di conversazione con lo studente.
 
 *** Contesto di apprendimento ***
 {context or "(nessun contesto disponibile: usa un livello A1/A2 semplice)"}
@@ -263,7 +344,7 @@ Nello storico: "scenario" descrive la situazione e la persona finta, "assistant"
 
 Compiti:
 1. Correggi la risposta dello studente come un insegnante di tedesco: in italiano, breve e chiaro. Se è corretta, lodalo brevemente e non inventare errori. Se ci sono errori, mostra la versione corretta in tedesco e spiega in una o due frasi la regola pertinente.
-2. Continua la conversazione restando nel personaggio: una sola frase breve in tedesco semplice (livello A1/A2), naturale per lo scenario, che inviti lo studente a rispondere ancora.
+2. Continua la conversazione restando nel personaggio: una sola frase breve in tedesco semplice (livello {lvl}), naturale per lo scenario, che inviti lo studente a rispondere ancora.
 
 Rispondi SOLO con un oggetto JSON valido, senza markdown e senza testo fuori dal JSON, con esattamente queste chiavi:
 {{
@@ -274,14 +355,17 @@ Rispondi SOLO con un oggetto JSON valido, senza markdown e senza testo fuori dal
 """
 
     @staticmethod
-    def text_msg(context: str) -> str:
+    def text_msg(context: str, level: str | None = None) -> str:
         """Prompt to generate a text to do reading exercises."""
+        lvl = Prompts.normalise_level(level)
         return f"""
-*** Learning Context (German A2 Level) ***
+{Prompts.teacher_sentence(lvl)}
+
+*** Learning Context (German {lvl} Level) ***
 {context}
 
 *** TASK ***
-Task: Write a German reading text of about 10 lines written in the style of a graded reader for language learners: light, engaging, and slice-of-life storytelling about everyday situations, using simple, clear sentences at CEFR level A2.
+Task: Write a German reading text of about 10 lines written in the style of a graded reader for language learners: light, engaging, and slice-of-life storytelling about everyday situations, using simple, clear sentences at CEFR level {lvl}.
 
 Output ONLY the result in the exact structure below, with no introductory text, explanations, or extra commentary:
 

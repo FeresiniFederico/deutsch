@@ -77,6 +77,8 @@ class FakeCursor:
                 "status": "idle", "streak": 0, "max_streak": 0,
                 "last_run_date": None,
                 "personal_context": p.get("personal_context"),
+                "last_word_of_day": None,
+                "last_word_of_day_date": None,
             }
         elif s.startswith("UPDATE USERS SET LAST_SEEN_AT"):
             u = db.users[p["chat_id"]]
@@ -89,6 +91,15 @@ class FakeCursor:
         elif s.startswith("SELECT LEVEL_CODE FROM USERS"):
             u = db.users.get(p["chat_id"])
             self.rows = [(u["level"],)] if u else []
+        elif s.startswith("SELECT LAST_WORD_OF_DAY, LAST_WORD_OF_DAY_DATE FROM USERS"):
+            u = db.users.get(p["chat_id"])
+            self.rows = ([(u["last_word_of_day"],
+                           u["last_word_of_day_date"])] if u else [])
+        elif s.startswith("UPDATE USERS SET LAST_WORD_OF_DAY"):
+            u = db.users[p["chat_id"]]
+            u["last_word_of_day"] = p["word"]
+            u["last_word_of_day_date"] = datetime.strptime(
+                p["date_str"], "%Y-%m-%d").date()
         elif s.startswith("SELECT PERSONAL_CONTEXT FROM USERS"):
             u = db.users.get(p["chat_id"])
             self.rows = [(u["personal_context"],)] if u else []
@@ -541,6 +552,31 @@ class TestStartCommand(unittest.TestCase):
         bot = self._dispatch(storage, text="?")
         self.assertIn(555, db.users)
         self.assertTrue(bot.replies)
+
+
+
+class TestLevelAndWordOfDay(unittest.TestCase):
+    def test_get_user_level_from_db_row(self):
+        storage, db = make_storage()
+        storage.ensure_user(111)
+        self.assertEqual(storage.get_user_level(111), "A1")
+        db.users[111]["level"] = "B1"
+        self.assertEqual(storage.get_user_level(111), "B1")
+        # Unknown chat auto-registers, default level A1.
+        self.assertEqual(storage.get_user_level(222), "A1")
+
+    def test_last_word_of_day_roundtrip(self):
+        storage, db = make_storage()
+        storage.ensure_user(111)
+        self.assertIsNone(storage.get_last_word_of_day(111))
+        storage.set_last_word_of_day("der Bahnhof", "2026-12-15", 111)
+        self.assertEqual(
+            storage.get_last_word_of_day(111),
+            ("der Bahnhof", "2026-12-15"),
+        )
+        # Per-user isolation.
+        storage.ensure_user(222)
+        self.assertIsNone(storage.get_last_word_of_day(222))
 
 
 if __name__ == "__main__":

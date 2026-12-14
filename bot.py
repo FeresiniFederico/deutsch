@@ -24,6 +24,7 @@ from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
 from services.telegram_webhook import TelegramWebhook
 from services.admin_logs import parse_logs_command, try_handle_admin_update
+from services.word_of_day import send_word_of_day
 
 # Service instances
 # Storage goes through the StorageService interface: Oracle
@@ -102,13 +103,45 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> 
                     )
                 return
 
-            # 2. Build dynamic prompt (Friday includes summary update instructions)
+            # 2. Build dynamic prompt (Friday includes summary update instructions).
+            # The prompt is framed as certificate-exam preparation
+            # for the user's level from the DB (users.level_code,
+            # fallback A1; Sheets legacy A2). The teacher sentence
+            # is added at prompt assembly, never stored in the
+            # word-list context.
+            try:
+                level = storage_service.get_user_level(target_chat_id)
+            except Exception as e:
+                logger.warning(
+                    "Could not read user level for chat %s: %s",
+                    target_chat_id, e,
+                )
+                level = None
             now = datetime.now(settings.timezone)
             is_friday = (now.weekday() == 4) and is_auto
-            prompt = Prompts.daily_exercise(context=context_text, is_friday=is_friday)
+            prompt = Prompts.daily_exercise(
+                context=context_text, is_friday=is_friday, level=level,
+            )
 
             # 3. Call Gemini
             gemini_reply = gemini_service.generate_content(prompt)
+
+            # 3b. Word of the day: automatic morning run only,
+            # right before the exercise message. Generated after
+            # the exercise so a Gemini failure above cannot leave
+            # a word with no exercise; its own failure never
+            # blocks the exercise (send_word_of_day never raises
+            # and skips if already sent today, e.g. on retry).
+            if is_auto:
+                send_word_of_day(
+                    bot=bot,
+                    chat_id=target_chat_id,
+                    storage=storage_service,
+                    gemini=gemini_service,
+                    context_text=context_text,
+                    level=level,
+                    today_str=today_str,
+                )
 
             # 4. Handle summary marker
             exercise_sent = False
