@@ -24,7 +24,13 @@ The same server mounts ``POST /telegram/webhook`` (see
 balancer's 443 -> 6767 routing carries both the site and
 Telegram updates and port 8080 stays free for certificate
 renewal.
+
+The page is pre-compressed with gzip at startup and served
+with an ETag; the server uses HTTP/1.1 keep-alive and a listen
+backlog of 128 (see the 2026-12-14 stress-test report).
 """
+import gzip
+import hashlib
 import logging
 import os
 import threading
@@ -47,6 +53,25 @@ _TOO_LARGE_BODY = b'{"ok":false}'
 _MAX_WEBHOOK_BODY = 1_000_000
 
 
+class _WebsiteHTTPServer(ThreadingHTTPServer):
+    # socketserver's default listen backlog is 5, which the
+    # 2026-12-14 stress test showed collapsing into queueing at
+    # ~50 concurrent connections. 128 absorbs bursts; handler
+    # threads remain daemon threads.
+    request_queue_size = 128
+
+
+def _accepts_gzip(header: str | None) -> bool:
+    """True if an Accept-Encoding header allows gzip (q != 0)."""
+    if not header:
+        return False
+    for part in header.split(","):
+        coding, _, params = part.strip().partition(";")
+        if coding.strip().lower() in ("gzip", "*"):
+            return "q=0" not in params.replace(" ", "")
+    return False
+
+
 def _make_handler(index_body: bytes, webhook: TelegramWebhook | None = None):
     """Builds a request handler serving ``index_body`` at ``/``.
 
@@ -55,13 +80,29 @@ def _make_handler(index_body: bytes, webhook: TelegramWebhook | None = None):
     plain website, where the path is a plain 404).
     """
 
+    # Compress once at startup: the ~50 KB page becomes ~15 KB,
+    # which triples page throughput through the 10 Mbps load
+    # balancer (stress test, 2026-12-14).
+    index_gzip_body = gzip.compress(index_body, compresslevel=9, mtime=0)
+    index_etag = '"' + hashlib.sha256(index_body).hexdigest()[:32] + '"'
+
     class WebsiteHandler(BaseHTTPRequestHandler):
+        # HTTP/1.1 keep-alive avoids a fresh TCP/TLS connection per
+        # request; every response carries Content-Length, so this
+        # is safe. The timeout stops idle/slow clients holding a
+        # handler thread forever.
+        protocol_version = "HTTP/1.1"
+        timeout = 10
+
         def _respond(self, status: int, body: bytes, content_type: str,
-                     cache_control: str, send_body: bool = True) -> None:
+                     cache_control: str, send_body: bool = True,
+                     extra_headers: dict | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache_control)
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             if send_body:
                 self.wfile.write(body)
@@ -69,10 +110,23 @@ def _make_handler(index_body: bytes, webhook: TelegramWebhook | None = None):
         def _serve(self, send_body: bool) -> None:
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                body = index_body
+                if self.headers.get("If-None-Match") == index_etag:
+                    self._respond(304, b"", "text/html; charset=utf-8",
+                                  "public, max-age=300", send_body=False,
+                                  extra_headers={"ETag": index_etag,
+                                                 "Vary": "Accept-Encoding"})
+                    return
+                gzipped = _accepts_gzip(self.headers.get("Accept-Encoding"))
+                body = index_gzip_body if gzipped else index_body
                 content_type = "text/html; charset=utf-8"
                 cache_control = "public, max-age=300"
                 status = 200
+                extra = {"ETag": index_etag, "Vary": "Accept-Encoding"}
+                if gzipped:
+                    extra["Content-Encoding"] = "gzip"
+                self._respond(status, body, content_type, cache_control,
+                              send_body, extra_headers=extra)
+                return
             elif path == "/healthz":
                 body = _HEALTH_BODY
                 content_type = "text/plain; charset=utf-8"
@@ -135,7 +189,7 @@ def create_website_server(
     """
     path = Path(index_path) if index_path is not None else INDEX_PATH
     index_body = path.read_bytes()
-    server = ThreadingHTTPServer((host, port), _make_handler(index_body, webhook))
+    server = _WebsiteHTTPServer((host, port), _make_handler(index_body, webhook))
     server.daemon_threads = True
     return server
 
