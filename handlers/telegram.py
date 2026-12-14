@@ -52,7 +52,7 @@ SUPPORTED_INPUTS = (
     ("/start", "Registrati (piano gratuito) e mostra il benvenuto"),
     ("?", "Mostra questo elenco dei comandi disponibili"),
     ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
-    ("word", "Una nuova parola tedesca fuori dal contesto, con etimologia ed esempi"),
+    ("word", "Una parola tedesca a caso per il tuo livello, con etimologia ed esempi"),
     ("audio", "Genera l'audio dell'esercizio del giorno"),
     ("context", "Mostra il contesto attuale di apprendimento"),
     ("streak", "Mostra la tua streak di giorni consecutivi"),
@@ -254,31 +254,19 @@ def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageSer
 
 
 def handle_word_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'word': one NEW German word, not in the context.
+    """Handles 'word': one random German word for the DB level.
 
-    Gemini picks a word appropriate for the user's DB level,
-    excluding the merged context lists and the last word sent;
-    the explanation carries translation, etymology, derivations
+    Any word is fine, in the learning context or not. The
+    explanation carries translation, etymology, derivations
     and examples. Repeatable. A failure always replies with a
     retry message — a manual command must never stay silent.
     """
     try:
-        try:
-            context_text = storage.get_context(chat_id)
-        except Exception as e:
-            # The context is only the exclusion list here; a
-            # storage failure must not block teaching a word.
-            logger.warning(
-                "Could not read context for word command, chat %s: %s",
-                chat_id, e,
-            )
-            context_text = ""
         sent = send_manual_word(
             bot=bot,
             chat_id=chat_id,
             storage=storage,
             gemini=gemini,
-            context_text=context_text,
             level=_user_level(storage, chat_id),
         )
         if not sent:

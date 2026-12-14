@@ -1,14 +1,14 @@
 """
 "Word of the day" (parola del giorno) and the ``word`` command.
 
-Both paths teach a completely NEW German word — one that is
-NOT in the user's learning context. Gemini picks a word
-appropriate for the user's certificate level (from the DB),
-given the merged context word lists (common level list +
-personal blob) as an exclusion list; the pick is validated
-against the context here and retried once on a collision.
-Gemini then writes the Italian explanation: translation,
-etymology, derivations/word family and examples.
+Both paths teach one random German word appropriate for the
+user's certificate level (from the DB). It does not matter
+whether the word is already in the learning context or not —
+any random word is fine, so there is no exclusion list, no
+collision check and no retry. Gemini picks the word (asked
+only not to repeat the last word sent), then writes the
+Italian explanation: translation, etymology, derivations/
+word family and examples.
 
 - Morning: every automatic run, right before the daily
   exercise, ``send_word_of_day`` sends it. Failure policy: it
@@ -16,16 +16,15 @@ etymology, derivations/word family and examples.
   skipped. Manual "ancora" does not send it.
 - Manual: the ``word`` / ``/word`` command calls
   ``send_manual_word``; it can be repeated, each time teaching
-  another new word. Failure returns False so the handler can
-  reply with a retry message (a manual command must answer).
+  another word. Failure returns False so the handler can reply
+  with a retry message (a manual command must answer).
 
 Tracking (storage interface ``get/set_last_word_of_day`` +
 ``set_last_word``): the morning word and its date are stored
-per user, so it does not repeat on consecutive days and a
-morning-task retry does not send a second word. A manual word
-updates only the stored word value, never the date, so it
-cannot mark the morning word as already sent — but the next
-pick (manual or morning) excludes it.
+per user, so a morning-task retry does not send a second word
+and the next pick avoids repeating the last one. A manual
+word updates only the stored word value, never the date, so
+it cannot mark the morning word as already sent.
 """
 import json
 import logging
@@ -34,68 +33,6 @@ import re
 from prompts.templates import Prompts
 
 logger = logging.getLogger(__name__)
-
-# Separators seen in the word lists: the DB lists and Federico's
-# personal list use "=", the built-in fallback lists use "—".
-_SEPARATORS = ("=", "—", "–")
-
-# Tokens that never identify a word on their own; excluded from
-# the collision check so e.g. "sich freuen auf" collides on
-# "freuen", not on "sich"/"auf".
-_STOP_TOKENS = {
-    "der", "die", "das", "den", "dem", "des", "ein", "eine",
-    "sich", "auf", "an", "in", "im", "zu", "zur", "zum", "von",
-    "mit", "für", "über", "nach", "bei", "aus", "vor", "um",
-}
-
-
-def parse_word_entries(context: str) -> list[tuple[str, str]]:
-    """Parses ``German = Italian`` lines from a word-list string.
-
-    Returns de-duplicated (german, italian) pairs in list order.
-    Headers ("Parole A1:", "Parole personali:"), blank lines and
-    lines without a separator are skipped. A leading "- "/"• "
-    bullet is stripped. Grammar notes in parentheses stay part
-    of the entry text, exactly as written in the list.
-    """
-    entries: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for raw_line in (context or "").splitlines():
-        line = raw_line.strip().lstrip("-•* ").strip()
-        if not line:
-            continue
-        german = italian = ""
-        for sep in _SEPARATORS:
-            if sep in line:
-                german, _, italian = line.partition(sep)
-                break
-        german, italian = german.strip(), italian.strip()
-        if not german or not italian:
-            continue
-        # Section headers have no translation; a trailing colon
-        # on the German side means this was a heading, not a word.
-        if german.endswith(":"):
-            continue
-        key = german.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        entries.append((german, italian))
-    return entries
-
-
-def _word_tokens(german: str) -> set[str]:
-    """Identifying tokens of a German entry, for collision checks.
-
-    Parenthetical grammar notes are dropped ("hinzufügen (fügt
-    hinzu)" -> {"hinzufügen"}); articles/reflexive/prepositions
-    are dropped ("sich freuen auf" -> {"freuen"}). A pick
-    collides with the context when any of its tokens is a token
-    of a context entry.
-    """
-    without_notes = re.sub(r"\([^)]*\)", " ", german or "")
-    tokens = re.findall(r"[A-Za-zÄÖÜäöüß]+", without_notes.lower())
-    return {t for t in tokens if t not in _STOP_TOKENS}
 
 
 def _parse_pick(reply: str) -> tuple[str, str] | None:
@@ -111,63 +48,33 @@ def _parse_pick(reply: str) -> tuple[str, str] | None:
         return None
     german = str(data.get("german") or "").strip()
     italian = str(data.get("italian") or "").strip()
-    if not german or not italian or not _word_tokens(german):
+    if not german or not italian:
         return None
     return german, italian
 
 
-def generate_new_word_message(
+def generate_word_message(
     gemini,
-    context_text: str,
     level: str | None,
-    exclude_word: str | None = None,
+    avoid_word: str | None = None,
     title: str = "Parola del giorno",
 ) -> tuple[str, str]:
-    """Picks a new word and generates its explanation message.
+    """Picks a random word and generates its explanation.
 
-    Returns (german, message). Raises on Gemini failure, empty
-    replies, or a pick that still collides with the context
-    after one retry — callers decide the failure policy
+    Returns (german, message). Raises on Gemini failure or
+    empty/unusable replies — callers decide the failure policy
     (morning: skip silently; manual command: error reply).
     """
-    entries = parse_word_entries(context_text)
-    excluded_tokens: set[str] = set()
-    for german, _italian in entries:
-        excluded_tokens |= _word_tokens(german)
-    if exclude_word:
-        excluded_tokens |= _word_tokens(exclude_word)
-    excluded_list = [german for german, _ in entries]
-    if exclude_word:
-        excluded_list.append(exclude_word)
+    pick = _parse_pick(gemini.generate_content(
+        Prompts.new_word_pick(level=level, avoid_word=avoid_word)
+    ))
+    if pick is None:
+        raise ValueError("Gemini returned no usable word pick")
+    german, italian = pick
 
-    chosen: tuple[str, str] | None = None
-    for attempt in (1, 2):
-        prompt = Prompts.new_word_pick(
-            level=level, excluded_words=excluded_list,
-        )
-        pick = _parse_pick(gemini.generate_content(prompt))
-        if pick is None:
-            raise ValueError("Gemini returned no usable word pick")
-        if not (_word_tokens(pick[0]) & excluded_tokens):
-            chosen = pick
-            break
-        logger.warning(
-            "Word pick %r already in learning context "
-            "(attempt %d); %s.", pick[0], attempt,
-            "retrying" if attempt == 1 else "giving up",
-        )
-        excluded_list.append(pick[0])
-        excluded_tokens |= _word_tokens(pick[0])
-    if chosen is None:
-        raise ValueError(
-            "Gemini kept picking words already in the context"
-        )
-    german, italian = chosen
-
-    prompt = Prompts.word_of_day(
+    reply = gemini.generate_content(Prompts.word_of_day(
         german=german, italian=italian, level=level, title=title,
-    )
-    reply = gemini.generate_content(prompt)
+    ))
     if not reply or not reply.strip():
         raise ValueError("Gemini returned empty word explanation")
     return german, reply.strip()
@@ -201,17 +108,13 @@ def send_word_of_day(
     chat_id,
     storage,
     gemini,
-    context_text: str,
     level: str | None,
     today_str: str,
-    rng=None,
 ) -> bool:
     """Sends the morning word of the day; True when sent.
 
-    ``rng`` is accepted for backward compatibility and ignored:
-    the word is now picked by Gemini as a new word outside the
-    context, not sampled from it. Never raises: every failure
-    logs and returns False so the exercise still goes out.
+    Never raises: every failure logs and returns False so the
+    exercise still goes out.
     """
     try:
         last = _last_word(storage, chat_id)
@@ -225,9 +128,9 @@ def send_word_of_day(
             )
             return False
 
-        german, reply = generate_new_word_message(
-            gemini, context_text, level,
-            exclude_word=last[0] if last else None,
+        german, reply = generate_word_message(
+            gemini, level,
+            avoid_word=last[0] if last else None,
             title="Parola del giorno",
         )
         _send_reply(bot, chat_id, reply)
@@ -256,22 +159,21 @@ def send_manual_word(
     chat_id,
     storage,
     gemini,
-    context_text: str,
     level: str | None,
 ) -> bool:
-    """Sends one new word for the ``word`` command; True when sent.
+    """Sends one random word for the ``word`` command.
 
-    Repeatable: each call teaches another new word, excluding
-    the context and the last word sent (morning or manual).
-    Records the word value only — never the morning date — so
-    it cannot suppress tomorrow's/today's morning word. Never
-    raises; False lets the handler reply with a retry message.
+    Repeatable: each call teaches another word, avoiding only
+    the last word sent (morning or manual). Records the word
+    value only — never the morning date — so it cannot
+    suppress the morning word. Never raises; False lets the
+    handler reply with a retry message.
     """
     try:
         last = _last_word(storage, chat_id)
-        german, reply = generate_new_word_message(
-            gemini, context_text, level,
-            exclude_word=last[0] if last else None,
+        german, reply = generate_word_message(
+            gemini, level,
+            avoid_word=last[0] if last else None,
             title="Nuova parola",
         )
         _send_reply(bot, chat_id, reply)
@@ -283,7 +185,7 @@ def send_manual_word(
                 chat_id, e,
             )
         logger.info(
-            "Manual new word sent for chat %s: %s", chat_id, german,
+            "Manual word sent for chat %s: %s", chat_id, german,
         )
         return True
     except Exception as e:

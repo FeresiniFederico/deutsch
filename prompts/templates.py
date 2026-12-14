@@ -46,31 +46,30 @@ class Prompts:
 
     @staticmethod
     def new_word_pick(level: str | None,
-                      excluded_words: list[str]) -> str:
-        """Prompt asking Gemini to pick a NEW German word.
+                      avoid_word: str | None = None) -> str:
+        """Prompt asking Gemini to pick a random German word.
 
-        The word must be appropriate for the user's certificate
-        level and must NOT already be in the learning context:
-        the context word list is passed as an exclusion list.
-        Gemini answers JSON only; services/word_of_day.py parses
-        it, validates the pick against the context, and retries
-        once on a collision.
+        Any word appropriate for the user's certificate level
+        is fine — it does not matter whether it is already in
+        the learning context or not, so there is no exclusion
+        list and no collision check. ``avoid_word`` only asks
+        not to repeat the last word sent. Gemini answers JSON
+        only; services/word_of_day.py parses it.
         """
         lvl = Prompts.normalise_level(level)
-        excluded = "\n".join(f"- {word}" for word in excluded_words)
+        avoid = (
+            f"\nEvita solo di ripetere l'ultima parola già "
+            f"proposta: {avoid_word}."
+            if avoid_word else ""
+        )
         return f"""
 {Prompts.teacher_sentence(lvl)}
 
-*** Scelta di una parola nuova ***
-Scegli UNA parola tedesca completamente nuova per lo studente:
-- adatta al livello {lvl} dell'esame di certificazione;
-- utile nella vita quotidiana in un paese di lingua tedesca;
-- NON presente nell'elenco di esclusione qui sotto (parole che
-  lo studente conosce già dal suo contesto di apprendimento),
-  nemmeno come parte di un'espressione o con articolo diverso.
-
-*** Elenco di esclusione (parole già note) ***
-{excluded or "(nessuna parola da escludere)"}
+*** Scelta di una parola ***
+Scegli UNA parola tedesca a caso per lo studente, adatta al
+livello {lvl} dell'esame di certificazione e utile nella vita
+quotidiana in un paese di lingua tedesca. Non importa se la
+parola è già nel suo contesto di apprendimento o è nuova.{avoid}
 
 Rispondi SOLO con un oggetto JSON valido, senza markdown e
 senza testo fuori dal JSON, con esattamente queste chiavi:
@@ -83,7 +82,7 @@ senza testo fuori dal JSON, con esattamente queste chiavi:
     @staticmethod
     def word_of_day(german: str, italian: str, level: str | None,
                     title: str = "Parola del giorno") -> str:
-        """Prompt explaining one (new) German word in Italian.
+        """Prompt explaining one German word in Italian.
 
         Used for the morning word of the day and for the manual
         ``word`` command (title "Nuova parola").

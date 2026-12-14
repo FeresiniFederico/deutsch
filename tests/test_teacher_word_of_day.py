@@ -17,8 +17,7 @@ import unittest
 
 from prompts import Prompts
 from services.word_of_day import (
-    generate_new_word_message,
-    parse_word_entries,
+    generate_word_message,
     send_manual_word,
     send_word_of_day,
 )
@@ -83,22 +82,6 @@ class TestTeacherSentence(unittest.TestCase):
         self.assertNotIn("insegnante", between)
 
 
-class TestParseWordEntries(unittest.TestCase):
-    def test_parses_equals_and_dash_dedupes_skips_headers(self):
-        entries = parse_word_entries(CONTEXT)
-        self.assertEqual(entries, [
-            ("der Bahnhof", "la stazione"),
-            ("hinzufügen (fügt hinzu)",
-             "aggiungere (Verbo separabile)"),
-            ("die Krankenkasse", "la cassa malati"),
-            ("treu", "fedele"),
-        ])
-
-    def test_empty_context_no_entries(self):
-        self.assertEqual(parse_word_entries(""), [])
-        self.assertEqual(parse_word_entries(None), [])
-
-
 def make_storage(last=None):
     storage = MagicMock()
     storage.get_last_word_of_day.return_value = last
@@ -116,12 +99,12 @@ def gemini_picking(picks, explanation="🌅 <b>Parola</b> testo"):
 
 
 class TestSendWordOfDay(unittest.TestCase):
-    def test_sends_new_word_not_in_context_and_records(self):
+    def test_sends_random_word_and_records(self):
         bot = MagicMock()
         gemini = gemini_picking([("der Schmetterling", "la farfalla")])
         storage = make_storage()
         ok = send_word_of_day(
-            bot, 123, storage, gemini, CONTEXT, "A2", "2026-12-15",
+            bot, 123, storage, gemini, "A2", "2026-12-15",
         )
         self.assertTrue(ok)
         bot.send_message.assert_called_once()
@@ -131,55 +114,35 @@ class TestSendWordOfDay(unittest.TestCase):
         )
         pick_prompt = gemini.generate_content.call_args_list[0].args[0]
         self.assertIn("esame di certificazione di livello A2", pick_prompt)
-        # Context words are the exclusion list.
-        self.assertIn("der Bahnhof", pick_prompt)
-        self.assertIn("treu", pick_prompt)
+        # No exclusion list: any random word is fine.
+        self.assertNotIn("der Bahnhof", pick_prompt)
         explain_prompt = gemini.generate_content.call_args_list[1].args[0]
         self.assertIn("der Schmetterling", explain_prompt)
         self.assertIn("Etimologia", explain_prompt)
         storage.set_last_word_of_day.assert_called_once_with(
             "der Schmetterling", "2026-12-15", 123,
         )
-        self.assertNotIn(
-            "der Schmetterling",
-            [e[0] for e in parse_word_entries(CONTEXT)],
-        )
 
-    def test_collision_with_context_retries_once(self):
+    def test_word_already_in_context_is_fine_no_retry(self):
         bot = MagicMock()
-        # First pick is in the context (article differs), second new.
-        gemini = gemini_picking([
-            ("Bahnhof", "la stazione"),
-            ("die Wolke", "la nuvola"),
-        ])
+        # Pick is in the context: accepted as-is, one pick call.
+        gemini = gemini_picking([("der Bahnhof", "la stazione")])
         storage = make_storage()
         ok = send_word_of_day(
-            bot, 123, storage, gemini, CONTEXT, "A1", "2026-12-15",
+            bot, 123, storage, gemini, "A1", "2026-12-15",
         )
         self.assertTrue(ok)
-        self.assertEqual(gemini.generate_content.call_count, 3)
+        self.assertEqual(gemini.generate_content.call_count, 2)
         storage.set_last_word_of_day.assert_called_once_with(
-            "die Wolke", "2026-12-15", 123,
+            "der Bahnhof", "2026-12-15", 123,
         )
-
-    def test_repeated_collision_gives_up_without_sending(self):
-        bot = MagicMock()
-        gemini = gemini_picking([
-            ("treu", "fedele"), ("die Krankenkasse", "la cassa malati"),
-        ])
-        ok = send_word_of_day(
-            bot, 123, make_storage(), gemini, CONTEXT, "A1",
-            "2026-12-15",
-        )
-        self.assertFalse(ok)
-        bot.send_message.assert_not_called()
 
     def test_yesterdays_word_excluded(self):
         bot = MagicMock()
         gemini = gemini_picking([("die Wolke", "la nuvola")])
         storage = make_storage(last=("der Regenbogen", "2026-12-14"))
         ok = send_word_of_day(
-            bot, 123, storage, gemini, CONTEXT, "A1", "2026-12-15",
+            bot, 123, storage, gemini, "A1", "2026-12-15",
         )
         self.assertTrue(ok)
         pick_prompt = gemini.generate_content.call_args_list[0].args[0]
@@ -189,7 +152,7 @@ class TestSendWordOfDay(unittest.TestCase):
         bot, gemini = MagicMock(), MagicMock()
         storage = make_storage(last=("treu", "2026-12-15"))
         ok = send_word_of_day(
-            bot, 123, storage, gemini, CONTEXT, "A1", "2026-12-15",
+            bot, 123, storage, gemini, "A1", "2026-12-15",
         )
         self.assertFalse(ok)
         gemini.generate_content.assert_not_called()
@@ -199,7 +162,7 @@ class TestSendWordOfDay(unittest.TestCase):
         bot, gemini = MagicMock(), MagicMock()
         gemini.generate_content.side_effect = RuntimeError("quota")
         ok = send_word_of_day(
-            bot, 123, make_storage(), gemini, CONTEXT, "A1",
+            bot, 123, make_storage(), gemini, "A1",
             "2026-12-15",
         )
         self.assertFalse(ok)
@@ -211,31 +174,31 @@ class TestSendWordOfDay(unittest.TestCase):
             [("die Wolke", "la nuvola")], explanation="  ",
         )
         ok = send_word_of_day(
-            bot, 123, make_storage(), gemini, CONTEXT, "A1",
+            bot, 123, make_storage(), gemini, "A1",
             "2026-12-15",
         )
         self.assertFalse(ok)
         bot.send_message.assert_not_called()
 
-    def test_empty_context_still_teaches_new_word(self):
+    def test_teaches_word_without_context(self):
         bot = MagicMock()
         gemini = gemini_picking([("die Wolke", "la nuvola")])
         ok = send_word_of_day(
-            bot, 123, make_storage(), gemini, "", "A1", "2026-12-15",
+            bot, 123, make_storage(), gemini, "A1", "2026-12-15",
         )
         self.assertTrue(ok)
         bot.send_message.assert_called_once()
 
 
 class TestManualWord(unittest.TestCase):
-    def test_manual_word_new_not_in_context_records_value_only(self):
+    def test_manual_word_records_value_only(self):
         bot = MagicMock()
         gemini = gemini_picking(
             [("der Schmetterling", "la farfalla")],
             explanation="✨ <b>Nuova parola</b> testo",
         )
         storage = make_storage(last=("die Wolke", "2026-12-15"))
-        ok = send_manual_word(bot, 123, storage, gemini, CONTEXT, "B1")
+        ok = send_manual_word(bot, 123, storage, gemini, "B1")
         self.assertTrue(ok)
         bot.send_message.assert_called_once()
         explain_prompt = gemini.generate_content.call_args_list[1].args[0]
@@ -254,7 +217,7 @@ class TestManualWord(unittest.TestCase):
         storage = make_storage(last=("die Wolke", "2026-12-14"))
         gemini = gemini_picking([("der Blitz", "il fulmine")])
         self.assertTrue(
-            send_manual_word(bot, 123, storage, gemini, CONTEXT, "A1")
+            send_manual_word(bot, 123, storage, gemini, "A1")
         )
         pick_prompt = gemini.generate_content.call_args_list[0].args[0]
         self.assertIn("die Wolke", pick_prompt)
@@ -263,7 +226,7 @@ class TestManualWord(unittest.TestCase):
         bot, gemini = MagicMock(), MagicMock()
         gemini.generate_content.side_effect = RuntimeError("quota")
         ok = send_manual_word(
-            bot, 123, make_storage(), gemini, CONTEXT, "A1",
+            bot, 123, make_storage(), gemini, "A1",
         )
         self.assertFalse(ok)
         bot.send_message.assert_not_called()
@@ -272,7 +235,7 @@ class TestManualWord(unittest.TestCase):
         gemini = MagicMock()
         gemini.generate_content.return_value = "nessun json"
         with self.assertRaises(ValueError):
-            generate_new_word_message(gemini, CONTEXT, "A1")
+            generate_word_message(gemini, "A1")
 
 
 class TestWordCommandRouting(unittest.TestCase):
@@ -313,7 +276,7 @@ class TestWordCommandRouting(unittest.TestCase):
             handler(message)
         return bot, storage, gemini
 
-    def test_word_command_sends_new_word(self):
+    def test_word_command_sends_word(self):
         bot, storage, _gemini = self._dispatch("word")
         texts = [c.args[1] for c in bot.send_message.call_args_list
                  if len(c.args) > 1]
@@ -367,7 +330,7 @@ class TestMorningTaskOrder(unittest.TestCase):
         gemini.generate_content.side_effect = (
             lambda prompt: (
                 '{"german": "die Wolke", "italian": "la nuvola"}'
-                if "Scelta di una parola nuova" in prompt
+                if "Scelta di una parola" in prompt
                 else "PAROLA DEL GIORNO TESTO"
                 if "Parola del giorno" in prompt
                 else "ESERCIZIO TESTO"
