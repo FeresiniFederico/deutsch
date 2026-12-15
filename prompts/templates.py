@@ -88,8 +88,15 @@ senza testo fuori dal JSON, con esattamente queste chiavi:
         ``word`` command (title "Nuova parola").
         """
         lvl = Prompts.normalise_level(level)
+        framing = (
+            Prompts.teacher_sentence(lvl) if level else
+            "Sei un insegnante di tedesco per studenti italiani. "
+            "La parola è condivisa da studenti di ogni livello: "
+            "spiegala in modo semplice e chiaro."
+        )
+        example_level = lvl if level else "semplice"
         return f"""
-{Prompts.teacher_sentence(lvl)}
+{framing}
 
 *** {title} ***
 Parola tedesca: {german}
@@ -103,7 +110,7 @@ con esattamente questa struttura e nient'altro:
 📜 <b>Etimologia:</b> origine della parola in 2-3 frasi: da dove viene, come si è formata, eventuali radici o parole imparentate in altre lingue.
 🌱 <b>Derivati e famiglia di parole:</b> 3-5 parole derivate o composte con la traduzione italiana.
 💬 <b>Esempi:</b>
-1. Frase in tedesco semplice (livello {lvl}) — traduzione italiana.
+1. Frase in tedesco semplice (livello {example_level}) — traduzione italiana.
 2. Seconda frase in tedesco — traduzione italiana.
 3. Terza frase in tedesco — traduzione italiana.
 
@@ -113,6 +120,45 @@ Regole:
 - Escapa <, > e & nel testo normale come &lt; &gt; &amp;.
 - Sii preciso sull'etimologia: se un'origine è incerta, dillo invece di inventarla.
 - Massimo circa 250 parole.
+"""
+
+
+    @staticmethod
+    def word_pool(count: int = 20) -> str:
+        """One batch prompt generating the shared daily word pool.
+
+        The pool is level-independent and shared by every user
+        (Federico, 2026-12-16): a midnight job generates
+        ``count`` words once, each user walks the pool with a
+        per-user index. One Gemini call instead of two calls
+        per user per word. Gemini answers a JSON array only;
+        services/word_of_day.py parses/validates it.
+        """
+        return f"""
+Sei un insegnante di tedesco per studenti italiani di ogni
+livello.
+
+*** Pool giornaliero di parole ***
+Scegli {count} parole tedesche DIVERSE tra loro, utili nella
+vita quotidiana in un paese di lingua tedesca. Mescola
+sostantivi, verbi, aggettivi ed espressioni comuni. Le parole
+sono condivise da studenti di ogni livello: niente termini
+rari o specialistici.
+
+Rispondi SOLO con un array JSON valido di esattamente {count}
+oggetti, senza markdown e senza testo fuori dal JSON. Ogni
+oggetto ha esattamente queste chiavi:
+{{
+  "german": "La parola tedesca (con articolo der/die/das se è un sostantivo, infinito se è un verbo)",
+  "italian": "Traduzione italiana breve",
+  "message": "La spiegazione completa per Telegram HTML, con esattamente questa struttura:\n🌅 <b>Parola del giorno: PAROLA</b>\n🇮🇹 <b>Significato:</b> traduzione (articolo e plurale se sostantivo, forme principali se verbo)\n📜 <b>Etimologia:</b> origine in 1-2 frasi; se incerta, dillo invece di inventarla.\n🌱 <b>Derivati e famiglia di parole:</b> 3 parole derivate o composte con traduzione italiana.\n💬 <b>Esempi:</b>\n1. Frase tedesca semplice — traduzione italiana.\n2. Seconda frase tedesca — traduzione italiana."
+}}
+
+Regole per "message":
+- Spiegazioni in italiano, esempi in tedesco con traduzione.
+- Usa SOLO tag HTML supportati da Telegram (<b>, <i>); niente Markdown.
+- Escapa <, > e & nel testo normale come &lt; &gt; &amp;.
+- Massimo circa 130 parole per messaggio.
 """
 
     @staticmethod
@@ -171,13 +217,14 @@ Write a short, coherent paragraph in Italian (approximately 4 sentences) for me 
   `[...] Italian word (German Translation) [...]`
 German translation of verbs must be in the Infinitiv form, and adjectives and nouns neither konjugated, nor declinated.
 - **Sentence Structure:** Use complex sentences with subordinate clauses and apply the grammar rules listed in the Learning Context.
-- **Output Rule:** Provide ONLY the Italian exercise text. Do NOT include the full German translation.
+- **Output Rule (strict):** Reply with ONLY and EXCLUSIVELY the Italian text to translate (with the German equivalents in parentheses as specified above). No title, no header, no introduction, no greeting, no "Ecco l'esercizio", no explanation before or after, no markdown headings or code fences. The very first character of your reply must be the first character of the exercise text. Do NOT include the full German translation.
 """
         if not is_friday:
             return base_prompt
 
         friday_extension = f"""
 *** Friday Expansion (New Material) ***
+On Friday only, the Output Rule above is extended: after the Italian text, add exactly the two items below (still no title, header or introduction anywhere).
 1. **Additional Sentences:** Provide 2 extra sentences in German for me to translate into Italian. These sentences must introduce new vocabulary and verbs, not yet present in the Learning Context.
 2. **Brief Explanations:** Right after each German sentence, add a concise explanation in Italian covering the new words and grammar rules introduced in that sentence.
 

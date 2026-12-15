@@ -1,14 +1,18 @@
 """
 "Word of the day" (parola del giorno) and the ``word`` command.
 
-Both paths teach one random German word appropriate for the
-user's certificate level (from the DB). It does not matter
-whether the word is already in the learning context or not —
-any random word is fine, so there is no exclusion list, no
-collision check and no retry. Gemini picks the word (asked
-only not to repeat the last word sent), then writes the
-Italian explanation: translation, etymology, derivations/
-word family and examples.
+Since 2026-12-16 the words come from a shared daily pool
+(Federico): a midnight job generates 20 different words once
+-- level-independent, same for everyone -- and stores them in
+``word_of_day_pool``. Each user walks the pool with
+``users.word_of_day_index`` (1..20, wrapping): every ask
+(morning word or manual ``word``) increments the index and
+serves the next pre-generated entry, so a day costs one batch
+Gemini call total instead of two calls per user per word.
+The on-demand single-word generation below remains the
+fallback when the pool is missing/stale or the backend has
+no pool (Sheets rollback), so a word request never fails
+silently just because the midnight job did not run.
 
 - Morning: every automatic run, right before the daily
   exercise. The word is generated with the exercise
@@ -32,6 +36,7 @@ it cannot mark the morning word as already sent.
 """
 import json
 import logging
+from datetime import date
 import re
 
 from prompts.templates import Prompts
@@ -83,6 +88,129 @@ def generate_word_message(
         raise ValueError("Gemini returned empty word explanation")
     return german, reply.strip()
 
+
+
+POOL_SIZE = 20
+
+
+def _parse_pool(reply: str) -> list[dict]:
+    """Parses Gemini's JSON word-pool array; [] when unusable.
+
+    Keeps entries with a word and a message, de-duplicated by
+    German word (case-insensitive), in reply order.
+    """
+    if not reply:
+        return []
+    match = re.search(r"\[.*\]", reply, re.DOTALL)
+    if not match:
+        return []
+    try:
+        data = json.loads(match.group(0))
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    entries, seen = [], set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        german = str(item.get("german") or "").strip()
+        message = str(item.get("message") or "").strip()
+        if not german or not message:
+            continue
+        key = german.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append({"word": german, "message": message})
+    return entries
+
+
+def generate_word_pool(gemini, count: int = POOL_SIZE) -> list[dict]:
+    """Generates ``count`` pool entries; one batch Gemini call.
+
+    Validates count/uniqueness; a short or duplicated batch is
+    topped up with individual generations (level-independent)
+    until ``count`` distinct words exist. Raises when Gemini
+    fails outright -- callers keep yesterday's behaviour
+    (single-word fallback) instead of storing a broken pool.
+    """
+    entries = _parse_pool(
+        gemini.generate_content(Prompts.word_pool(count))
+    )[:count]
+    seen = {e["word"].lower() for e in entries}
+    attempts = 0
+    while len(entries) < count and attempts < count:
+        attempts += 1
+        german, message = generate_word_message(
+            gemini, None,
+            avoid_word=", ".join(sorted(seen)) or None,
+            title="Parola del giorno",
+        )
+        if german.lower() in seen:
+            continue
+        seen.add(german.lower())
+        entries.append({"word": german, "message": message})
+    if len(entries) < count:
+        raise ValueError(
+            f"Word pool generation produced {len(entries)}/"
+            f"{count} distinct words"
+        )
+    return entries
+
+
+def ensure_word_pool(storage, gemini, today_str: str) -> bool:
+    """Makes sure today's pool exists; True when ready.
+
+    No-op True when a full pool is already stored. Generates
+    and stores it otherwise (midnight job, startup catch-up,
+    or first ask of the day). Never raises: False lets the
+    caller fall back to single-word generation.
+    """
+    if getattr(storage, "supports_word_pool", False) is not True:
+        return False
+    try:
+        existing = storage.get_word_pool(today_str)
+        if len(existing) >= POOL_SIZE:
+            return True
+        entries = generate_word_pool(gemini, POOL_SIZE)
+        storage.save_word_pool(today_str, entries)
+        logger.info(
+            "Word pool for %s generated and stored (%d words).",
+            today_str, len(entries),
+        )
+        return True
+    except Exception as e:
+        logger.warning(
+            "Word pool ensure failed for %s (single-word "
+            "fallback applies): %s", today_str, e,
+        )
+        return False
+
+
+def take_pool_word(storage, gemini, chat_id, today_str: str):
+    """Next pool entry for this user; (word, message) or None.
+
+    Increments the user's index (wrapping 1..20). Ensures the
+    pool first when today's is missing/stale. None means the
+    caller should use the single-word fallback.
+    """
+    if getattr(storage, "supports_word_pool", False) is not True:
+        return None
+    try:
+        entry = storage.take_next_pool_word(chat_id, today_str)
+        if entry is None:
+            if not ensure_word_pool(storage, gemini, today_str):
+                return None
+            entry = storage.take_next_pool_word(chat_id, today_str)
+        if entry and str(entry.get("message") or "").strip():
+            return entry["word"], entry["message"].strip()
+    except Exception as e:
+        logger.warning(
+            "Word pool take failed for chat %s (single-word "
+            "fallback applies): %s", chat_id, e,
+        )
+    return None
 
 def _send_reply(bot, chat_id, reply: str) -> None:
     """Sends the explanation; plain-text fallback on bad HTML."""
@@ -144,11 +272,15 @@ def send_word_of_day(
             )
             return False
 
-        german, reply = generate_word_message(
-            gemini, level,
-            avoid_word=last[0] if last else None,
-            title="Parola del giorno",
-        )
+        pooled = take_pool_word(storage, gemini, chat_id, today_str)
+        if pooled is not None:
+            german, reply = pooled
+        else:
+            german, reply = generate_word_message(
+                gemini, level,
+                avoid_word=last[0] if last else None,
+                title="Parola del giorno",
+            )
         _send_reply(bot, chat_id, reply)
 
         try:
@@ -175,7 +307,8 @@ def send_manual_word(
     chat_id,
     storage,
     gemini,
-    level: str | None,
+    level: str | None = None,
+    today_str: str | None = None,
 ) -> bool:
     """Sends one random word for the ``word`` command.
 
@@ -186,12 +319,19 @@ def send_manual_word(
     handler reply with a retry message.
     """
     try:
-        last = _last_word(storage, chat_id)
-        german, reply = generate_word_message(
-            gemini, level,
-            avoid_word=last[0] if last else None,
-            title="Nuova parola",
+        pooled = take_pool_word(
+            storage, gemini, chat_id,
+            today_str or date.today().isoformat(),
         )
+        if pooled is not None:
+            german, reply = pooled
+        else:
+            last = _last_word(storage, chat_id)
+            german, reply = generate_word_message(
+                gemini, level,
+                avoid_word=last[0] if last else None,
+                title="Nuova parola",
+            )
         _send_reply(bot, chat_id, reply)
         try:
             storage.set_last_word(german, chat_id)

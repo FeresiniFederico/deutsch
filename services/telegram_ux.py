@@ -551,13 +551,16 @@ _LESSON_PLAIN = (
 
 
 def lesson_buttons() -> InlineKeyboardMarkup:
+    """Lesson card buttons: only Quiz (Federico, 2026-12-16).
+
+    The lesson prototype leads into the exercise series; the
+    daily-exercise entry point lives on the home keyboard and
+    progress card, not here.
+    """
     markup = InlineKeyboardMarkup()
     markup.row(
         InlineKeyboardButton(
             "🎯 Quiz", callback_data=f"{PROGRESS_CALLBACK_PREFIX}quiz",
-        ),
-        InlineKeyboardButton(
-            "✏️ Esercizio", callback_data=f"{PROGRESS_CALLBACK_PREFIX}ancora",
         ),
     )
     return markup

@@ -825,6 +825,143 @@ class OracleStorage(StorageService):
              "error_message": (error or "")[:2000] or None},
         )
 
+
+    # -- Word-of-the-day pool + next text (migration 0011) -------
+    # word_of_day_pool: 20 shared, level-independent words
+    # generated once at midnight; users.word_of_day_index walks
+    # 1..20 wrapping. next_text: one always-ready reading text
+    # per user. Methods raise on DB errors; callers catch and
+    # fall back to on-demand generation, so deploying ahead of
+    # the migration degrades gracefully.
+
+    supports_word_pool = True
+    supports_next_text = True
+
+    def get_word_pool(self, date_str: str) -> list[dict]:
+        rows = self._query_all(
+            "SELECT idx, word, message FROM word_of_day_pool "
+            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD') "
+            "ORDER BY idx",
+            {"date_str": date_str},
+        )
+        return [
+            {"idx": int(r[0]), "word": _text(r[1]).strip(),
+             "message": _text(r[2])}
+            for r in rows
+        ]
+
+    def save_word_pool(self, date_str: str,
+                       entries: list[dict]) -> None:
+        """Replaces one day's pool (delete + insert, one commit
+        per statement via _write; a crash mid-save leaves a
+        partial pool that the next ensure tops up/regenerates).
+        """
+        self._write(
+            "DELETE FROM word_of_day_pool "
+            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD')",
+            {"date_str": date_str},
+        )
+        for i, entry in enumerate(entries, start=1):
+            self._write(
+                "INSERT INTO word_of_day_pool "
+                "(pool_date, idx, word, message, generated_at) "
+                "VALUES (TO_DATE(:date_str, 'YYYY-MM-DD'), :idx, "
+                ":word, :message, SYSTIMESTAMP)",
+                {"date_str": date_str, "idx": i,
+                 "word": str(entry["word"])[:200],
+                 "message": entry["message"]},
+            )
+
+    def take_next_pool_word(self, chat_id,
+                            date_str: str) -> dict | None:
+        """Increments users.word_of_day_index (1..20 wrap) and
+        returns that entry from today's pool, or None.
+
+        The index advances even when the entry is missing
+        (partial pool): the caller regenerates the pool and
+        retries, so no word is silently skipped forever.
+        """
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        self._write(
+            "UPDATE users SET word_of_day_index = "
+            "MOD(COALESCE(word_of_day_index, 0), 20) + 1, "
+            "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+        row = self._query_one(
+            "SELECT p.idx, p.word, p.message FROM users u "
+            "JOIN word_of_day_pool p ON p.idx = u.word_of_day_index "
+            "AND p.pool_date = TO_DATE(:date_str, 'YYYY-MM-DD') "
+            "WHERE u.chat_id = :chat_id",
+            {"chat_id": cid, "date_str": date_str},
+        )
+        if row is None:
+            return None
+        return {"idx": int(row[0]), "word": _text(row[1]).strip(),
+                "message": _text(row[2])}
+
+    def get_next_text(self, chat_id) -> dict | None:
+        cid = self._require_chat_id(chat_id)
+        row = self._query_one(
+            "SELECT text_content, status, error_message "
+            "FROM next_text WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+        if row is None:
+            return None
+        return {
+            "chat_id": cid,
+            "text": _text(row[0]) or None,
+            "status": _text(row[1]).strip().lower() or "ready",
+            "error_message": _text(row[2]) or None,
+        }
+
+    def save_next_text(self, chat_id, text: str) -> None:
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "MERGE INTO next_text d "
+            "USING (SELECT :chat_id AS chat_id FROM dual) s "
+            "ON (d.chat_id = s.chat_id) "
+            "WHEN MATCHED THEN UPDATE SET "
+            "d.text_content = :text_content, "
+            "d.status = 'ready', d.error_message = NULL, "
+            "d.generated_at = SYSTIMESTAMP, "
+            "d.updated_at = SYSTIMESTAMP "
+            "WHEN NOT MATCHED THEN INSERT "
+            "(chat_id, text_content, status, error_message, "
+            "generated_at, updated_at) VALUES "
+            "(:chat_id, :text_content, 'ready', NULL, "
+            "SYSTIMESTAMP, SYSTIMESTAMP)",
+            {"chat_id": cid, "text_content": text},
+        )
+
+    def clear_next_text(self, chat_id) -> None:
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "DELETE FROM next_text WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+
+    def mark_next_text_failed(self, chat_id,
+                              error: str | None = None) -> None:
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "MERGE INTO next_text d "
+            "USING (SELECT :chat_id AS chat_id FROM dual) s "
+            "ON (d.chat_id = s.chat_id) "
+            "WHEN MATCHED THEN UPDATE SET "
+            "d.status = 'failed', "
+            "d.error_message = :error_message, "
+            "d.updated_at = SYSTIMESTAMP "
+            "WHERE d.status <> 'ready' "
+            "WHEN NOT MATCHED THEN INSERT "
+            "(chat_id, status, error_message, updated_at) VALUES "
+            "(:chat_id, 'failed', :error_message, SYSTIMESTAMP)",
+            {"chat_id": cid,
+             "error_message": (error or "")[:2000] or None},
+        )
+
     # -- Context --------------------------------------------------------
 
     def _merged_context(self, cid: int) -> str:

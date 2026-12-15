@@ -26,7 +26,13 @@ from services.website import start_website_server, stop_website_server
 from services.telegram_webhook import TelegramWebhook
 from services.admin_logs import parse_logs_command, try_handle_admin_update
 from services.daily_pregen import iter_user_chunks
-from services.word_of_day import generate_word_message, send_word_message
+from services.word_of_day import (
+    ensure_word_pool,
+    generate_word_message,
+    send_word_message,
+    take_pool_word,
+)
+from services.exercise_text import clean_exercise_text
 from services.telegram_ux import (
     home_keyboard,
     setup_bot_commands,
@@ -156,6 +162,9 @@ def generate_daily_content(
         )
         exercise_text = exercise_text.strip()
         pending_context = summary.strip() or None
+    # Only the text to translate, no headers/introduction
+    # (prompt rule + deterministic stripper safety net).
+    exercise_text = clean_exercise_text(exercise_text)
     if not exercise_text:
         raise ValueError(
             f"Gemini returned no exercise text for chat {chat_id}"
@@ -203,6 +212,11 @@ def generate_word_of_day(chat_id, *, today_str: str, level=None):
             "not generating another.", chat_id,
         )
         return None, None
+    pooled = take_pool_word(
+        storage_service, gemini_service, chat_id, today_str,
+    )
+    if pooled is not None:
+        return pooled
     if level is None:
         try:
             level = storage_service.get_user_level(chat_id)
@@ -852,8 +866,24 @@ def decide_startup_catch_up(
     return None
 
 
+def run_word_pool_job(now: datetime | None = None) -> bool:
+    """Midnight job: generate today's 20 shared pool words.
+
+    One batch Gemini call for every user (level-independent);
+    each user's index walks the pool during the day. Failure
+    is logged inside ensure_word_pool and the morning/manual
+    paths fall back to single-word generation -- never silent,
+    never blocking the exercise.
+    """
+    now = now or datetime.now(settings.timezone)
+    return ensure_word_pool(
+        storage_service, gemini_service,
+        now.strftime("%Y-%m-%d"),
+    )
+
+
 def schedule_daily_jobs(scheduler) -> None:
-    """Registers only the 07:00 morning send job.
+    """Registers the midnight word-pool job + 07:00 send job.
 
     The 04:00 pre-generation job is gone: each user's next
     exercise is generated asynchronously after they reply to
@@ -864,6 +894,12 @@ def schedule_daily_jobs(scheduler) -> None:
     overlapping or queueing duplicates.
     """
     tz_name = getattr(settings.timezone, "key", str(settings.timezone))
+    scheduler.add_job(
+        run_word_pool_job, "cron",
+        hour=0, minute=0,
+        id="word_pool_midnight", replace_existing=True,
+        max_instances=1, coalesce=True,
+    )
     hour, minute = settings.morning_time
     scheduler.add_job(
         run_morning_task, "cron",
@@ -872,7 +908,8 @@ def schedule_daily_jobs(scheduler) -> None:
         max_instances=1, coalesce=True,
     )
     logger.info(
-        "Daily morning send scheduled for %s %s.",
+        "Daily jobs scheduled: word pool at 00:00, morning "
+        "send at %s %s.",
         format_time_of_day(settings.morning_time), tz_name,
     )
 
@@ -1055,6 +1092,15 @@ def main() -> None:
     schedule_daily_jobs(scheduler)
     scheduler.start()
     logger.info("Scheduler started.")
+
+    # Startup catch-up for the word pool: a restart/deploy
+    # after midnight must not leave today pool-less until the
+    # first ask generates it synchronously. Async + idempotent
+    # (no-op when today's 20 words already exist).
+    threading.Thread(
+        target=run_word_pool_job, daemon=True,
+        name="word-pool-startup",
+    ).start()
 
     try:
         logger.info(

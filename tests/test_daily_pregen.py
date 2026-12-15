@@ -615,14 +615,19 @@ class TestCorrectionNoPdf(unittest.TestCase):
 
 
 class TestSchedulerAndCatchUp(BotTestCase):
-    def test_only_morning_job_no_4am(self):
+    def test_midnight_pool_and_morning_jobs_no_4am(self):
         scheduler = MagicMock()
         self.bot_module.schedule_daily_jobs(scheduler)
         calls = scheduler.add_job.call_args_list
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0].kwargs["id"], "daily_morning_send")
+        self.assertEqual(len(calls), 2)
+        by_id = {c.kwargs["id"]: c for c in calls}
         self.assertEqual(
-            (calls[0].kwargs["hour"], calls[0].kwargs["minute"]),
+            (by_id["word_pool_midnight"].kwargs["hour"],
+             by_id["word_pool_midnight"].kwargs["minute"]),
+            (0, 0))
+        self.assertEqual(
+            (by_id["daily_morning_send"].kwargs["hour"],
+             by_id["daily_morning_send"].kwargs["minute"]),
             settings.morning_time)
 
     def test_decide_startup_catch_up(self):
