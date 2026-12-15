@@ -38,6 +38,7 @@ from services.admin_logs import (
     parse_logs_command,
 )
 from services.word_of_day import send_manual_word
+from services.spoilers import apply_flashcard_spoilers
 from handlers.demo_quiz import handle_demo_callback, start_demo_quiz
 
 logger = logging.getLogger(__name__)
@@ -252,10 +253,14 @@ def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: Storage
             bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta per le flashcards.")
             return
 
+        # One spoiler per card: split any grouped spoiler block
+        # the model emits so each card reveals independently,
+        # and escape the rest for HTML parse mode.
         final_msg = (
             f"🃏 <b>Le tue Flashcards Interattive:</b>\n"
-            f"<i>(Clicca sui testi nascosti per svelare la traduzione)</i>\n\n"
-            f"{flashcards_reply}"
+            f"<i>(Clicca su ogni testo nascosto per svelare solo "
+            f"quella traduzione)</i>\n\n"
+            f"{apply_flashcard_spoilers(str(flashcards_reply))}"
         )
         bot.send_message(chat_id, final_msg, parse_mode="HTML")
     except Exception as e:

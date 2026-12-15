@@ -167,8 +167,9 @@ Write a short, coherent paragraph in Italian (approximately 4 sentences) for me 
 
 *** Vocabulary & Grammar Constraints ***
 - **80% Review:** Reuse as many words, verbs, and grammatical rules from the Learning Context above as possible.
-- **20% New Vocabulary:** Introduce roughly 20% new words. For every word in the Italian text, immediately provide its German equivalent in parentheses, following this exact format:
-  `[...] Italian word (German Translation) [...]`
+- **20% New Vocabulary:** Introduce roughly 20% new words. For every word in the Italian text, immediately provide its German equivalent hidden behind its OWN Telegram spoiler tag, following this exact format:
+  `[...] Italian word <tg-spoiler>German Translation</tg-spoiler> [...]`
+  Each translation gets a separate <tg-spoiler>...</tg-spoiler> pair, so the student can reveal one word at a time. NEVER group several translations inside a single spoiler, and NEVER put the German translation in parentheses.
 German translation of verbs must be in the Infinitiv form, and adjectives and nouns neither konjugated, nor declinated.
 - **Sentence Structure:** Use complex sentences with subordinate clauses and apply the grammar rules listed in the Learning Context.
 - **Output Rule:** Provide ONLY the Italian exercise text. Do NOT include the full German translation.
@@ -207,6 +208,7 @@ Task: Create 10 flashcards to review random words or verbs extracted ONLY from t
 STRICT FORMATTING INSTRUCTIONS:
 - Return ONLY the 10 flashcards. No introduction, no conclusion.
 - For each flashcard, write the visible prompt (e.g. the Italian word or German verb), followed by the hidden translation wrapped inside HTML spoiler tags like this: <tg-spoiler>hidden translation</tg-spoiler>.
+- Exactly ONE spoiler per flashcard, containing ONLY that card's answer, so each card reveals independently. NEVER wrap several flashcards (or the whole list) in a single spoiler, and never nest spoilers. The numbering and the visible prompt always stay OUTSIDE the spoiler tags.
 - You can freely use parentheses, dashes, or normal text inside the spoiler tags without issues.
 
 EXAMPLE FORMAT:
