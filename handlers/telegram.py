@@ -440,12 +440,11 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         chat_id = message.chat.id
         logger.info("Message received from %s: '%s'", chat_id, text)
 
-        # Temporary open /logs (services/admin_logs.py). Normally
-        # consumed by the webhook fast path in bot.py before the
-        # handler pool; this is the fallback for any other
-        # delivery path. Never listed in the public help, and
-        # checked before access tier/storage so a DB problem
-        # cannot block debugging.
+        # Temporary admin-only /logs (services/admin_logs.py).
+        # Normally consumed by the webhook fast path in bot.py
+        # before the handler pool; this is the fallback for any
+        # other delivery path. Never listed in public help.
+        # DB role value must reach admin (9999); denial silent.
         if parse_logs_command(text) is not None:
             handle_logs_command(
                 bot,
@@ -462,6 +461,9 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                     settings.oracle_db_password,
                     settings.oracle_wallet_password,
                     settings.stripe_api_key,
+                ),
+                role_value_provider=getattr(
+                    storage, "get_user_role_value", lambda chat_id: 0
                 ),
             )
             return

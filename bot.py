@@ -230,8 +230,8 @@ def dispatch_webhook_update(update: dict) -> None:
     its own thread, before TeleBot's handler pool — a stuck
     handler (Gemini/DB) must not block the very command used to
     debug it. The webhook secret has already been validated by
-    TelegramWebhook.handle. The command is temporarily open to
-    any chat (redaction + cooldown inside try_handle_admin_update).
+    TelegramWebhook.handle. Only DB admins (role value >= 9999)
+    may use it; denial is silent and fail-closed.
     """
     message = update.get("message") or {} if isinstance(update, dict) else {}
     if parse_logs_command(message.get("text")) is not None:
@@ -250,6 +250,9 @@ def dispatch_webhook_update(update: dict) -> None:
                         settings.oracle_db_password,
                         settings.oracle_wallet_password,
                         settings.stripe_api_key,
+                    ),
+                    role_value_provider=(
+                        storage_service.get_user_role_value
                     ),
                 )
             except Exception:

@@ -41,6 +41,10 @@ it):
 - **Level**: CEFR level code (``users.level_code``) used to
   frame AI prompts as certificate-exam preparation for that
   level. Sheets has no per-user level: DEFAULT_LEVEL.
+- **Role**: numeric authorization value from the DB ``roles``
+  table (``user`` = 100, ``admin`` = 9999; migration 0008).
+  Sheets has no roles and returns 0, so admin-only features
+  such as ``/logs`` stay disabled in the rollback.
 - **Word of the day**: last word sent + date, so the morning
   word does not repeat on consecutive days.
 """
@@ -53,6 +57,12 @@ CONVERSATION_STATUS = "CONVERSATION"
 # Only the last messages of a conversation are kept, so the
 # history stays small and the Gemini prompt stays focused.
 MAX_CONVERSATION_HISTORY = 7
+
+# DB role values (roles table, migration 0008). Authorization
+# compares numeric values so future roles can slot between
+# user and admin without changing call sites.
+USER_ROLE_VALUE = 100
+ADMIN_ROLE_VALUE = 9999
 
 
 def trim_conversation_history(messages: list[dict]) -> list[dict]:
@@ -78,6 +88,19 @@ class StorageService(ABC):
     def get_user_tier(self, chat_id) -> str:
         """Returns "free" / "paying" / "blocked" for ``chat_id``."""
         return "free"
+
+    def get_user_role_value(self, chat_id) -> int:
+        """Numeric DB role value for ``chat_id``.
+
+        Oracle joins ``users.role_code`` to ``roles.role_value``
+        (user=100, admin=9999). Default 0: backends without
+        roles (Sheets rollback) authorize nobody as admin.
+        """
+        return 0
+
+    def is_admin(self, chat_id) -> bool:
+        """True when the chat's role value reaches admin."""
+        return self.get_user_role_value(chat_id) >= ADMIN_ROLE_VALUE
 
     def get_user_level(self, chat_id=None) -> str:
         """CEFR level code for ``chat_id`` (prompt framing).

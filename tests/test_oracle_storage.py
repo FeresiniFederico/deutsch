@@ -38,6 +38,7 @@ class FakeDB:
         self.messages = []       # dicts
         self.current_schemas = []  # ALTER SESSION ... values seen
         self.seq = 0
+        self.roles = {"user": 100, "admin": 9999}
 
     def next_seq(self):
         self.seq += 1
@@ -65,6 +66,10 @@ class FakeCursor:
         self.rows = []
         if s.startswith("ALTER SESSION SET CURRENT_SCHEMA="):
             db.current_schemas.append(s.rsplit("=", 1)[1])
+        elif s.startswith("SELECT R.ROLE_VALUE FROM USERS U"):
+            u = db.users.get(p["chat_id"])
+            self.rows = ([(db.roles[u["role_code"]],)]
+                         if u and u.get("role_code") in db.roles else [])
         elif s.startswith("SELECT TIER, TIER_EXPIRES_AT FROM USERS"):
             u = db.users.get(p["chat_id"])
             self.rows = [(u["tier"], u["tier_expires_at"])] if u else []
@@ -79,6 +84,8 @@ class FakeCursor:
                 "personal_context": p.get("personal_context"),
                 "last_word_of_day": None,
                 "last_word_of_day_date": None,
+                # Explicit in INSERT; DB default is also 'user'.
+                "role_code": "user" if "'USER'" in s else None,
             }
         elif s.startswith("UPDATE USERS SET LAST_SEEN_AT"):
             u = db.users[p["chat_id"]]
@@ -591,6 +598,24 @@ class TestLevelAndWordOfDay(unittest.TestCase):
             ("der Blitz", "2026-12-15"),
         )
 
+
+
+class TestUserRoles(unittest.TestCase):
+    def test_new_user_defaults_to_user_role(self):
+        storage, db = make_storage()
+        storage.ensure_user(111)
+        self.assertEqual(db.users[111]["role_code"], "user")
+        self.assertEqual(storage.get_user_role_value(111), 100)
+        self.assertFalse(storage.is_admin(111))
+
+    def test_admin_role_value_and_unknown_chat(self):
+        storage, db = make_storage()
+        storage.ensure_user(111)
+        db.users[111]["role_code"] = "admin"
+        self.assertEqual(storage.get_user_role_value(111), 9999)
+        self.assertTrue(storage.is_admin(111))
+        self.assertEqual(storage.get_user_role_value(999), 0)
+        self.assertFalse(storage.is_admin(999))
 
 if __name__ == "__main__":
     unittest.main()

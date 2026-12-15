@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 
 class SheetsService(StorageService):
+    def get_user_role_value(self, chat_id) -> int:
+        """Sheets has no DB roles: 0, so /logs stays disabled."""
+        return 0
+
     def get_user_level(self, chat_id=None) -> str:
         """No per-user level in Sheets: configurable DEFAULT_LEVEL.
 
