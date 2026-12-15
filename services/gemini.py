@@ -3,6 +3,7 @@ Gemini LLM service with model fallback, timeout control, and retry logic.
 """
 import time
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from google import genai
 from config import settings
@@ -13,12 +14,20 @@ logger = logging.getLogger(__name__)
 class GeminiService:
     def __init__(self):
         self._client = None
+        # Pre-generation calls generate_content from a small
+        # thread pool; guard lazy client creation so concurrent
+        # first calls cannot build (and leak) two clients.
+        self._client_lock = threading.Lock()
 
     @property
     def client(self):
         if self._client is None:
-            logger.info("Initializing GenAI client...")
-            self._client = genai.Client(api_key=settings.gen_api_key)
+            with self._client_lock:
+                if self._client is None:
+                    logger.info("Initializing GenAI client...")
+                    self._client = genai.Client(
+                        api_key=settings.gen_api_key,
+                    )
         return self._client
 
     def generate_content(self, prompt: str) -> str:

@@ -3,8 +3,9 @@ Configuration and settings management for the German learning bot.
 """
 import os
 import logging
+import re
 from dataclasses import dataclass
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
     from dotenv import load_dotenv
@@ -117,6 +118,86 @@ def _env_int(name: str, default: int) -> int:
     except ValueError:
         logger.warning("Invalid %s=%r; using default %d.", name, value, default)
         return default
+
+
+def parse_time_of_day(value, default: tuple[int, int]) -> tuple[int, int]:
+    """Parses an ``HH:MM`` time of day, falling back to ``default``.
+
+    Accepts ``H:MM`` as well as ``HH:MM``. Anything else (empty,
+    out of range, seconds, free text) logs a warning and returns
+    the default, so a typo in the environment can never stop the
+    scheduler from starting.
+    """
+    if value is None:
+        return default
+    match = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(value))
+    if match:
+        hour, minute = int(match.group(1)), int(match.group(2))
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return (hour, minute)
+    logger.warning(
+        "Invalid time of day %r; using default %02d:%02d.",
+        value, default[0], default[1],
+    )
+    return default
+
+
+def format_time_of_day(value: tuple[int, int]) -> str:
+    """Formats an (hour, minute) tuple as ``HH:MM``."""
+    return f"{value[0]:02d}:{value[1]:02d}"
+
+
+def _env_time(name: str, default: tuple[int, int]) -> tuple[int, int]:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return parse_time_of_day(value, default)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    normalised = value.strip().lower()
+    if normalised in ("1", "true", "yes", "on"):
+        return True
+    if normalised in ("0", "false", "no", "off"):
+        return False
+    logger.warning(
+        "Invalid %s=%r; using default %s.", name, value, default,
+    )
+    return default
+
+
+def _env_bounded_int(
+    name: str, default: int, minimum: int, maximum: int,
+) -> int:
+    value = _env_int(name, default)
+    bounded = max(minimum, min(value, maximum))
+    if bounded != value:
+        logger.warning(
+            "%s=%d out of range; clamped to %d "
+            "(allowed %d-%d).", name, value, bounded, minimum, maximum,
+        )
+    return bounded
+
+
+def _env_timezone() -> ZoneInfo:
+    """Scheduler timezone: TIMEZONE env, default Europe/Zurich.
+
+    Europe/Zurich and the previously hardcoded Europe/Rome share
+    the same UTC offset and DST rules, so this changes the name,
+    not the wall-clock behaviour. An unknown zone logs a warning
+    and falls back to Europe/Zurich instead of crashing startup.
+    """
+    name = os.getenv("TIMEZONE", "").strip() or "Europe/Zurich"
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning(
+            "Invalid TIMEZONE=%r; using Europe/Zurich.", name,
+        )
+        return ZoneInfo("Europe/Zurich")
 
 
 @dataclass(frozen=True)
@@ -234,8 +315,38 @@ class Settings:
     # 6767, the load-balancer backend/health-check port.
     website_port: int = _env_int("WEBSITE_PORT", 6767)
 
-    # Application settings
-    timezone: ZoneInfo = ZoneInfo("Europe/Rome")
+    # Application settings. The scheduler and all daily-run date
+    # logic use this timezone (TIMEZONE env, default
+    # Europe/Zurich; previously hardcoded Europe/Rome, same
+    # offset/DST).
+    timezone: ZoneInfo = _env_timezone()
+
+    # Daily pre-generation (services/daily_pregen.py, Oracle
+    # backend only): at PREGENERATE_TIME the word of the day +
+    # exercise are generated for every eligible user in chunks
+    # and stored in daily_pregenerated; at MORNING_TIME the
+    # stored content is sent (generating on the fly only for
+    # users whose row is missing/failed). PREGEN_ENABLED=false
+    # disables the 04:00 job only -- the morning send still fans
+    # out over all users and generates at send time. The Sheets
+    # rollback ignores all of this and keeps the single-chat
+    # morning task at MORNING_TIME.
+    pregenerate_time: tuple = _env_time("PREGENERATE_TIME", (4, 0))
+    morning_time: tuple = _env_time("MORNING_TIME", (7, 0))
+    pregen_enabled: bool = _env_bool("PREGEN_ENABLED", True)
+    # Users per keyset-paginated chunk (bounds memory and the
+    # burst of DB/Gemini work per batch).
+    pregen_chunk_size: int = _env_bounded_int(
+        "PREGEN_CHUNK_SIZE", 50, 1, 500,
+    )
+    # Parallel Gemini generations within a chunk. Deliberately
+    # small (default 2, hard cap 3): each user costs ~3 Gemini
+    # calls (exercise + word pick + word explanation) and the
+    # free tier is rate-limited per minute, so more parallelism
+    # mostly buys 429s. Chunks themselves run sequentially.
+    pregen_concurrency: int = _env_bounded_int(
+        "PREGEN_CONCURRENCY", 2, 1, 3,
+    )
 
     # Sheet Cell Coordinates (Sheets rollback backend)
     cell_context: str = "A10"   # Vocabulary, grammar, learning summary

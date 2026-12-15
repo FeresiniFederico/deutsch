@@ -43,6 +43,12 @@ it):
   level. Sheets has no per-user level: DEFAULT_LEVEL.
 - **Word of the day**: last word sent + date, so the morning
   word does not repeat on consecutive days.
+- **Daily pre-generation** (Oracle only): word + exercise
+  generated ahead of the morning send (04:00) and stored per
+  user/day in ``daily_pregenerated``; see
+  ``services/daily_pregen.py``. Backends without it (Sheets)
+  keep the interface defaults below and the bot keeps the
+  single-chat morning task.
 """
 
 from abc import ABC, abstractmethod
@@ -108,6 +114,65 @@ class StorageService(ABC):
         date, so a manual word cannot mark the morning word of
         the day as already sent. The next pick (manual or
         morning) excludes it.
+        """
+        return None
+
+    # -- Daily pre-generation -----------------------------------------
+    # Non-abstract defaults: backends without pre-generation
+    # (Sheets rollback) report supports_pregeneration=False and
+    # every method is a no-op, so the bot keeps its current
+    # single-chat morning behaviour unchanged.
+
+    supports_pregeneration: bool = False
+
+    def list_eligible_chat_ids(
+        self, after_chat_id=None, limit: int = 50,
+    ) -> list[int]:
+        """Chat ids eligible for the daily send, keyset-paginated.
+
+        Returns up to ``limit`` ids greater than
+        ``after_chat_id`` (from the start when None), ascending.
+        Blocked users are excluded. Default: nobody (Sheets).
+        """
+        return []
+
+    def get_pregenerated(self, chat_id, date_str: str) -> dict | None:
+        """Stored pre-generated content for one user/day, or None.
+
+        Dict keys: chat_id, date, exercise_text, pending_context
+        (Friday context update, applied at send time), word,
+        word_message, status ("ready" / "sent" / "failed"),
+        error_message. Default: None (Sheets).
+        """
+        return None
+
+    def save_pregenerated(
+        self, chat_id, date_str: str, exercise_text: str,
+        pending_context: str | None = None,
+        word: str | None = None,
+        word_message: str | None = None,
+    ) -> None:
+        """Stores ready-to-send content for one user/day.
+
+        Upsert: overwrites a missing/failed/ready row but must
+        never overwrite a row already marked sent. Default:
+        no-op (Sheets).
+        """
+        return None
+
+    def mark_pregenerated_sent(self, chat_id, date_str: str) -> None:
+        """Marks the stored content as sent. Default: no-op."""
+        return None
+
+    def mark_pregenerated_failed(
+        self, chat_id, date_str: str, error: str | None = None,
+    ) -> None:
+        """Records a generation failure for one user/day.
+
+        Creates the row when generation failed before anything
+        could be saved, so the morning send can see the failure
+        and retry on the fly. Never overwrites a sent row.
+        Default: no-op (Sheets).
         """
         return None
 

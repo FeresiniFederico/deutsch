@@ -11,8 +11,12 @@ Italian explanation: translation, etymology, derivations/
 word family and examples.
 
 - Morning: every automatic run, right before the daily
-  exercise, ``send_word_of_day`` sends it. Failure policy: it
-  must never block the exercise — any failure is logged and
+  exercise. The word is generated with the exercise
+  (``generate_word_message``, at 04:00 pre-generation or on
+  the fly) and the stored message is sent at 07:00 via
+  ``send_word_message``; ``send_word_of_day`` remains the
+  generate-and-send-in-one helper. Failure policy: it must
+  never block the exercise — any failure is logged and
   skipped. Manual "ancora" does not send it.
 - Manual: the ``word`` / ``/word`` command calls
   ``send_manual_word``; it can be repeated, each time teaching
@@ -91,6 +95,18 @@ def _send_reply(bot, chat_id, reply: str) -> None:
         )
         plain = re.sub(r"</?[a-zA-Z][^>]*>", "", reply)
         bot.send_message(chat_id, plain)
+
+
+def send_word_message(bot, chat_id, reply: str) -> None:
+    """Sends a previously generated word message.
+
+    Used by the morning send for pre-generated content
+    (services/daily_pregen.py): the message was generated at
+    04:00 and stored, so sending is all that is left. Raises
+    on Telegram failure; the caller decides whether that
+    blocks the exercise (it must not).
+    """
+    _send_reply(bot, chat_id, reply)
 
 
 def _last_word(storage, chat_id) -> tuple[str, str] | None:
