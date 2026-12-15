@@ -747,6 +747,84 @@ class OracleStorage(StorageService):
              "error_message": (error or "")[:2000] or None},
         )
 
+    # -- Always-ready next exercise (migration 0010) -------------
+    # next_exercise: one row per user with the next daily
+    # exercise, generated asynchronously after the user replies
+    # to the current one or consumes one, replacing the 04:00
+    # pre-generation job. Methods raise on DB errors; callers
+    # catch per user and fall back to on-demand generation, so
+    # deploying ahead of the migration degrades gracefully.
+
+    def get_next_exercise(self, chat_id) -> dict | None:
+        """Stored next exercise for one user as a dict, or None."""
+        cid = self._require_chat_id(chat_id)
+        row = self._query_one(
+            "SELECT exercise_text, pending_context, status, "
+            "error_message FROM next_exercise "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+        if row is None:
+            return None
+        return {
+            "chat_id": cid,
+            "exercise_text": _text(row[0]) or None,
+            "pending_context": _text(row[1]) or None,
+            "status": _text(row[2]).strip().lower() or "ready",
+            "error_message": _text(row[3]) or None,
+        }
+
+    def save_next_exercise(self, chat_id, exercise_text: str,
+                           pending_context: str | None = None) -> None:
+        """Upserts the ready next exercise for one user."""
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "MERGE INTO next_exercise d "
+            "USING (SELECT :chat_id AS chat_id FROM dual) s "
+            "ON (d.chat_id = s.chat_id) "
+            "WHEN MATCHED THEN UPDATE SET "
+            "d.exercise_text = :exercise_text, "
+            "d.pending_context = :pending_context, "
+            "d.status = 'ready', d.error_message = NULL, "
+            "d.generated_at = SYSTIMESTAMP, "
+            "d.updated_at = SYSTIMESTAMP "
+            "WHEN NOT MATCHED THEN INSERT "
+            "(chat_id, exercise_text, pending_context, status, "
+            "error_message, generated_at, updated_at) VALUES "
+            "(:chat_id, :exercise_text, :pending_context, "
+            "'ready', NULL, SYSTIMESTAMP, SYSTIMESTAMP)",
+            {"chat_id": cid, "exercise_text": exercise_text,
+             "pending_context": pending_context},
+        )
+
+    def clear_next_exercise(self, chat_id) -> None:
+        """Deletes the stored next exercise after consumption."""
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "DELETE FROM next_exercise WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+
+    def mark_next_exercise_failed(self, chat_id,
+                                  error: str | None = None) -> None:
+        """Upserts a failed marker; never clobbers a ready row."""
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "MERGE INTO next_exercise d "
+            "USING (SELECT :chat_id AS chat_id FROM dual) s "
+            "ON (d.chat_id = s.chat_id) "
+            "WHEN MATCHED THEN UPDATE SET "
+            "d.status = 'failed', "
+            "d.error_message = :error_message, "
+            "d.updated_at = SYSTIMESTAMP "
+            "WHERE d.status <> 'ready' "
+            "WHEN NOT MATCHED THEN INSERT "
+            "(chat_id, status, error_message, updated_at) VALUES "
+            "(:chat_id, 'failed', :error_message, SYSTIMESTAMP)",
+            {"chat_id": cid,
+             "error_message": (error or "")[:2000] or None},
+        )
+
     # -- Context --------------------------------------------------------
 
     def _merged_context(self, cid: int) -> str:

@@ -330,31 +330,15 @@ class Settings:
     # offset/DST).
     timezone: ZoneInfo = _env_timezone()
 
-    # Daily pre-generation (services/daily_pregen.py, Oracle
-    # backend only): at PREGENERATE_TIME the word of the day +
-    # exercise are generated for every eligible user in chunks
-    # and stored in daily_pregenerated; at MORNING_TIME the
-    # stored content is sent (generating on the fly only for
-    # users whose row is missing/failed). PREGEN_ENABLED=false
-    # disables the 04:00 job only -- the morning send still fans
-    # out over all users and generates at send time. The Sheets
-    # rollback ignores all of this and keeps the single-chat
-    # morning task at MORNING_TIME.
-    pregenerate_time: tuple = _env_time("PREGENERATE_TIME", (4, 0))
+    # Morning send (Oracle fans out over all eligible users;
+    # Sheets rollback keeps the single-chat task). Each user's
+    # next exercise is generated asynchronously after they
+    # reply/consume and stored in next_exercise -- there is no
+    # 04:00 pre-generation job anymore. PREGEN_CHUNK_SIZE keeps
+    # its env name and bounds the morning fan-out chunk.
     morning_time: tuple = _env_time("MORNING_TIME", (7, 0))
-    pregen_enabled: bool = _env_bool("PREGEN_ENABLED", True)
-    # Users per keyset-paginated chunk (bounds memory and the
-    # burst of DB/Gemini work per batch).
     pregen_chunk_size: int = _env_bounded_int(
         "PREGEN_CHUNK_SIZE", 50, 1, 500,
-    )
-    # Parallel Gemini generations within a chunk. Deliberately
-    # small (default 2, hard cap 3): each user costs ~3 Gemini
-    # calls (exercise + word pick + word explanation) and the
-    # free tier is rate-limited per minute, so more parallelism
-    # mostly buys 429s. Chunks themselves run sequentially.
-    pregen_concurrency: int = _env_bounded_int(
-        "PREGEN_CONCURRENCY", 2, 1, 3,
     )
 
     # Sheet Cell Coordinates (Sheets rollback backend)

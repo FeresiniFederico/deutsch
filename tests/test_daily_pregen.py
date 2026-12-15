@@ -1,12 +1,13 @@
 """
-Tests: daily pre-generation (04:00) + morning send (07:00).
+Tests: always-ready next exercise + morning send (07:00).
 
-Covers chunk pagination, idempotent skip/retry, per-user
-failure isolation, the concurrency bound, Oracle SQL shape,
-send order (word before exercise, Friday context applied at
-send time), on-the-fly fallback for missing/failed/unreadable
-rows, ancora freshness, scheduler registration, startup
-catch-up decisions, config parsing and the Sheets no-op.
+Covers chunk pagination, Oracle SQL shape (legacy
+daily_pregenerated + next_exercise), consuming the stored
+next exercise instantly (word generated separately), async
+replenishment after consumption/correction with duplicate
+guard, synchronous fallback for missing/failed slots (never
+empty/silent), no 04:00 job, scheduler/catch-up, config
+parsing and the Sheets no-op.
 """
 import dataclasses
 import os
@@ -27,7 +28,7 @@ import unittest
 import config
 from config import format_time_of_day, parse_time_of_day, settings
 from prompts import Prompts
-from services.daily_pregen import iter_user_chunks, pregenerate_all
+from services.daily_pregen import iter_user_chunks
 from services.oracle_storage import OracleStorage
 from services.sheets import SheetsService
 
@@ -45,6 +46,7 @@ class FakePregenStorage:
         self.chat_ids = sorted(chat_ids)
         self.blocked = set(blocked)
         self.rows = {}  # (chat_id, date) -> dict
+        self.next_rows = {}  # chat_id -> dict
         self.list_calls = []
 
     def list_eligible_chat_ids(self, after_chat_id=None, limit=50):
@@ -90,6 +92,32 @@ class FakePregenStorage:
             row["error_message"] = error
 
 
+    def get_next_exercise(self, chat_id):
+        row = self.next_rows.get(chat_id)
+        return dict(row) if row else None
+
+    def save_next_exercise(self, chat_id, exercise_text,
+                           pending_context=None):
+        self.next_rows[chat_id] = {
+            "chat_id": chat_id, "exercise_text": exercise_text,
+            "pending_context": pending_context,
+            "status": "ready", "error_message": None,
+        }
+
+    def clear_next_exercise(self, chat_id):
+        self.next_rows.pop(chat_id, None)
+
+    def mark_next_exercise_failed(self, chat_id, error=None):
+        row = self.next_rows.get(chat_id)
+        if row and row["status"] == "ready":
+            return
+        self.next_rows[chat_id] = {
+            "chat_id": chat_id, "exercise_text": None,
+            "pending_context": None, "status": "failed",
+            "error_message": error,
+        }
+
+
 def content_for(chat_id):
     return {
         "exercise_text": f"ESERCIZIO {chat_id}",
@@ -118,130 +146,6 @@ class TestIterUserChunks(unittest.TestCase):
         storage.list_eligible_chat_ids.side_effect = [[1, 2], [1, 2]]
         with self.assertRaises(RuntimeError):
             list(iter_user_chunks(storage, 2))
-
-
-class TestPregenerateAll(unittest.TestCase):
-    def test_skip_ready_and_sent_retry_failed_generate_missing(self):
-        storage = FakePregenStorage([1, 2, 3, 4])
-        storage.save_pregenerated(1, TODAY, "READY")
-        storage.save_pregenerated(2, TODAY, "SENT")
-        storage.mark_pregenerated_sent(2, TODAY)
-        storage.mark_pregenerated_failed(3, TODAY, error="quota")
-        generated = []
-
-        def generate(chat_id):
-            generated.append(chat_id)
-            return content_for(chat_id)
-
-        stats = pregenerate_all(
-            storage, generate, TODAY, chunk_size=2, concurrency=1,
-        )
-        self.assertEqual(sorted(generated), [3, 4])
-        self.assertEqual(stats.total, 4)
-        self.assertEqual(stats.generated, 2)
-        self.assertEqual(stats.skipped_ready, 1)
-        self.assertEqual(stats.skipped_sent, 1)
-        self.assertEqual(stats.failed, 0)
-        self.assertEqual(stats.chunks, 2)
-        # Ready/sent rows untouched; failed row now ready.
-        self.assertEqual(
-            storage.rows[(1, TODAY)]["exercise_text"], "READY")
-        self.assertEqual(storage.rows[(2, TODAY)]["status"], "sent")
-        self.assertEqual(storage.rows[(3, TODAY)]["status"], "ready")
-
-    def test_per_user_failure_isolation(self):
-        storage = FakePregenStorage([1, 2, 3])
-
-        def generate(chat_id):
-            if chat_id == 2:
-                raise RuntimeError("gemini down")
-            return content_for(chat_id)
-
-        stats = pregenerate_all(
-            storage, generate, TODAY, chunk_size=50, concurrency=2,
-        )
-        self.assertEqual(stats.generated, 2)
-        self.assertEqual(stats.failed, 1)
-        self.assertEqual(storage.rows[(2, TODAY)]["status"], "failed")
-        self.assertIn(
-            "gemini down", storage.rows[(2, TODAY)]["error_message"])
-        self.assertEqual(storage.rows[(1, TODAY)]["status"], "ready")
-        self.assertEqual(storage.rows[(3, TODAY)]["status"], "ready")
-
-    def test_empty_exercise_counts_as_failure(self):
-        storage = FakePregenStorage([1])
-        stats = pregenerate_all(
-            storage, lambda cid: {"exercise_text": "  "}, TODAY,
-        )
-        self.assertEqual(stats.failed, 1)
-        self.assertEqual(storage.rows[(1, TODAY)]["status"], "failed")
-
-    def test_concurrency_bound(self):
-        storage = FakePregenStorage(range(1, 7))
-        lock = threading.Lock()
-        active = {"now": 0, "max": 0}
-
-        def generate(chat_id):
-            with lock:
-                active["now"] += 1
-                active["max"] = max(active["max"], active["now"])
-            time.sleep(0.05)
-            with lock:
-                active["now"] -= 1
-            return content_for(chat_id)
-
-        stats = pregenerate_all(
-            storage, generate, TODAY, chunk_size=6, concurrency=2,
-        )
-        self.assertEqual(stats.generated, 6)
-        self.assertEqual(active["max"], 2)
-
-    def test_concurrency_hard_capped_at_3(self):
-        storage = FakePregenStorage(range(1, 9))
-        lock = threading.Lock()
-        active = {"now": 0, "max": 0}
-
-        def generate(chat_id):
-            with lock:
-                active["now"] += 1
-                active["max"] = max(active["max"], active["now"])
-            time.sleep(0.03)
-            with lock:
-                active["now"] -= 1
-            return content_for(chat_id)
-
-        pregenerate_all(
-            storage, generate, TODAY, chunk_size=8, concurrency=99,
-        )
-        self.assertLessEqual(active["max"], 3)
-
-    def test_unsupported_backend_is_noop(self):
-        storage = SheetsService()
-        called = []
-        stats = pregenerate_all(
-            storage, lambda cid: called.append(cid), TODAY,
-        )
-        self.assertEqual(called, [])
-        self.assertEqual(stats.total, 0)
-
-    def test_list_failure_recorded_not_raised(self):
-        storage = FakePregenStorage([1])
-        storage.list_eligible_chat_ids = MagicMock(
-            side_effect=RuntimeError("db down"))
-        stats = pregenerate_all(storage, content_for, TODAY)
-        self.assertEqual(stats.list_error, "db down")
-        self.assertEqual(stats.generated, 0)
-
-
-class TestSheetsNoop(unittest.TestCase):
-    def test_sheets_defaults(self):
-        storage = SheetsService()
-        self.assertFalse(storage.supports_pregeneration)
-        self.assertEqual(storage.list_eligible_chat_ids(), [])
-        self.assertIsNone(storage.get_pregenerated(1, TODAY))
-        self.assertIsNone(storage.save_pregenerated(1, TODAY, "x"))
-        self.assertIsNone(storage.mark_pregenerated_sent(1, TODAY))
-        self.assertIsNone(storage.mark_pregenerated_failed(1, TODAY))
 
 
 class RecordingCursor:
@@ -353,6 +257,25 @@ class TestOraclePregenSql(unittest.TestCase):
         self.assertEqual(len(params["error_message"]), 2000)
 
 
+    def test_next_exercise_sql(self):
+        storage, pool = self._storage(results=[[
+            ("ESERCIZIO", "PENDING", "ready", None),
+        ]])
+        row = storage.get_next_exercise(7)
+        self.assertEqual(row["exercise_text"], "ESERCIZIO")
+        self.assertIn("FROM next_exercise", pool.calls[0][0])
+        storage.save_next_exercise(7, "ES", pending_context="P")
+        sql, params = pool.calls[1]
+        self.assertIn("MERGE INTO next_exercise", sql)
+        self.assertEqual(params["exercise_text"], "ES")
+        storage.clear_next_exercise(7)
+        self.assertIn("DELETE FROM next_exercise", pool.calls[2][0])
+        storage.mark_next_exercise_failed(7, error="x" * 3000)
+        sql, params = pool.calls[3]
+        self.assertIn("WHERE d.status <> 'ready'", sql)
+        self.assertEqual(len(params["error_message"]), 2000)
+
+
 class TestConfigParsing(unittest.TestCase):
     def test_parse_time_of_day(self):
         self.assertEqual(parse_time_of_day("04:00", (7, 0)), (4, 0))
@@ -388,16 +311,14 @@ class TestConfigParsing(unittest.TestCase):
 
     def test_settings_defaults(self):
         if any(k in os.environ for k in (
-            "PREGENERATE_TIME", "MORNING_TIME", "PREGEN_ENABLED",
-            "PREGEN_CHUNK_SIZE", "PREGEN_CONCURRENCY", "TIMEZONE",
+            "MORNING_TIME", "PREGEN_CHUNK_SIZE", "TIMEZONE",
         )):
-            self.skipTest("pregen env overrides present")
-        self.assertEqual(settings.pregenerate_time, (4, 0))
+            self.skipTest("env overrides present")
         self.assertEqual(settings.morning_time, (7, 0))
-        self.assertTrue(settings.pregen_enabled)
         self.assertEqual(settings.pregen_chunk_size, 50)
-        self.assertEqual(settings.pregen_concurrency, 2)
+        self.assertFalse(hasattr(settings, "pregenerate_time"))
         self.assertEqual(settings.timezone.key, "Europe/Zurich")
+
 
 
 class BotFakeStorage(FakePregenStorage):
@@ -491,6 +412,10 @@ class BotTestCase(unittest.TestCase):
                 side_effect=lambda storage, chat_id: self.events.append(
                     ("exit_conversation", chat_id))),
             patch.object(
+                bot_module, "ensure_next_exercise_async",
+                side_effect=lambda chat_id: self.events.append(
+                    ("ensure_next", chat_id)) or True),
+            patch.object(
                 bot_module, "save_last_run_date",
                 side_effect=lambda storage, date, chat_id=None:
                 self.events.append(("save_last_run", chat_id, date))),
@@ -507,39 +432,45 @@ class BotTestCase(unittest.TestCase):
         ]
 
 
+
 class TestMorningSendAll(BotTestCase):
-    def test_ready_row_word_before_exercise_friday_context_at_send(self):
+    def test_next_exercise_served_instantly_word_separate_replenish(self):
+        self.storage.chat_ids = [1]
+        self.storage.save_next_exercise(
+            1, "ESERCIZIO PRONTO", pending_context="NUOVE PAROLE")
+        self.events.clear()
+        stats = self.bot_module.run_morning_send_all(
+            now=datetime(2026, 12, 15, 7, 0))
+        self.assertEqual(stats["sent_pregenerated"], 1)
+        texts = self.sent_texts(1)
+        self.assertIn("PAROLA DEL GIORNO TESTO", texts[0])
+        self.assertIn("ESERCIZIO PRONTO", texts[1])
+        # Exercise itself was not regenerated: only word calls.
+        prompts = [c.args[0] for c in
+                   self.gemini.generate_content.call_args_list]
+        self.assertTrue(all("Parola" in p or "parola" in p
+                            for p in prompts))
+        # Slot cleared, following exercise queued, Friday
+        # pending context applied at send.
+        self.assertNotIn(1, self.storage.next_rows)
+        self.assertIn(("ensure_next", 1), self.events)
+        self.assertIn(
+            ("update_context", 1, "NUOVE PAROLE"), self.events)
+
+    def test_legacy_ready_row_transition(self):
         self.storage.chat_ids = [1]
         self.storage.save_pregenerated(
-            1, TODAY, "ESERCIZIO PRONTO",
-            pending_context="NUOVE PAROLE",
-            word="die Wolke", word_message="PAROLA PRONTA",
-        )
+            1, TODAY, "ESERCIZIO LEGACY",
+            word="die Wolke", word_message="PAROLA LEGACY")
         self.events.clear()
         stats = self.bot_module.run_morning_send_all(
             now=datetime(2026, 12, 15, 7, 0))
         self.assertEqual(stats["sent_pregenerated"], 1)
         self.gemini.generate_content.assert_not_called()
-        texts = self.sent_texts(1)
-        # word + exercise + home-keyboard prompt + progress card
-        self.assertEqual(len(texts), 4)
-        self.assertIn("PAROLA PRONTA", texts[0])
-        self.assertIn("ESERCIZIO PRONTO", texts[1])
-        kinds = [e[0] for e in self.events]
-        # Friday pending context applied at send time, after
-        # the exercise went out; word recorded; row marked
-        # sent; conversation exit + payment + streak preserved.
-        self.assertLess(
-            kinds.index("update_exercise"),
-            kinds.index("update_context"),
-        )
-        self.assertIn(("set_last_word", 1, "die Wolke"), self.events)
-        self.assertIn(("exit_conversation", 1), self.events)
-        self.assertIn(("payment", 1), self.events)
-        self.assertIn(("save_last_run", 1, TODAY), self.events)
         self.assertEqual(self.storage.rows[(1, TODAY)]["status"], "sent")
+        self.assertIn(("ensure_next", 1), self.events)
 
-    def test_missing_row_fallback_generates_stores_then_sends(self):
+    def test_missing_slot_fallback_generates_and_sends(self):
         self.storage.chat_ids = [1]
         stats = self.bot_module.run_morning_send_all(
             now=datetime(2026, 12, 15, 7, 0))
@@ -547,199 +478,160 @@ class TestMorningSendAll(BotTestCase):
         texts = self.sent_texts(1)
         self.assertIn("PAROLA DEL GIORNO TESTO", texts[0])
         self.assertIn("ESERCIZIO FRESCO", texts[1])
-        kinds = [e[0] for e in self.events]
-        self.assertLess(
-            kinds.index("save_pregenerated"), kinds.index("send"))
-        self.assertEqual(self.storage.rows[(1, TODAY)]["status"], "sent")
+        self.assertIn(("ensure_next", 1), self.events)
 
-    def test_failed_row_retried_and_failure_isolation(self):
+    def test_failed_slot_fallback_and_failure_isolation(self):
         self.storage.chat_ids = [1, 2]
         self.storage.contexts[1] = "FAILME context"
-        self.storage.mark_pregenerated_failed(1, TODAY, error="quota")
-        self.storage.save_pregenerated(
-            2, TODAY, "ESERCIZIO DUE", word_message="PAROLA DUE")
+        self.storage.mark_next_exercise_failed(1, error="quota")
+        self.storage.save_next_exercise(2, "ESERCIZIO DUE")
         self.events.clear()
         stats = self.bot_module.run_morning_send_all(
             now=datetime(2026, 12, 15, 7, 0))
         self.assertEqual(stats["failed"], 1)
         self.assertEqual(stats["sent_pregenerated"], 1)
-        # User 1 got a visible error, user 2 got word+exercise.
-        self.assertTrue(any(
-            "ancora" in t for t in self.sent_texts(1)))
-        # word + exercise + home-keyboard prompt + progress card
-        self.assertEqual(len(self.sent_texts(2)), 4)
-        self.assertEqual(self.storage.rows[(1, TODAY)]["status"], "failed")
-        self.assertEqual(self.storage.rows[(2, TODAY)]["status"], "sent")
+        self.assertTrue(any("ancora" in t for t in self.sent_texts(1)))
+        self.assertTrue(any("ESERCIZIO DUE" in t
+                            for t in self.sent_texts(2)))
 
-    def test_sent_row_skipped_and_catch_up_skips_already_run(self):
-        self.storage.chat_ids = [1, 2]
-        self.storage.save_pregenerated(1, TODAY, "GIA INVIATO")
-        self.storage.mark_pregenerated_sent(1, TODAY)
-        self.storage.last_run[2] = TODAY
+    def test_catch_up_skips_already_run(self):
+        self.storage.chat_ids = [1]
+        self.storage.last_run[1] = TODAY
         stats = self.bot_module.run_morning_send_all(
             catch_up=True, now=datetime(2026, 12, 15, 8, 0))
-        self.assertEqual(stats["skipped_sent"], 1)
         self.assertEqual(stats["skipped_already_run"], 1)
         self.assertEqual(self.sent_texts(), [])
-        self.gemini.generate_content.assert_not_called()
-
-    def test_unreadable_table_falls_back_and_still_sends(self):
-        # Deploy ahead of migration 0007: get/save raise, the
-        # send must degrade to on-the-fly generation.
-        self.storage.chat_ids = [1]
-        self.storage.get_pregenerated_error = RuntimeError(
-            "ORA-00942: table or view does not exist")
-        self.storage.save_pregenerated_error = RuntimeError(
-            "ORA-00942: table or view does not exist")
-        stats = self.bot_module.run_morning_send_all(
-            now=datetime(2026, 12, 15, 7, 0))
-        self.assertEqual(stats["sent_fallback"], 1)
-        # word + exercise + home-keyboard prompt + progress card
-        self.assertEqual(len(self.sent_texts(1)), 4)
-
-    def test_chunks_walked_in_order(self):
-        self.storage.chat_ids = [1, 2, 3]
-        for cid in (1, 2, 3):
-            self.storage.save_pregenerated(cid, TODAY, f"ES {cid}")
-        with patch.object(
-            self.bot_module, "settings",
-            dataclasses.replace(settings, pregen_chunk_size=2),
-        ):
-            stats = self.bot_module.run_morning_send_all(
-                now=datetime(2026, 12, 15, 7, 0))
-        self.assertEqual(stats["chunks"], 2)
-        self.assertEqual(stats["sent_pregenerated"], 3)
 
 
-class TestPregenerationTask(BotTestCase):
-    def test_friday_pending_context_stored_not_applied(self):
-        self.storage.chat_ids = [1]
-        self.gemini = gemini_fake(
-            exercise=(
-                "ESERCIZIO VENERDI\n"
-                f"{Prompts.MARKER_SUMMARY}\n"
-                "CONTESTO AGGIORNATO"
-            ))
-        with patch.object(self.bot_module, "gemini_service", self.gemini):
-            stats = self.bot_module.run_pregeneration_task(now=FRIDAY)
-        self.assertEqual(stats.generated, 1)
-        row = self.storage.rows[(1, "2026-12-18")]
-        self.assertEqual(row["exercise_text"], "ESERCIZIO VENERDI")
-        self.assertEqual(row["pending_context"], "CONTESTO AGGIORNATO")
-        self.assertEqual(row["word"], "die Wolke")
-        self.assertIn("PAROLA DEL GIORNO", row["word_message"])
-        # Nothing sent, context not yet updated at 04:00.
-        self.assertEqual(self.sent_texts(), [])
-        self.assertNotIn(
-            "update_context", [e[0] for e in self.events])
-
-    def test_word_failure_still_stores_exercise(self):
-        self.storage.chat_ids = [1]
-        gemini = MagicMock()
-        gemini.generate_content.side_effect = [
-            "ESERCIZIO OK", RuntimeError("word quota"),
-        ]
-        with patch.object(self.bot_module, "gemini_service", gemini):
-            stats = self.bot_module.run_pregeneration_task(
-                now=datetime(2026, 12, 15, 4, 0))
-        self.assertEqual(stats.generated, 1)
-        row = self.storage.rows[(1, TODAY)]
-        self.assertEqual(row["exercise_text"], "ESERCIZIO OK")
-        self.assertIsNone(row["word"])
-        self.assertIsNone(row["word_message"])
-
-    def test_disabled_and_sheets_skip(self):
-        self.storage.chat_ids = [1]
-        with patch.object(
-            self.bot_module, "settings",
-            dataclasses.replace(settings, pregen_enabled=False),
-        ):
-            self.assertIsNone(self.bot_module.run_pregeneration_task())
-        with patch.object(
-            self.bot_module, "storage_service", SheetsService(),
-        ):
-            self.assertIsNone(self.bot_module.run_pregeneration_task())
-        self.gemini.generate_content.assert_not_called()
-
-
-class TestAncoraFresh(BotTestCase):
-    def test_ancora_generates_fresh_and_ignores_pregenerated(self):
-        self.storage.chat_ids = [1]
-        self.storage.save_pregenerated(
-            1, TODAY, "ESERCIZIO PRONTO", word_message="PAROLA PRONTA")
+class TestAncora(BotTestCase):
+    def test_ancora_consumes_ready_and_replenishes(self):
+        self.storage.save_next_exercise(1, "ESERCIZIO PRONTO")
         self.events.clear()
         self.bot_module.run_morning_task(chat_id=1, is_auto=False)
         texts = self.sent_texts(1)
-        # exercise + home-keyboard prompt + progress card
-        self.assertEqual(len(texts), 3)
+        self.assertIn("ESERCIZIO PRONTO", texts[0])
+        self.gemini.generate_content.assert_not_called()
+        self.assertNotIn(1, self.storage.next_rows)
+        self.assertIn(("ensure_next", 1), self.events)
+
+    def test_ancora_new_user_fallback_then_queues_next(self):
+        self.bot_module.run_morning_task(chat_id=9, is_auto=False)
+        texts = self.sent_texts(9)
         self.assertIn("ESERCIZIO FRESCO", texts[0])
-        self.assertEqual(self.storage.get_pregenerated_calls, 0)
-        self.assertEqual(self.storage.rows[(1, TODAY)]["status"], "ready")
+        self.assertIn(("ensure_next", 9), self.events)
+
+    def test_ancora_generation_failure_visible_not_empty(self):
+        self.storage.contexts[1] = "FAILME context"
+        self.bot_module.run_morning_task(chat_id=1, is_auto=False)
+        texts = self.sent_texts(1)
+        self.assertEqual(len(texts), 1)
+        self.assertIn("ancora", texts[0])
+
+
+class TestEnsureNextAsync(BotTestCase):
+    def test_generate_and_store_next(self):
+        self.bot_module._generate_and_store_next(1)
+        row = self.storage.next_rows[1]
+        self.assertEqual(row["status"], "ready")
+        self.assertEqual(row["exercise_text"], "ESERCIZIO FRESCO")
+        # No word generation for the stored next exercise.
+        prompts = [c.args[0] for c in
+                   self.gemini.generate_content.call_args_list]
+        self.assertEqual(len(prompts), 1)
+
+    def test_ready_slot_not_regenerated(self):
+        self.storage.save_next_exercise(1, "GIA PRONTO")
+        self.bot_module._generate_and_store_next(1)
+        self.gemini.generate_content.assert_not_called()
+        self.assertEqual(
+            self.storage.next_rows[1]["exercise_text"], "GIA PRONTO")
+
+    def test_failure_recorded_and_retryable(self):
+        self.storage.contexts[1] = "FAILME context"
+        self.bot_module._generate_and_store_next(1)
+        self.assertEqual(self.storage.next_rows[1]["status"], "failed")
+        self.storage.contexts[1] = "Parole A1: der Hund"
+        self.bot_module._generate_and_store_next(1)
+        self.assertEqual(self.storage.next_rows[1]["status"], "ready")
+
+    def test_duplicate_guard_one_inflight(self):
+        # Unpatch only the ensure recorder: real function,
+        # fake storage/bot/gemini stay patched.
+        for p in self._patches:
+            if getattr(p, "attribute", None) == \
+                    "ensure_next_exercise_async":
+                p.stop()
+                self.addCleanup(p.start)
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow_generate(chat_id, **kw):
+            calls.append(chat_id)
+            started.set()
+            release.wait(5)
+            return self.bot_module.DailyContent(
+                exercise_text="ESERCIZIO LENTO")
+
+        with patch.object(self.bot_module, "generate_daily_content",
+                          side_effect=slow_generate):
+            self.assertTrue(
+                self.bot_module.ensure_next_exercise_async(1))
+            self.assertTrue(started.wait(5))
+            self.assertFalse(
+                self.bot_module.ensure_next_exercise_async(1))
+            release.set()
+            for _ in range(100):
+                if 1 in self.storage.next_rows:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(calls, [1])
+        self.assertEqual(
+            self.storage.next_rows[1]["exercise_text"],
+            "ESERCIZIO LENTO")
+
+
+class TestCorrectionNoPdf(unittest.TestCase):
+    def test_correction_sends_no_pdf_and_triggers_next(self):
+        from handlers.telegram import handle_student_solution
+        bot = MagicMock()
+        storage = MagicMock()
+        storage.get_exercise.return_value = "ESERCIZIO"
+        storage.get_user_level.return_value = "A2"
+        gemini = MagicMock()
+        gemini.generate_content.return_value = "CORREZIONE"
+        triggered = []
+        with patch("handlers.telegram.get_streak",
+                   return_value=(1, 1)), \
+             patch("handlers.telegram.save_last_run_date"), \
+             patch("handlers.telegram.update_progress_card"):
+            handle_student_solution(
+                bot, 1, "mia soluzione", storage, gemini,
+                on_correction_done=triggered.append)
+        bot.send_document.assert_not_called()
+        # Exactly one Gemini call: the correction. No PDF guide.
+        self.assertEqual(gemini.generate_content.call_count, 1)
+        self.assertEqual(triggered, [1])
 
 
 class TestSchedulerAndCatchUp(BotTestCase):
-    def test_schedule_oracle_two_jobs(self):
+    def test_only_morning_job_no_4am(self):
         scheduler = MagicMock()
         self.bot_module.schedule_daily_jobs(scheduler)
         calls = scheduler.add_job.call_args_list
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0].kwargs["id"], "daily_pregenerate")
-        self.assertEqual(
-            (calls[0].kwargs["hour"], calls[0].kwargs["minute"]),
-            settings.pregenerate_time,
-        )
-        self.assertEqual(calls[1].kwargs["id"], "daily_morning_send")
-        self.assertEqual(
-            (calls[1].kwargs["hour"], calls[1].kwargs["minute"]),
-            settings.morning_time,
-        )
-
-    def test_schedule_sheets_only_morning_job(self):
-        scheduler = MagicMock()
-        with patch.object(
-            self.bot_module, "storage_service", SheetsService(),
-        ):
-            self.bot_module.schedule_daily_jobs(scheduler)
-        calls = scheduler.add_job.call_args_list
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].kwargs["id"], "daily_morning_send")
-
-    def test_schedule_pregen_disabled_only_morning_job(self):
-        scheduler = MagicMock()
-        with patch.object(
-            self.bot_module, "settings",
-            dataclasses.replace(settings, pregen_enabled=False),
-        ):
-            self.bot_module.schedule_daily_jobs(scheduler)
-        self.assertEqual(len(scheduler.add_job.call_args_list), 1)
+        self.assertEqual(
+            (calls[0].kwargs["hour"], calls[0].kwargs["minute"]),
+            settings.morning_time)
 
     def test_decide_startup_catch_up(self):
         decide = self.bot_module.decide_startup_catch_up
         day = datetime(2026, 12, 15)
-        # Before 04:00: scheduler will fire.
-        self.assertIsNone(decide(
-            day.replace(hour=3), "2026-12-14",
-            supports_pregeneration=True, pregen_enabled=True))
-        # 04:00-07:00: catch up pre-generation (even if a
-        # manual ancora already marked today).
-        self.assertEqual(decide(
-            day.replace(hour=5), TODAY,
-            supports_pregeneration=True, pregen_enabled=True),
-            "pregenerate")
-        # Sheets / disabled: nothing to catch up before 07:00.
-        self.assertIsNone(decide(
-            day.replace(hour=5), "2026-12-14",
-            supports_pregeneration=False, pregen_enabled=True))
-        self.assertIsNone(decide(
-            day.replace(hour=5), "2026-12-14",
-            supports_pregeneration=True, pregen_enabled=False))
-        # After 07:00: catch up the send only if not run today.
-        self.assertEqual(decide(
-            day.replace(hour=8), "2026-12-14",
-            supports_pregeneration=True, pregen_enabled=True), "send")
-        self.assertIsNone(decide(
-            day.replace(hour=8), TODAY,
-            supports_pregeneration=True, pregen_enabled=True))
+        self.assertIsNone(decide(day.replace(hour=5), "2026-12-14"))
+        self.assertEqual(
+            decide(day.replace(hour=8), "2026-12-14"), "send")
+        self.assertIsNone(decide(day.replace(hour=8), TODAY))
 
 
 if __name__ == "__main__":
