@@ -566,6 +566,24 @@ breaks the exercise, conversation or correction flow.
   fallback if the markup is rejected. Static content like the
   demo quiz; DB-stored lessons/exercises are the next step.
 
+## Per-word spoiler translations
+
+In the daily/`ancora` exercise each German translation is
+hidden behind its **own** Telegram spoiler
+(`ieri <tg-spoiler>gestern</tg-spoiler>`), so tapping reveals
+only that word — the old parenthetical translations are gone.
+Flashcards likewise carry exactly one spoiler per card.
+Prompts ask Gemini for this format, and
+`services/spoilers.py` post-processes deterministically:
+parenthetical vocabulary translations become individual
+spoilers (grammar notes in parentheses stay untouched),
+grouped multi-line spoiler blocks are split per card, nested
+spoilers are flattened, and the text is HTML-escaped for
+Telegram HTML parse mode. Applied at generation time (04:00
+pre-generation and `ancora` share the path) and again at send
+time, so exercises stored before this change are converted
+too.
+
 ## Demo quiz (`demoquiz`, hidden)
 
 `demoquiz` (or `/demoquiz`) sends a fake, static 3-question

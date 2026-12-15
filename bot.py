@@ -27,6 +27,7 @@ from services.telegram_webhook import TelegramWebhook
 from services.admin_logs import parse_logs_command, try_handle_admin_update
 from services.daily_pregen import iter_user_chunks, pregenerate_all
 from services.word_of_day import generate_word_message, send_word_message
+from services.spoilers import apply_daily_exercise_spoilers
 from services.telegram_ux import (
     home_keyboard,
     setup_bot_commands,
@@ -165,6 +166,16 @@ def generate_daily_content(
             f"Gemini returned no exercise text for chat {chat_id}"
         )
 
+    # Per-word spoilers: each German translation hidden behind
+    # its own spoiler (prompt asks for it; post-processing
+    # converts any parenthetical translations the model still
+    # emits and escapes the text for HTML parse mode). The
+    # Friday pending context above is split off first and is
+    # never touched. Idempotent, and applied again at send
+    # time so pre-generated exercises stored before this
+    # change are converted too.
+    exercise_text = apply_daily_exercise_spoilers(exercise_text)
+
     # Word of the day: generated after the exercise so a Gemini
     # failure above cannot leave a word with no exercise; its
     # own failure never blocks the exercise. Skipped when
@@ -256,9 +267,13 @@ def send_daily_content(
                     "(exercise still sent): %s", chat_id, e,
                 )
 
+    # HTML parse mode so the per-word <tg-spoiler> translations
+    # render hidden; apply_* is idempotent and also converts
+    # exercises pre-generated (04:00) before this change.
     send_long_message(
         bot=bot, chat_id=chat_id,
-        text=f"🌅 {content.exercise_text}",
+        text=f"🌅 {apply_daily_exercise_spoilers(content.exercise_text)}",
+        parse_mode="HTML",
     )
 
     # --- exercise delivered; everything below is best-effort ---
