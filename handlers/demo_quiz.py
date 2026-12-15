@@ -24,6 +24,9 @@ from dataclasses import dataclass
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from config import settings
+from services.telegram_ux import react, send_milestone
+
 logger = logging.getLogger(__name__)
 
 CALLBACK_PREFIX = "dq:"
@@ -240,6 +243,8 @@ def handle_demo_callback(bot, call) -> bool:
         bot.answer_callback_query(
             call.id, text="✅ Giusto!" if option == q.correct else "❌"
         )
+        if option == q.correct:
+            react(bot, chat_id, message_id, "✅")
         edit(
             format_feedback(question, option, score),
             feedback_buttons(question, score),
@@ -254,6 +259,13 @@ def handle_demo_callback(bot, call) -> bool:
             edit(format_question(question), question_buttons(question, score))
         elif question == len(QUESTIONS):
             edit(format_final(score), final_buttons())
+            effect_id = getattr(settings, "telegram_message_effect_id", "")
+            if score == len(QUESTIONS) and effect_id:
+                send_milestone(
+                    bot, chat_id,
+                    "🎉 Quiz perfetto! Weiter so!",
+                    effect_id=effect_id,
+                )
         return True
 
     logger.warning("Ignoring malformed demo-quiz callback %r", data)

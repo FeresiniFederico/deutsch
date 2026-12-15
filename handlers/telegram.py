@@ -9,9 +9,22 @@ from config import settings
 from prompts.templates import Prompts
 from services.storage import CONVERSATION_STATUS, StorageService
 from handlers.conversation import (
+    handle_conversation_hint,
     handle_conversation_reply,
     start_conversation,
     stop_conversation,
+)
+from services.telegram_ux import (
+    PROGRESS_CALLBACK_PREFIX,
+    canonical_input,
+    home_keyboard,
+    parse_start_payload,
+    react,
+    send_chat_action,
+    send_lesson_card,
+    send_milestone,
+    setup_admin_commands,
+    update_progress_card,
 )
 from services.access import AccessService, AccessTier, DefaultAccessService
 from services.payment import PaymentService
@@ -53,6 +66,8 @@ SUPPORTED_INPUTS = (
     ("/start", "Registrati (piano gratuito) e mostra il benvenuto"),
     ("?", "Mostra questo elenco dei comandi disponibili"),
     ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
+    ("lezione", "Lezione di grammatica con quiz deterministico"),
+    ("progress", "Mostra e aggiorna la scheda progressi fissata"),
     ("word", "Una parola tedesca a caso per il tuo livello, con etimologia ed esempi"),
     ("audio", "Genera l'audio dell'esercizio del giorno"),
     ("context", "Mostra il contesto attuale di apprendimento"),
@@ -98,7 +113,10 @@ def format_welcome(created: bool) -> str:
 
 def handle_help_command(bot: TeleBot, chat_id: int | str) -> None:
     """Handles '?' request: sends the list of supported inputs."""
-    bot.send_message(chat_id, format_supported_inputs())
+    bot.send_message(
+        chat_id, format_supported_inputs(),
+        reply_markup=home_keyboard(),
+    )
 
 
 def send_long_message(bot: TeleBot, chat_id: int | str, text: str, max_len: int = 4000, parse_mode: str | None = None) -> None:
@@ -147,6 +165,7 @@ def send_audio_message(
         bot.send_message(chat_id, "⚠️ Non c'è nessun testo da convertire in audio.")
         return
 
+    send_chat_action(bot, chat_id, "upload_voice")
     try:
         audio_buf = create_audio_buffer(text, lang=lang, filename=filename)
         # Telegram captions are capped at 1024 characters
@@ -168,6 +187,7 @@ def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageServi
             bot.send_message(chat_id, "⚠️ Nessun esercizio presente, nessun testo da elaborare.")
             return
 
+        send_chat_action(bot, chat_id, "typing")
         prompt = Prompts.audio_translation(exercise_text, level=_user_level(storage, chat_id))
         translated_text = gemini.generate_content(prompt)
 
@@ -200,6 +220,7 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
             bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare il testo.")
             return
 
+        send_chat_action(bot, chat_id, "typing")
         prompt = Prompts.text_msg(context_text, level=_user_level(storage, chat_id))
         text_reply = gemini.generate_content(prompt)
 
@@ -223,6 +244,7 @@ def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: Storage
             bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare le flashcards.")
             return
 
+        send_chat_action(bot, chat_id, "typing")
         prompt = Prompts.flashcards(context_text, level=_user_level(storage, chat_id))
         flashcards_reply = gemini.generate_content(prompt)
 
@@ -262,6 +284,7 @@ def handle_word_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
     and examples. Repeatable. A failure always replies with a
     retry message — a manual command must never stay silent.
     """
+    send_chat_action(bot, chat_id, "typing")
     try:
         sent = send_manual_word(
             bot=bot,
@@ -298,6 +321,7 @@ def handle_student_solution(
         exercise_context = storage.get_exercise(chat_id)
         logger.info("Correction request received from chat %s. Exercise length: %d", chat_id, len(exercise_context))
 
+        send_chat_action(bot, chat_id, "typing")
         prompt = Prompts.exercise_correction(
             exercise_context=exercise_context,
             student_answer=solution_text,
@@ -315,10 +339,23 @@ def handle_student_solution(
         streak_msg = format_streak_message(streak, max_streak)
         if streak_msg:
             bot.send_message(chat_id, streak_msg.strip())
+        if streak in (7, 30, 100):
+            react(bot, chat_id, reply_to_message_id, "🔥")
+            effect_id = getattr(
+                settings, "telegram_message_effect_id", "",
+            )
+            if effect_id:
+                send_milestone(
+                    bot, chat_id,
+                    f"🎉 Traguardo streak: {streak} giorni!",
+                    effect_id=effect_id,
+                )
+        update_progress_card(bot, storage, chat_id)
 
         # Step 2: scheda approfondita in HTML -> PDF -> Telegram
         try:
             bot.send_message(chat_id, "📘 Sto preparando il PDF di approfondimento sugli errori e sulla grammatica...")
+            send_chat_action(bot, chat_id, "upload_document")
             html_prompt = Prompts.correction_study_guide_html(
                 exercise_context=exercise_context,
                 student_answer=solution_text,
@@ -408,7 +445,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
     # idempotent and reports new vs returning).
     registered_chats: set = set()
 
-    def ensure_registered(message, chat_id) -> bool:
+    def ensure_registered(message, chat_id, from_user=None) -> bool:
         """Registers chat_id as free if new; True when just created.
 
         Sheets backend: no-op returning False. A storage failure
@@ -417,7 +454,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         ensure = getattr(storage, "ensure_user", None)
         if ensure is None:
             return False
-        from_user = getattr(message, "from_user", None)
+        if from_user is None:
+            from_user = getattr(message, "from_user", None)
         try:
             created = bool(ensure(
                 chat_id,
@@ -439,7 +477,13 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # First token, without @botname suffix: "/start", "/start payload"
         command_token = command.split()[0].split("@")[0] if command else ""
         chat_id = message.chat.id
-        logger.info("Message received from %s: '%s'", chat_id, text)
+        # Deep-link claim tokens are secrets-in-waiting: never log
+        # the payload of a /start claim_... link.
+        log_text = text
+        payload = parse_start_payload(text)
+        if payload is not None and payload.kind == "claim":
+            log_text = "/start claim_<redacted>"
+        logger.info("Message received from %s: '%s'", chat_id, log_text)
 
         # Temporary admin-only /logs (services/admin_logs.py).
         # Normally consumed by the webhook fast path in bot.py
@@ -491,7 +535,67 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                     "Could not reset conversation on /start for %s: %s",
                     chat_id, e,
                 )
-            bot.reply_to(message, format_welcome(created))
+            bot.reply_to(
+                message, format_welcome(created),
+                reply_markup=home_keyboard(),
+            )
+            # Admins get the /logs command-menu scope for this
+            # chat (display only; role is re-checked per call).
+            try:
+                if storage.is_admin(chat_id):
+                    threading.Thread(
+                        target=setup_admin_commands,
+                        args=(bot, chat_id), daemon=True,
+                    ).start()
+            except Exception as e:
+                logger.warning(
+                    "Admin menu-scope check failed for %s: %s",
+                    chat_id, e,
+                )
+            update_progress_card(bot, storage, chat_id)
+            # Deep-link payload (?start=lesson_... / ref_... /
+            # claim_...): route after the welcome so registration
+            # and the home keyboard always happen first.
+            payload = parse_start_payload(text)
+            if payload is not None:
+                if payload.kind == "lesson":
+                    send_lesson_card(bot, chat_id)
+                elif payload.kind == "ref":
+                    bot.send_message(
+                        chat_id,
+                        "🤝 Grazie per l'invito! Tocca 📚 Lezione "
+                        "per iniziare, o ✏️ Esercizio per il "
+                        "primo esercizio.",
+                        reply_markup=home_keyboard(),
+                    )
+                elif payload.kind == "claim":
+                    # Recognised, never redeemed from a link
+                    # parameter alone: granting a paid tier needs
+                    # the payment-claim flow, not a guessable URL.
+                    bot.send_message(
+                        chat_id,
+                        "🔗 Ho ricevuto il tuo link di attivazione. "
+                        "L'attivazione automatica non è ancora "
+                        "disponibile: il tuo piano resta quello "
+                        "attuale. Se hai pagato sul sito, "
+                        "contattaci per completare l'attivazione.",
+                        reply_markup=home_keyboard(),
+                    )
+                elif payload.kind == "invalid":
+                    bot.send_message(
+                        chat_id,
+                        "⚠️ Il link che hai usato non è valido, "
+                        "ma sei comunque registrato: usa i "
+                        "pulsanti qui sotto per iniziare.",
+                        reply_markup=home_keyboard(),
+                    )
+                else:
+                    bot.send_message(
+                        chat_id,
+                        "👋 Benvenuto! Usa i pulsanti qui sotto "
+                        "per iniziare.",
+                        reply_markup=home_keyboard(),
+                    )
             return
 
         # Defensive auto-registration: a chat whose first message
@@ -504,8 +608,43 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # and any other message — including words that are commands
         # outside the mode, like "ancora" — is a reply in the
         # conversation. The daily exercise also ends the mode
-        # (see bot.run_morning_task).
+        # (see bot.run_morning_task). Reply-keyboard labels follow
+        # the same rule: inside a conversation only Stop/Hint are
+        # commands, home labels are conversation replies.
+        try:
+            in_conversation = (
+                storage.get_conversation_status(chat_id) == CONVERSATION_STATUS
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not read conversation status for chat %s: %s", chat_id, e
+            )
+            in_conversation = False
+
+        if in_conversation:
+            label_command = canonical_input(text, in_conversation=True)
+            if label_command == "hint":
+                handle_conversation_hint(bot, chat_id, storage)
+                return
+            if label_command == "stop" or command in ("stop", "/stop"):
+                stop_conversation(bot, chat_id, storage)
+                return
+            if command not in ("conversation", "/conversation"):
+                threading.Thread(
+                    target=handle_conversation_reply,
+                    args=(bot, chat_id, text, storage, gemini),
+                    daemon=True,
+                ).start()
+                return
+            # "conversation" inside the mode restarts it (below).
+
+        # Home reply-keyboard labels map to canonical commands.
+        label_command = canonical_input(text)
+        if label_command is not None:
+            command = label_command
+
         if command in ("conversation", "/conversation"):
+            send_chat_action(bot, chat_id, "typing")
             threading.Thread(
                 target=start_conversation,
                 args=(bot, chat_id, storage, gemini),
@@ -517,23 +656,6 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             stop_conversation(bot, chat_id, storage)
             return
 
-        try:
-            in_conversation = (
-                storage.get_conversation_status(chat_id) == CONVERSATION_STATUS
-            )
-        except Exception as e:
-            logger.warning(
-                "Could not read conversation status for chat %s: %s", chat_id, e
-            )
-            in_conversation = False
-        if in_conversation:
-            threading.Thread(
-                target=handle_conversation_reply,
-                args=(bot, chat_id, text, storage, gemini),
-                daemon=True,
-            ).start()
-            return
-
         # Hidden static demo quiz (handlers/demo_quiz.py): not in
         # the public help. Checked after conversation precedence,
         # so inside conversation mode it is a reply like "word".
@@ -542,10 +664,22 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             return
 
         if text == "?" or command in ("/help", "help"):
-            bot.reply_to(message, format_supported_inputs())
+            bot.reply_to(
+                message, format_supported_inputs(),
+                reply_markup=home_keyboard(),
+            )
+            return
+
+        if command in ("lezione", "lesson", "/lezione", "/lesson"):
+            send_lesson_card(bot, chat_id)
+            return
+
+        if command in ("progress", "progresso", "/progress", "/progresso"):
+            update_progress_card(bot, storage, chat_id)
             return
 
         if command in ("ancora", "/ancora"):
+            send_chat_action(bot, chat_id, "typing")
             bot.reply_to(message, "🔄 Comando 'ancora' ricevuto. Avvio manuale del task mattutino...")
             threading.Thread(target=trigger_morning_task_fn,args=(chat_id,False), daemon=True).start()
             return
@@ -582,6 +716,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             else:
                 msg = format_streak_message(streak, max_streak)
                 bot.send_message(chat_id, msg.strip())
+            update_progress_card(bot, storage, chat_id)
             return
 
         if command in ("text", "/text"):
@@ -630,3 +765,55 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             bot.answer_callback_query(call.id)
             return
         handle_demo_callback(bot, call)
+
+    # Progress-card / lesson-card inline buttons (ux: prefix).
+    # Same callback_query delivery as the demo quiz; no new
+    # webhook update kind, so no re-registration is needed.
+    @bot.callback_query_handler(
+        func=lambda call: bool(
+            getattr(call, "data", "")
+            and call.data.startswith(PROGRESS_CALLBACK_PREFIX)
+        )
+    )
+    def on_ux_callback(call):
+        chat_id = call.message.chat.id
+        if access.get_tier(chat_id) is AccessTier.BLOCKED:
+            logger.warning(
+                "Blocked UX callback from chat_id %s. Ignoring.",
+                chat_id,
+            )
+            bot.answer_callback_query(call.id)
+            return
+        action = call.data[len(PROGRESS_CALLBACK_PREFIX):]
+        bot.answer_callback_query(call.id)
+        if chat_id not in registered_chats:
+            # call.message was sent by the bot; the tapping user
+            # is call.from_user.
+            ensure_registered(
+                call.message, chat_id,
+                from_user=getattr(call, "from_user", None),
+            )
+        if action == "ancora":
+            send_chat_action(bot, chat_id, "typing")
+            bot.send_message(
+                chat_id,
+                "🔄 Avvio un nuovo esercizio...",
+                reply_markup=home_keyboard(),
+            )
+            threading.Thread(
+                target=trigger_morning_task_fn,
+                args=(chat_id, False), daemon=True,
+            ).start()
+        elif action == "lezione":
+            send_lesson_card(bot, chat_id)
+        elif action == "quiz":
+            start_demo_quiz(bot, chat_id)
+        elif action == "conversation":
+            send_chat_action(bot, chat_id, "typing")
+            threading.Thread(
+                target=start_conversation,
+                args=(bot, chat_id, storage, gemini),
+                daemon=True,
+            ).start()
+        else:
+            logger.warning("Ignoring unknown UX callback %r", call.data)

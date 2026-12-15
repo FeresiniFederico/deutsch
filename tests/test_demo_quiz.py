@@ -157,8 +157,10 @@ class TestDemoQuizWiring(unittest.TestCase):
 
         def callback_handler(func=None):
             def decorator(fn):
-                captured["callback"] = fn
-                captured["callback_func"] = func
+                # First registered wins here (demo quiz); the UX
+                # callback handler registers second.
+                captured.setdefault("callback", fn)
+                captured.setdefault("callback_func", func)
                 return fn
 
             return decorator

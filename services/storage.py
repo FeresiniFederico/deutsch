@@ -53,6 +53,12 @@ it):
   ``services/daily_pregen.py``. Backends without it (Sheets)
   keep the interface defaults below and the bot keeps the
   single-chat morning task.
+- **Pinned progress card** (Oracle only): Telegram message id
+  of the progress card edited in place
+  (``users.pinned_progress_message_id``, migration 0009).
+  Sheets keeps the defaults: card sent unpinned.
+- **Admin chat ids**: chats whose DB role reaches admin, for
+  the per-chat Telegram command-menu scope. Sheets: none.
 """
 
 from abc import ABC, abstractmethod
@@ -107,6 +113,28 @@ class StorageService(ABC):
     def is_admin(self, chat_id) -> bool:
         """True when the chat's role value reaches admin."""
         return self.get_user_role_value(chat_id) >= ADMIN_ROLE_VALUE
+
+    def list_admin_chat_ids(self) -> list[int]:
+        """Chat ids whose role value reaches admin (menu scope).
+
+        Default: none (Sheets has no roles). Display only --
+        authorization always re-checks the role in handlers.
+        """
+        return []
+
+    # -- Pinned progress card ----------------------------------------
+    # Non-abstract defaults: backends without per-user storage
+    # for the card id (Sheets rollback) send the card unpinned.
+
+    supports_pinned_progress: bool = False
+
+    def get_pinned_progress_message_id(self, chat_id) -> int | None:
+        """Telegram message id of the pinned progress card, or None."""
+        return None
+
+    def set_pinned_progress_message_id(self, chat_id, message_id) -> None:
+        """Stores the progress-card message id. Default: no-op."""
+        return None
 
     def get_user_level(self, chat_id=None) -> str:
         """CEFR level code for ``chat_id`` (prompt framing).
