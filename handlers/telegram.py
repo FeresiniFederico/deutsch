@@ -4,7 +4,11 @@ Telegram message and command handlers.
 import logging
 import threading
 from telebot import TeleBot
-from telebot.types import Message
+from telebot.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from config import settings
 from prompts.templates import Prompts
 from services.storage import CONVERSATION_STATUS, StorageService
@@ -209,28 +213,132 @@ def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageServi
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione dell'audio: {e}")
 
 
-def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'text' request: generates text."""
+
+# --- Always-ready next text --------------------------------------
+# Same pattern as the next exercise: after a "text" reading is
+# consumed, the following one is generated asynchronously and
+# stored (next_text, migration 0011), so the next request is
+# instant. Empty/failed slot -> synchronous generation, never
+# an empty/silent reply. Sheets rollback: fresh generation.
+
+_next_text_lock = threading.Lock()
+_next_text_inflight: set = set()
+
+
+def _generate_text(storage, gemini, chat_id) -> str:
+    context_text = storage.get_context(chat_id)
+    if not context_text:
+        raise ValueError("learning context is empty")
+    prompt = Prompts.text_msg(
+        context_text, level=_user_level(storage, chat_id),
+    )
+    reply = gemini.generate_content(prompt)
+    if not reply or not str(reply).strip():
+        raise ValueError("Gemini returned no text")
+    return str(reply).strip()
+
+
+def _generate_and_store_next_text(bot, chat_id, storage, gemini):
     try:
-        bot.send_message(chat_id, "Generazione del testo in corso...")
-        context_text = storage.get_context(chat_id)
-
-        if not context_text:
-            bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare il testo.")
+        row = storage.get_next_text(chat_id)
+        if row and str(row.get("status") or "").lower() == "ready" \
+                and str(row.get("text") or "").strip():
             return
+        storage.save_next_text(
+            chat_id, _generate_text(storage, gemini, chat_id),
+        )
+        logger.info("Next text ready in DB for chat %s.", chat_id)
+    except Exception as e:
+        logger.error(
+            "Next-text generation failed for chat %s: %s "
+            "(retried on next trigger; consumption falls back "
+            "to on-demand generation).", chat_id, e,
+        )
+        try:
+            storage.mark_next_text_failed(chat_id, str(e))
+        except Exception as mark_err:
+            logger.warning(
+                "Could not record next-text failure for chat "
+                "%s (migration 0011 applied?): %s",
+                chat_id, mark_err,
+            )
+    finally:
+        with _next_text_lock:
+            _next_text_inflight.discard(chat_id)
 
-        send_chat_action(bot, chat_id, "typing")
-        prompt = Prompts.text_msg(context_text, level=_user_level(storage, chat_id))
-        text_reply = gemini.generate_content(prompt)
 
-        if not text_reply:
-            bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta per il testo.")
-            return
+def ensure_next_text_async(bot, chat_id, storage, gemini) -> bool:
+    """Kicks async next-text generation; True if started."""
+    if getattr(storage, "supports_next_text", False) is not True:
+        return False
+    with _next_text_lock:
+        if chat_id in _next_text_inflight:
+            return False
+        _next_text_inflight.add(chat_id)
+    threading.Thread(
+        target=_generate_and_store_next_text,
+        args=(bot, chat_id, storage, gemini),
+        daemon=True, name=f"next-text-{chat_id}",
+    ).start()
+    return True
 
-        bot.send_message(chat_id, text_reply, parse_mode="HTML")
+
+def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
+    """Handles 'text': ready stored text, else fallback generate.
+
+    Consumes the always-ready next text instantly when present
+    and queues the following one async; empty/failed slot (new
+    user, failed async generation, Sheets rollback) generates
+    synchronously -- never an empty or silent reply.
+    """
+    text_reply = None
+    consumed = False
+    if getattr(storage, "supports_next_text", False) is True:
+        try:
+            row = storage.get_next_text(chat_id)
+        except Exception as e:
+            logger.warning(
+                "Could not read next text for chat %s "
+                "(migration 0011 applied?); falling back: %s",
+                chat_id, e,
+            )
+            row = None
+        if row and str(row.get("status") or "").lower() == "ready" \
+                and str(row.get("text") or "").strip():
+            text_reply = str(row["text"]).strip()
+            consumed = True
+    try:
+        if text_reply is None:
+            send_chat_action(bot, chat_id, "typing")
+            text_reply = _generate_text(storage, gemini, chat_id)
+        try:
+            bot.send_message(chat_id, text_reply, parse_mode="HTML")
+        except Exception as e:
+            logger.warning(
+                "Text HTML send failed for chat %s (%s); "
+                "plain-text fallback.", chat_id, e,
+            )
+            import re as _re
+            bot.send_message(
+                chat_id, _re.sub(r"</?[a-zA-Z][^>]*>", "", text_reply),
+            )
     except Exception as e:
         logger.error("Error generating text: %s", e)
-        bot.send_message(chat_id, f"⚠️ Errore durante la creazione del testo: {e}")
+        bot.send_message(
+            chat_id,
+            "⚠️ Non sono riuscito a generare il testo. "
+            "Riprova tra poco con 'text'.",
+        )
+        return
+    if consumed:
+        try:
+            storage.clear_next_text(chat_id)
+        except Exception as e:
+            logger.warning(
+                "Could not clear consumed next text for chat "
+                "%s: %s", chat_id, e,
+            )
+    ensure_next_text_async(bot, chat_id, storage, gemini)
 
 
 def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
@@ -357,6 +465,26 @@ def handle_student_solution(
                     effect_id=effect_id,
                 )
         update_progress_card(bot, storage, chat_id)
+
+        # One-tap next exercise: the Ancora inline button right
+        # under the correction (callback ux:ancora, already
+        # wired to the ancora flow). Best-effort.
+        try:
+            markup = InlineKeyboardMarkup()
+            markup.row(InlineKeyboardButton(
+                "✏️ Ancora — nuovo esercizio",
+                callback_data=f"{PROGRESS_CALLBACK_PREFIX}ancora",
+            ))
+            bot.send_message(
+                chat_id,
+                "Vuoi continuare con un nuovo esercizio?",
+                reply_markup=markup,
+            )
+        except Exception as e:
+            logger.warning(
+                "Ancora button send failed for chat %s: %s",
+                chat_id, e,
+            )
 
         if on_correction_done is not None:
             try:

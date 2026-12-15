@@ -59,6 +59,14 @@ it):
   Sheets keeps the defaults: card sent unpinned.
 - **Admin chat ids**: chats whose DB role reaches admin, for
   the per-chat Telegram command-menu scope. Sheets: none.
+- **Word-of-the-day pool** (Oracle only, migration 0011): 20
+  shared, level-independent words generated once at midnight
+  (``word_of_day_pool``); each user walks it with
+  ``users.word_of_day_index`` (1..20, wrapping). Sheets keeps
+  on-demand generation.
+- **Always-ready next text** (Oracle only, migration 0011):
+  one stored ``text`` reading per user (``next_text``),
+  replenished async after consumption, like next_exercise.
 """
 
 from abc import ABC, abstractmethod
@@ -249,6 +257,52 @@ class StorageService(ABC):
                                   error: str | None = None) -> None:
         """Records a failed next-exercise generation (retry on
         next trigger). Default: no-op."""
+        return None
+
+
+    # -- Word-of-the-day pool (migration 0011) --------------------
+    # 20 shared words generated once at midnight; each user has
+    # an index 1..20 that increments per ask and wraps. Defaults:
+    # unsupported (Sheets generates on demand as before).
+
+    supports_word_pool: bool = False
+
+    def get_word_pool(self, date_str: str) -> list[dict]:
+        """Pool entries for one day [{idx, word, message}], by idx."""
+        return []
+
+    def save_word_pool(self, date_str: str, entries: list[dict]) -> None:
+        """Replaces one day's pool with ``entries`` (idx assigned
+        1..N in order). Default: no-op."""
+        return None
+
+    def take_next_pool_word(self, chat_id, date_str: str) -> dict | None:
+        """Increments the user's index (wrapping 1..20) and
+        returns that pool entry {idx, word, message}, or None
+        when the pool/entry is missing. Default: None."""
+        return None
+
+    # -- Always-ready next text (migration 0011) ------------------
+    # One stored reading text per user, generated async after
+    # consumption. Defaults: unsupported (Sheets).
+
+    supports_next_text: bool = False
+
+    def get_next_text(self, chat_id) -> dict | None:
+        """Stored next text {text, status, error_message} or None."""
+        return None
+
+    def save_next_text(self, chat_id, text: str) -> None:
+        """Upserts the ready next text. Default: no-op."""
+        return None
+
+    def clear_next_text(self, chat_id) -> None:
+        """Removes the stored next text after consumption."""
+        return None
+
+    def mark_next_text_failed(self, chat_id,
+                              error: str | None = None) -> None:
+        """Records a failed next-text generation. Default: no-op."""
         return None
 
     # -- Context -----------------------------------------------------
