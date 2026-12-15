@@ -429,6 +429,69 @@ class OracleStorage(StorageService):
             return 0
         return int(row[0])
 
+    def list_admin_chat_ids(self) -> list[int]:
+        """Chats whose DB role reaches admin (command-menu scope).
+
+        Display only: /logs authorization re-checks the role per
+        call. Errors propagate; the caller (startup menu setup)
+        treats them as best-effort.
+        """
+        rows = self._query_all(
+            "SELECT u.chat_id FROM users u "
+            "JOIN roles r ON r.role_code = u.role_code "
+            "WHERE r.role_value >= 9999 ORDER BY u.chat_id",
+            {},
+        )
+        return [int(row[0]) for row in rows if row and row[0] is not None]
+
+    # -- Pinned progress card (migration 0009) -----------------------
+    # users.pinned_progress_message_id holds the Telegram
+    # message id of the progress card edited in place. Like the
+    # word-of-the-day columns, a missing column (deploy ahead of
+    # migration) logs and degrades to an unpinned card instead
+    # of breaking /start or the morning send.
+
+    supports_pinned_progress = True
+
+    def get_pinned_progress_message_id(self, chat_id) -> int | None:
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return None
+        try:
+            row = self._query_one(
+                "SELECT pinned_progress_message_id FROM users "
+                "WHERE chat_id = :chat_id",
+                {"chat_id": cid},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not read pinned progress id (migration "
+                "0009 applied?): %s", e,
+            )
+            return None
+        if not row or row[0] is None:
+            return None
+        return int(row[0])
+
+    def set_pinned_progress_message_id(self, chat_id, message_id) -> None:
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return
+        try:
+            self.ensure_user(cid)
+            self._write(
+                "UPDATE users SET pinned_progress_message_id = "
+                ":message_id, updated_at = SYSTIMESTAMP "
+                "WHERE chat_id = :chat_id",
+                {"chat_id": cid,
+                 "message_id": int(message_id) if message_id else None},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not store pinned progress id (migration "
+                "0009 applied?): %s", e,
+            )
+
     def _level_for(self, cid: int) -> str:
         row = self._query_one(
             "SELECT level_code FROM users WHERE chat_id = :chat_id",

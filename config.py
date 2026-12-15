@@ -220,6 +220,15 @@ class Settings:
         os.getenv("LOG_SERVICE_NAME", "geminibot").strip() or "geminibot"
     )
 
+    # Optional Telegram message-effect id for milestone messages
+    # (streak milestones, perfect quiz). Effect ids are opaque
+    # client strings that cannot be verified from here, so this
+    # stays empty (plain messages) until the operator sets an id
+    # they have seen work; a rejected effect falls back to plain.
+    telegram_message_effect_id: str = os.getenv(
+        "TELEGRAM_MESSAGE_EFFECT_ID", ""
+    ).strip()
+
     # Telegram update delivery is webhook-only
     # (services/telegram_webhook.py); there is no polling mode
     # and no mode switch. Secret Telegram sends back in the

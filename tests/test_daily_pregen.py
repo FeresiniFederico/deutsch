@@ -521,7 +521,8 @@ class TestMorningSendAll(BotTestCase):
         self.assertEqual(stats["sent_pregenerated"], 1)
         self.gemini.generate_content.assert_not_called()
         texts = self.sent_texts(1)
-        self.assertEqual(len(texts), 2)
+        # word + exercise + home-keyboard prompt + progress card
+        self.assertEqual(len(texts), 4)
         self.assertIn("PAROLA PRONTA", texts[0])
         self.assertIn("ESERCIZIO PRONTO", texts[1])
         kinds = [e[0] for e in self.events]
@@ -565,7 +566,8 @@ class TestMorningSendAll(BotTestCase):
         # User 1 got a visible error, user 2 got word+exercise.
         self.assertTrue(any(
             "ancora" in t for t in self.sent_texts(1)))
-        self.assertEqual(len(self.sent_texts(2)), 2)
+        # word + exercise + home-keyboard prompt + progress card
+        self.assertEqual(len(self.sent_texts(2)), 4)
         self.assertEqual(self.storage.rows[(1, TODAY)]["status"], "failed")
         self.assertEqual(self.storage.rows[(2, TODAY)]["status"], "sent")
 
@@ -592,7 +594,8 @@ class TestMorningSendAll(BotTestCase):
         stats = self.bot_module.run_morning_send_all(
             now=datetime(2026, 12, 15, 7, 0))
         self.assertEqual(stats["sent_fallback"], 1)
-        self.assertEqual(len(self.sent_texts(1)), 2)
+        # word + exercise + home-keyboard prompt + progress card
+        self.assertEqual(len(self.sent_texts(1)), 4)
 
     def test_chunks_walked_in_order(self):
         self.storage.chat_ids = [1, 2, 3]
@@ -667,7 +670,8 @@ class TestAncoraFresh(BotTestCase):
         self.events.clear()
         self.bot_module.run_morning_task(chat_id=1, is_auto=False)
         texts = self.sent_texts(1)
-        self.assertEqual(len(texts), 1)
+        # exercise + home-keyboard prompt + progress card
+        self.assertEqual(len(texts), 3)
         self.assertIn("ESERCIZIO FRESCO", texts[0])
         self.assertEqual(self.storage.get_pregenerated_calls, 0)
         self.assertEqual(self.storage.rows[(1, TODAY)]["status"], "ready")

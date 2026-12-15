@@ -27,6 +27,11 @@ from services.telegram_webhook import TelegramWebhook
 from services.admin_logs import parse_logs_command, try_handle_admin_update
 from services.daily_pregen import iter_user_chunks, pregenerate_all
 from services.word_of_day import generate_word_message, send_word_message
+from services.telegram_ux import (
+    home_keyboard,
+    setup_bot_commands,
+    update_progress_card,
+)
 
 # Service instances
 # Storage goes through the StorageService interface: Oracle
@@ -308,6 +313,23 @@ def send_daily_content(
             "Could not save last run date/streak for chat %s: %s",
             chat_id, e,
         )
+
+    # Guided navigation after the exercise: home reply keyboard
+    # (so nobody has to remember command words) and the pinned
+    # progress card refreshed with the new streak. Best-effort:
+    # the exercise is already delivered.
+    try:
+        bot.send_message(
+            chat_id,
+            "✍️ Rispondi con la tua soluzione e te la correggo, "
+            "oppure scegli cosa fare:",
+            reply_markup=home_keyboard(),
+        )
+    except Exception as e:
+        logger.warning(
+            "Home keyboard send failed for chat %s: %s", chat_id, e,
+        )
+    update_progress_card(bot, storage_service, chat_id)
 
 
 def _notify_empty_context(chat_id) -> None:
@@ -842,6 +864,22 @@ def main() -> None:
         gemini=gemini_service,
         trigger_morning_task_fn=run_morning_task,
     )
+
+    # Italian command menu + menu button, with the /logs entry
+    # scoped to admin chats only. Best-effort in a thread: a slow
+    # or failing Telegram API must not delay webhook/scheduler
+    # startup, and the bot works without the menu.
+    def _setup_command_menu() -> None:
+        try:
+            admin_ids = storage_service.list_admin_chat_ids()
+        except Exception as e:
+            logger.warning(
+                "Could not list admin chats for command menu: %s", e,
+            )
+            admin_ids = []
+        setup_bot_commands(bot, admin_chat_ids=admin_ids)
+
+    threading.Thread(target=_setup_command_menu, daemon=True).start()
 
     # Update delivery is webhook-only: there is no polling mode
     # and no fallback. The webhook is registered with Telegram

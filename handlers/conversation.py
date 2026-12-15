@@ -37,6 +37,11 @@ from prompts.templates import Prompts
 from services.gemini import GeminiService
 from services.storage import CONVERSATION_STATUS, StorageService
 from services.tts import create_audio_buffer
+from services.telegram_ux import (
+    conversation_keyboard,
+    home_keyboard,
+    send_chat_action,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +111,7 @@ def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
     as a text message instead, so the conversation never breaks.
     """
     caption = format_hidden_sentence(german, italian)
+    send_chat_action(bot, chat_id, "upload_voice")
     try:
         audio_buf = create_audio_buffer(
             german, lang="de", filename="conversazione.mp3"
@@ -149,6 +155,7 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         storage.set_conversation_status(chat_id, CONVERSATION_STATUS)
         storage.set_conversation_history(chat_id, [])
 
+        send_chat_action(bot, chat_id, "typing")
         prompt = Prompts.conversation_start(
             context=_learning_context(storage, chat_id),
             scenario_hint=random.choice(SCENARIO_HINTS),
@@ -173,6 +180,7 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
             "Rispondi in tedesco ai messaggi audio. "
             "Scrivi <b>stop</b> quando vuoi uscire dalla conversazione.",
             parse_mode="HTML",
+            reply_markup=conversation_keyboard(),
         )
         send_sentence_audio(bot, chat_id, first_de, first_it)
 
@@ -199,6 +207,7 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
     """One conversation turn: teacher correction, then next audio sentence."""
     try:
         history = storage.get_conversation_history(chat_id)
+        send_chat_action(bot, chat_id, "typing")
         prompt = Prompts.conversation_reply(
             context=_learning_context(storage, chat_id),
             history_json=json.dumps(history, ensure_ascii=False),
@@ -246,6 +255,37 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
         )
 
 
+def handle_conversation_hint(bot, chat_id, storage: StorageService) -> None:
+    """Reveals the last assistant sentence + translation (no AI call).
+
+    The Hint button on the conversation keyboard: the written
+    sentence is already hidden in the audio caption spoiler, so
+    this is a deterministic replay from stored history.
+    """
+    try:
+        history = storage.get_conversation_history(chat_id)
+    except Exception as e:
+        logger.warning("Could not read history for hint %s: %s", chat_id, e)
+        history = []
+    for entry in reversed(history or []):
+        if entry.get("role") == "assistant" and entry.get("text"):
+            german = str(entry["text"])
+            italian = str(entry.get("text_it") or "")
+            text = f"💡 <b>Aiuto</b>\n🇩🇪 {html.escape(german)}"
+            if italian:
+                text += f"\n🇮🇹 {html.escape(italian)}"
+            bot.send_message(
+                chat_id, text, parse_mode="HTML",
+                reply_markup=conversation_keyboard(),
+            )
+            return
+    bot.send_message(
+        chat_id,
+        "💡 Nessuna frase da rivelare: ascolta l'audio e prova a rispondere!",
+        reply_markup=conversation_keyboard(),
+    )
+
+
 def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
     """Handles "stop": leaves conversation mode, or explains there is none.
 
@@ -262,6 +302,7 @@ def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
         bot.send_message(
             chat_id,
             "💬 Nessuna conversazione attiva. Scrivi 'conversation' per iniziarne una!",
+            reply_markup=home_keyboard(),
         )
         return False
     storage.set_conversation_status(chat_id, "")
@@ -270,6 +311,7 @@ def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
         chat_id,
         "👋 Conversazione terminata. Ottimo lavoro! "
         "Scrivi 'conversation' quando vuoi fare un'altra chiacchierata in tedesco.",
+        reply_markup=home_keyboard(),
     )
     logger.info("Conversation mode stopped for chat %s.", chat_id)
     return True

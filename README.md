@@ -500,6 +500,72 @@ python -m services.telegram_webhook delete # stops all update delivery
 Rollback from a bad deploy is redeploying the previous
 version; there is no polling mode to fall back to.
 
+## Telegram UX: command menu, keyboards, progress card
+
+Cheap discoverability/navigation wins (`services/telegram_ux.py`),
+all best-effort: a failure in any of them is logged and never
+breaks the exercise, conversation or correction flow.
+
+- **Command menu**: at startup the bot registers its commands
+  in Italian (`setMyCommands`, default + all-private-chats
+  scopes, with and without `language_code="it"`) and sets the
+  menu button to open the command list. Chats whose DB role
+  reaches admin additionally get a per-chat scope that lists
+  `/logs` (also refreshed when an admin sends `/start`, so a
+  promotion needs no restart). Scopes only control what the
+  menu shows; `/logs` authorization still checks the DB role
+  on every call.
+- **Reply keyboards**: a persistent home keyboard
+  (📚 Lezione · ✏️ Esercizio · 🎧 Audio · 💬 Conversazione ·
+  ✨ Parola · 🃏 Flashcards · 🔥 Streak · ❓ Aiuto) after
+  `/start`, help, the morning/`ancora` exercise and the end of
+  a conversation, so nobody has to remember command words.
+  During a conversation the keyboard becomes ⏹ Stop / 💡 Aiuto;
+  Hint deterministically reveals the last assistant sentence +
+  translation from stored history (no AI call). Inside
+  conversation mode home labels are conversation replies, like
+  every other command word. An umlaut keyboard helper
+  (ä/ö/ü/ß) exists for future fill-in-the-blank exercises.
+- **Chat actions**: `typing` before Gemini work,
+  `upload_voice` before TTS audio, `upload_document` before
+  the study-guide PDF.
+- **Reactions / effects**: ✅ reaction on a correct demo-quiz
+  answer, 🔥 on streak milestones (7/30/100). Sending
+  reactions needs no extra webhook update kind, so **no
+  webhook re-registration** is needed for this change
+  (`allowed_updates` stays `["message", "callback_query"]`).
+  Message effects for milestones are config-gated:
+  `TELEGRAM_MESSAGE_EFFECT_ID` is empty by default (plain
+  messages) because effect ids are opaque client strings;
+  set an id you have seen work and a rejected effect still
+  falls back to the plain message.
+- **Pinned progress card**: level, streak, plan and
+  next-action inline buttons (Esercizio / Lezione / Quiz /
+  Conversazione), created on `/start`, refreshed after the
+  morning exercise, a correction and `streak`, and on demand
+  with `/progress`. Oracle persists the card's message id in
+  `users.pinned_progress_message_id` (migration
+  `db/migrations/0009_pinned_progress.sql`, idempotent; apply
+  as `ADMIN` before deploying — deploying first just sends
+  the card unpinned until applied) and pins it; a card the
+  user deleted is recreated. The Sheets rollback has no
+  per-user storage for the id, so the card is sent unpinned
+  and edited via an in-process cache.
+- **Deep links**: `/start` payloads are validated against
+  Telegram's start-parameter rules (`A-Z a-z 0-9 _ -`, max 64
+  chars) and routed after registration/welcome:
+  `lesson_<slug>` opens the lesson card, `ref_<code>` thanks
+  the invitee, `claim_<token>` is recognised but **never
+  redeemed from the link alone** (granting a paid tier needs
+  the future payment-claim flow), anything invalid still
+  registers the user and says the link was not valid.
+- **Lesson pilot** (`lezione` / `/lezione`): a static rich
+  grammar card (Perfekt haben/sein, monospace conjugation
+  table, expandable blockquote with the typical Italian
+  mistake) with Quiz/Esercizio inline buttons and a plain-text
+  fallback if the markup is rejected. Static content like the
+  demo quiz; DB-stored lessons/exercises are the next step.
+
 ## Demo quiz (`demoquiz`, hidden)
 
 `demoquiz` (or `/demoquiz`) sends a fake, static 3-question
