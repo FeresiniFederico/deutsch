@@ -48,6 +48,12 @@ class FakeBot:
             return fn
         return decorator
 
+    def callback_query_handler(self, func=None):
+        def decorator(fn):
+            self.callback_handler = fn
+            return fn
+        return decorator
+
     def reply_to(self, message, text, **kwargs):
         self.replies.append(text)
 
