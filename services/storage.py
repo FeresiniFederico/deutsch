@@ -227,6 +227,30 @@ class StorageService(ABC):
         """
         return None
 
+    # -- Always-ready next exercise (migration 0010) -------------
+    # One stored next exercise per user, generated async after
+    # a reply/consumption. Defaults: unsupported (Sheets).
+
+    def get_next_exercise(self, chat_id) -> dict | None:
+        """Stored next exercise {exercise_text, pending_context,
+        status, error_message} or None. Default: None."""
+        return None
+
+    def save_next_exercise(self, chat_id, exercise_text: str,
+                           pending_context: str | None = None) -> None:
+        """Upserts the ready next exercise. Default: no-op."""
+        return None
+
+    def clear_next_exercise(self, chat_id) -> None:
+        """Removes the stored next exercise after consumption."""
+        return None
+
+    def mark_next_exercise_failed(self, chat_id,
+                                  error: str | None = None) -> None:
+        """Records a failed next-exercise generation (retry on
+        next trigger). Default: no-op."""
+        return None
+
     # -- Context -----------------------------------------------------
 
     @abstractmethod

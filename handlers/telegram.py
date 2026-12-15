@@ -31,7 +31,6 @@ from services.payment import PaymentService
 from services.gemini import GeminiService
 from services.tts import create_audio_buffer
 from state import get_streak, format_streak_message, save_last_run_date
-from services.pdf_guide import html_to_pdf_buffer
 from services.admin_logs import (
     DEFAULT_RATE_LIMITER,
     handle_logs_command,
@@ -315,8 +314,15 @@ def handle_student_solution(
     storage: StorageService,
     gemini: GeminiService,
     reply_to_message_id: int | None = None,
+    on_correction_done=None,
 ) -> None:
-    """Handles student exercise submissions: correction + streak + PDF."""
+    """Handles student exercise submissions: correction + streak.
+
+    No PDF study guide anymore (removed 2026-12-15): after the
+    correction, ``on_correction_done(chat_id)`` kicks async
+    generation of the next exercise so it is ready in the DB
+    for the next request. Best-effort, never blocks the reply.
+    """
     try:
         exercise_context = storage.get_exercise(chat_id)
         logger.info("Correction request received from chat %s. Exercise length: %d", chat_id, len(exercise_context))
@@ -352,36 +358,14 @@ def handle_student_solution(
                 )
         update_progress_card(bot, storage, chat_id)
 
-        # Step 2: scheda approfondita in HTML -> PDF -> Telegram
-        try:
-            bot.send_message(chat_id, "📘 Sto preparando il PDF di approfondimento sugli errori e sulla grammatica...")
-            send_chat_action(bot, chat_id, "upload_document")
-            html_prompt = Prompts.correction_study_guide_html(
-                exercise_context=exercise_context,
-                student_answer=solution_text,
-                correction_reply=correction_reply,
-                level=_user_level(storage, chat_id),
-            )
-            html_guide = gemini.generate_content(html_prompt)
-
-            if not html_guide.strip():
-                logger.warning("Empty HTML study guide returned by Gemini.")
-                bot.send_message(chat_id, "⚠️ Impossibile generare il PDF di approfondimento: risposta vuota.")
-                return
-
-            pdf_buf = html_to_pdf_buffer(html_guide)
-            bot.send_document(
-                chat_id,
-                pdf_buf,
-                caption="📘 Approfondimento errori e argomenti grammaticali (PDF)",
-                reply_to_message_id=reply_to_message_id,
-            )
-        except Exception as pdf_err:
-            logger.error("Failed to generate or send study guide PDF: %s", pdf_err)
-            bot.send_message(
-                chat_id,
-                f"⚠️ La correzione è andata a buon fine, ma c'è stato un errore nel PDF: {pdf_err}",
-            )
+        if on_correction_done is not None:
+            try:
+                on_correction_done(chat_id)
+            except Exception as e:
+                logger.warning(
+                    "Next-exercise trigger failed for chat %s: %s",
+                    chat_id, e,
+                )
 
     except Exception as e:
         logger.error("Error correcting student solution: %s", e)
@@ -434,7 +418,7 @@ def handle_test_pay_command(bot: TeleBot, chat_id: int | str, access: AccessServ
         )
 
 
-def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiService, trigger_morning_task_fn, access: AccessService | None = None) -> None:
+def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiService, trigger_morning_task_fn, access: AccessService | None = None, on_correction_done=None) -> None:
     """Registers message and command routes on the TeleBot instance."""
     if access is None:
         access = DefaultAccessService()
@@ -744,7 +728,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # Default fallback: Treat as a student exercise submission
         threading.Thread(
             target=handle_student_solution,
-            args=(bot, chat_id, text, storage, gemini, message.message_id),
+            args=(bot, chat_id, text, storage, gemini, message.message_id, on_correction_done),
             daemon=True,
         ).start()
 

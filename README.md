@@ -243,80 +243,57 @@ mode, `word` is a conversation reply like every other
 command word.
 
 
-## Daily pre-generation and morning send
+## Always-ready next exercise and morning send
 
-With the Oracle backend the daily word + exercise are no
-longer generated at send time for a single configured chat.
-Instead (`services/daily_pregen.py`, orchestrated from
-`bot.py`):
+With the Oracle backend there is **no 04:00 pre-generation
+job** anymore. Instead each user always has the next
+exercise ready in the DB (`next_exercise`, migration 0010,
+one row per user):
 
-- **04:00 Europe/Zurich — pre-generation.** For every
-  eligible user (everyone except `blocked`), walked in
-  keyset-paginated chunks of `PREGEN_CHUNK_SIZE` (default
-  50) chat_ids with at most `PREGEN_CONCURRENCY` (default 2,
-  hard cap 3 — each user costs ~3 Gemini calls and the free
-  tier is rate-limited per minute) parallel generations, the
-  word of the day and the exercise are generated and stored
-  in `daily_pregenerated`, one row per `(chat_id, run_date)`
-  with status `ready` / `sent` / `failed`. The Friday
-  summary/context update is split off the Gemini reply and
-  stored as `pending_context`; it is applied to the user's
-  personal word list **at send time**, not at 04:00. A word
-  generation failure stores the exercise with no word (the
-  exercise is never blocked by the word). A per-user failure
-  is logged and recorded as a `failed` row; it never stops
-  the chunk, and nobody is messaged at 04:00. Re-running the
-  job is idempotent: `ready`/`sent` rows are skipped without
-  a Gemini call, `failed` rows are retried.
+- **After a reply** to an exercise (correction flow — which
+  no longer generates a PDF study guide), the following
+  exercise is generated asynchronously and stored ready.
+  The same happens after an exercise is consumed. One
+  in-flight generation per chat (duplicate guard); a ready
+  row is never regenerated; a failure is logged, recorded
+  as `failed`, and retried on the next trigger. Generation
+  never blocks the correction reply.
 - **07:00 Europe/Zurich — morning send.** Eligible users are
-  walked in the same chunks and sent sequentially: stored
-  word first, then the stored exercise, then (best-effort,
-  logged) current-exercise storage, Friday `pending_context`
-  application, conversation exit, free-plan payment prompt
-  and streak/last-run update — the same post-send steps as
-  before, per user. A missing/`failed`/unreadable row falls
-  back to generating on the fly (stored before sending). A
-  user whose generation or send ultimately fails gets a
-  brief Italian error message inviting `ancora` — never
-  silent — and the other users are unaffected. A stored
-  `ready` row stays `ready` on a send failure so a restart
-  catch-up resends the same content.
-- **Manual `ancora`** always generates fresh for that chat,
-  exactly as before; pre-generated content is never used or
-  touched by it, and an `ancora` before 07:00 does not
-  suppress the daily send.
-- **Startup catch-up:** a restart between 04:00 and 07:00
-  re-runs pre-generation (idempotent); a restart at/after
-  07:00 with today's run not recorded catches up the send,
-  skipping users already sent / already recorded today.
+  walked in keyset-paginated chunks of `PREGEN_CHUNK_SIZE`
+  (default 50) and sent sequentially: word of the day
+  (generated separately at send time; its failure never
+  blocks the exercise), then the stored ready exercise,
+  then the usual post-send steps (current-exercise storage,
+  Friday `pending_context` application, conversation exit,
+  payment prompt, streak). A ready `daily_pregenerated` row
+  from the old 04:00 job is still honoured once as a
+  transition fallback.
+- **Manual `ancora`** consumes the stored ready exercise
+  instantly too (no word of the day).
+- **Fallback:** when the slot is empty/`failed` (new user,
+  async generation failed), the exercise is generated
+  synchronously on demand — never an empty or silent reply;
+  a brief Italian error is sent only if generation truly
+  fails. After every successful consumption the following
+  exercise is queued asynchronously again.
+- **Startup catch-up:** a restart at/after 07:00 with
+  today's run not recorded catches up the send, skipping
+  users already recorded today.
 
-Configuration via environment (invalid values log a warning
-and fall back to the default):
+Configuration via environment: `TIMEZONE` (default
+`Europe/Zurich`), `MORNING_TIME` (default `07:00`),
+`PREGEN_CHUNK_SIZE` (default `50`, morning fan-out chunk;
+env name kept). `PREGENERATE_TIME` / `PREGEN_ENABLED` /
+`PREGEN_CONCURRENCY` are gone with the 04:00 job.
 
-- `TIMEZONE` — scheduler timezone (default `Europe/Zurich`;
-  previously hardcoded `Europe/Rome`, same offset/DST)
-- `PREGENERATE_TIME` — `HH:MM`, default `04:00`
-- `MORNING_TIME` — `HH:MM`, default `07:00`
-- `PREGEN_ENABLED` — default `true`; `false` disables only
-  the 04:00 job (the 07:00 send still fans out over all
-  users and generates on the fly)
-- `PREGEN_CHUNK_SIZE` — default `50` (clamped 1–500)
-- `PREGEN_CONCURRENCY` — default `2` (clamped 1–3)
+**Migration:** apply `db/migrations/0010_next_exercise.sql`
+as `ADMIN` (idempotent). Deploying first is safe but
+degraded: the missing table is logged and exercises fall
+back to on-demand generation until it is applied.
 
-**Migration:** apply
-`db/migrations/0007_daily_pregenerated.sql` as `ADMIN`
-before deploying this code (idempotent: table, index,
-`schema_migrations` row, DML grant to `deutsch_app`).
-Deploying first is safe but degraded: the missing table is
-logged per user and the 07:00 send falls back to on-the-fly
-generation until the migration is applied.
-
-**Rollback:** `PREGEN_ENABLED=false` + restart stops
-pre-generation while keeping the multi-user 07:00 send.
-`STORAGE_BACKEND=sheets` + restart returns to the original
-single-chat morning task at `MORNING_TIME` (no
-pre-generation, no fan-out); the `daily_pregenerated` table
-can simply be left in place.
+**Rollback:** `STORAGE_BACKEND=sheets` + restart returns to
+the original single-chat morning task (fresh generation, no
+stored next exercise); the tables can be left in place.
 
 ## Conversation mode
 
@@ -527,8 +504,7 @@ breaks the exercise, conversation or correction flow.
   every other command word. An umlaut keyboard helper
   (ä/ö/ü/ß) exists for future fill-in-the-blank exercises.
 - **Chat actions**: `typing` before Gemini work,
-  `upload_voice` before TTS audio, `upload_document` before
-  the study-guide PDF.
+  `upload_voice` before TTS audio.
 - **Reactions / effects**: ✅ reaction on a correct demo-quiz
   answer, 🔥 on streak milestones (7/30/100). Sending
   reactions needs no extra webhook update kind, so **no
