@@ -130,10 +130,10 @@ class Settings:
         if cid.strip()
     )
 
-    # Temporary open /logs command (services/admin_logs.py):
-    # any chat may request recent (redacted) journald logs while
-    # debugging; there is deliberately no allowlist for now.
-    # Remove with the command once the bot is stable.
+    # Temporary admin-only /logs command (services/admin_logs.py):
+    # only DB admins (roles table, value >= 9999) may request
+    # recent (redacted) journald logs. Remove with the command
+    # once the bot is stable.
     # LOG_SERVICE_NAME is the systemd unit whose journal is read.
     log_service_name: str = (
         os.getenv("LOG_SERVICE_NAME", "geminibot").strip() or "geminibot"

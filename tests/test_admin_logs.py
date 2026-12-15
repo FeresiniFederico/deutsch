@@ -1,5 +1,5 @@
 """
-Tests for the temporary open /logs command (services/admin_logs.py).
+Tests for the temporary admin-only /logs command (services/admin_logs.py).
 
 No real journalctl or Telegram call: the subprocess runner and
 the bot are mocks.
@@ -30,6 +30,14 @@ from services.admin_logs import (  # noqa: E402
     try_handle_admin_update,
 )
 
+
+
+def admin_role(chat_id):
+    return 9999
+
+
+def user_role(chat_id):
+    return 100
 
 
 def fake_runner(stdout="line one\nline two\n", returncode=0, stderr=""):
@@ -168,7 +176,7 @@ class SendTests(unittest.TestCase):
 
 
 class HandleTests(unittest.TestCase):
-    def test_any_chat_gets_redacted_logs(self):
+    def test_admin_chat_gets_redacted_logs(self):
         for chat_id in (424242, 999, -100123):
             bot = MagicMock()
             runner = fake_runner(
@@ -177,6 +185,7 @@ class HandleTests(unittest.TestCase):
             handled = handle_logs_command(
                 bot, chat_id, "/logs 20", runner=runner,
                 rate_limiter=LogsRateLimiter(),
+                role_value_provider=admin_role,
             )
             self.assertTrue(handled)
             sent = bot.send_message.call_args[0][1]
@@ -188,6 +197,7 @@ class HandleTests(unittest.TestCase):
         self.assertFalse(handle_logs_command(
             bot, 424242, "ancora", runner=fake_runner(),
             rate_limiter=LogsRateLimiter(),
+                role_value_provider=admin_role,
         ))
         bot.send_message.assert_not_called()
 
@@ -197,6 +207,7 @@ class HandleTests(unittest.TestCase):
         handled = handle_logs_command(
             bot, 424242, "/logs", runner=runner,
             rate_limiter=LogsRateLimiter(),
+                role_value_provider=admin_role,
         )
         self.assertTrue(handled)
         sent = bot.send_message.call_args[0][1]
@@ -211,11 +222,13 @@ class HandleTests(unittest.TestCase):
         self.assertTrue(handle_logs_command(
             bot, 111, "/logs", runner=runner,
             rate_limiter=limiter, clock=clock,
+            role_value_provider=admin_role,
         ))
         now[0] += 3
         self.assertTrue(handle_logs_command(
             bot, 111, "/logs", runner=runner,
             rate_limiter=limiter, clock=clock,
+            role_value_provider=admin_role,
         ))
         # Second call: throttled reply, journalctl not run again.
         self.assertEqual(len(runner.calls), 1)
@@ -225,6 +238,7 @@ class HandleTests(unittest.TestCase):
         self.assertTrue(handle_logs_command(
             bot, 222, "/logs", runner=runner,
             rate_limiter=limiter, clock=clock,
+            role_value_provider=admin_role,
         ))
         self.assertEqual(len(runner.calls), 2)
         # After the cooldown the first chat may call again.
@@ -232,6 +246,7 @@ class HandleTests(unittest.TestCase):
         self.assertTrue(handle_logs_command(
             bot, 111, "/logs", runner=runner,
             rate_limiter=limiter, clock=clock,
+            role_value_provider=admin_role,
         ))
         self.assertEqual(len(runner.calls), 3)
 
@@ -244,12 +259,70 @@ class HandleTests(unittest.TestCase):
         handled = handle_logs_command(
             bot, 3, "/logs", runner=runner,
             rate_limiter=limiter, clock=lambda: 0.0,
+            role_value_provider=admin_role,
         )
         self.assertTrue(handled)
         self.assertEqual(runner.calls, [])
         self.assertIn("riprova", bot.send_message.call_args[0][1])
         limiter.release()
         limiter.release()
+
+
+class AuthorizationTests(unittest.TestCase):
+    def test_regular_user_denied_silently(self):
+        bot = MagicMock()
+        runner = fake_runner()
+        handled = handle_logs_command(
+            bot, 424242, "/logs", runner=runner,
+            rate_limiter=LogsRateLimiter(),
+            role_value_provider=user_role,
+        )
+        self.assertTrue(handled)  # consumed, no fall-through
+        bot.send_message.assert_not_called()
+        bot.send_document.assert_not_called()
+        self.assertEqual(runner.calls, [])
+
+    def test_no_role_provider_denies_fail_closed(self):
+        bot = MagicMock()
+        runner = fake_runner()
+        self.assertTrue(handle_logs_command(
+            bot, 424242, "/logs", runner=runner,
+            rate_limiter=LogsRateLimiter(),
+        ))
+        bot.send_message.assert_not_called()
+        self.assertEqual(runner.calls, [])
+
+    def test_role_provider_error_denies_fail_closed(self):
+        def broken(chat_id):
+            raise RuntimeError("DB unreachable")
+
+        bot = MagicMock()
+        runner = fake_runner()
+        with self.assertLogs("deutsch_bot.admin_logs", level="ERROR"):
+            handled = handle_logs_command(
+                bot, 424242, "/logs", runner=runner,
+                rate_limiter=LogsRateLimiter(),
+                role_value_provider=broken,
+            )
+        self.assertTrue(handled)
+        bot.send_message.assert_not_called()
+        self.assertEqual(runner.calls, [])
+
+    def test_sheets_backend_role_zero_disables_logs(self):
+        from services.sheets import SheetsService
+
+        service = SheetsService()
+        self.assertEqual(service.get_user_role_value(424242), 0)
+        self.assertFalse(service.is_admin(424242))
+        bot = MagicMock()
+        runner = fake_runner()
+        self.assertTrue(handle_logs_command(
+            bot, 424242, "/logs", runner=runner,
+            rate_limiter=LogsRateLimiter(),
+            role_value_provider=service.get_user_role_value,
+        ))
+        bot.send_message.assert_not_called()
+        self.assertEqual(runner.calls, [])
 
 
 class FastPathTests(unittest.TestCase):
@@ -263,22 +336,36 @@ class FastPathTests(unittest.TestCase):
             },
         }
 
-    def test_logs_from_any_chat_consumed_before_dispatch(self):
+    def test_logs_from_admin_consumed_before_dispatch(self):
         for chat_id in (424242, 999):
             bot = MagicMock()
             consumed = try_handle_admin_update(
                 bot, self.update(chat_id, "/logs 5"),
                 runner=fake_runner(),
                 rate_limiter=LogsRateLimiter(),
+                role_value_provider=admin_role,
             )
             self.assertTrue(consumed)
             bot.send_message.assert_called()
+
+    def test_logs_from_regular_user_consumed_silently(self):
+        bot = MagicMock()
+        runner = fake_runner()
+        consumed = try_handle_admin_update(
+            bot, self.update(424242, "/logs 5"),
+            runner=runner, rate_limiter=LogsRateLimiter(),
+            role_value_provider=user_role,
+        )
+        self.assertTrue(consumed)
+        bot.send_message.assert_not_called()
+        self.assertEqual(runner.calls, [])
 
     def test_normal_message_not_consumed(self):
         bot = MagicMock()
         consumed = try_handle_admin_update(
             bot, self.update(424242, "ancora"),
             runner=fake_runner(), rate_limiter=LogsRateLimiter(),
+                role_value_provider=admin_role,
         )
         self.assertFalse(consumed)
         bot.send_message.assert_not_called()
@@ -290,6 +377,7 @@ class FastPathTests(unittest.TestCase):
             self.assertFalse(try_handle_admin_update(
                 bot, update, runner=fake_runner(),
                 rate_limiter=LogsRateLimiter(),
+                role_value_provider=admin_role,
             ))
 
     def test_logs_not_in_public_help(self):

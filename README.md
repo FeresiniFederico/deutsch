@@ -422,27 +422,39 @@ python -m services.telegram_webhook delete # stops all update delivery
 Rollback from a bad deploy is redeploying the previous
 version; there is no polling mode to fall back to.
 
-## Temporary `/logs` command (open, remove after debugging)
+## Temporary `/logs` command (admin-only, remove after debugging)
 
 `/logs [n]` sends the last `n` journald lines of the bot
 service (default 100, max 500) to the requesting chat, so
-debugging does not require SSH. **Warning: for the current
-debugging phase this is deliberately open to anyone** who can
-message the bot -- there is no allowlist. Log text is redacted
-(bot token, webhook secret, API keys, passwords and similar
-patterns are masked) before sending, a per-chat 10-second
-cooldown and a cap of 2 concurrent fetches limit abuse, and
-the command is not listed in the public `?` help. Long output
-arrives as a `.txt` document, shorter output as `<pre>`
-messages. The command is handled on a webhook fast path
-before the normal handler pool, so a stuck Gemini/DB handler
-does not block it.
+debugging does not require SSH. Only chats whose DB role
+value reaches admin may use it. Roles live in the DB
+`roles` table (migration `0008_roles`): `user` = 100,
+`admin` = 9999; `users.role_code` references it and new
+registrations default to `user`. Authorization compares
+numeric values (`role_value >= 9999`), denial is silent, and
+a DB error denies (fail closed). The Sheets rollback has no
+roles (value 0), so `/logs` is disabled there. Log text is
+still redacted (bot token, webhook secret, API keys,
+passwords and similar patterns are masked) before sending, a
+per-chat 10-second cooldown and a cap of 2 concurrent
+fetches limit abuse, and the command is not listed in the
+public `?` help. Long output arrives as a `.txt` document,
+shorter output as `<pre>` messages. The command is handled
+on a webhook fast path before the normal handler pool, so a
+stuck Gemini/DB handler does not block it.
+
+Promote or demote a user in SQL (as `ADMIN`):
+
+```sql
+UPDATE users SET role_code = 'admin' WHERE chat_id = <id>;  -- promote
+UPDATE users SET role_code = 'user'  WHERE chat_id = <id>;  -- demote
+COMMIT;
+```
 
 **Remove it as soon as the bot is stable** (delete
 `services/admin_logs.py` and `tests/test_admin_logs.py`, its
 routing in `bot.py` / `handlers/telegram.py`, and the
-`LOG_SERVICE_NAME` setting in `config.py`). Do not leave an
-open log endpoint in production.
+`LOG_SERVICE_NAME` setting in `config.py`).
 
 Activation on the server: the bot's service user (`ubuntu`)
 must be able to read the journal --

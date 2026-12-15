@@ -1,13 +1,15 @@
 """
-Temporary open ``/logs`` command: recent journald logs in Telegram.
+Temporary admin-only ``/logs`` command: journald logs in Telegram.
 
-Operator convenience so debugging does not require SSH. Per
-Federico's explicit decision for the current debugging phase,
-ANY chat may call it -- there is no allowlist. That makes the
-redaction below load-bearing: known secret values plus common
-secret patterns are masked before anything is sent. A per-chat
-cooldown and a small global concurrency cap keep it from being
-hammered. It is not listed in the public help.
+Operator convenience so debugging does not require SSH. Only
+chats whose DB role value reaches admin (``roles`` table,
+migration 0008: user=100, admin=9999) may call it; everyone
+else gets silence, so the command does not reveal itself.
+Authorization fails closed: a missing role provider or a DB
+error denies the request. Redaction still applies before
+anything is sent. A per-chat cooldown and a small global
+concurrency cap keep it from being hammered. It is not listed
+in the public help.
 
 This is deliberately temporary surface area and MUST be removed
 once the bot is stable (see README, "Temporary /logs command").
@@ -25,8 +27,8 @@ Security notes:
 
 - The webhook secret is validated before this code ever sees an
   update (services/telegram_webhook.py), so only Telegram can
-  trigger it -- but any Telegram user who finds the bot can ask
-  for (redacted) logs while this exists. Remove it promptly.
+  trigger it, and the DB role check then limits it to admins.
+  Sheets rollback has no roles (value 0): /logs is disabled.
 - ``journalctl`` is executed without a shell, with a fixed
   argument list; the only user input is the line count, parsed
   as an integer and clamped to 1..500.
@@ -51,7 +53,11 @@ DOCUMENT_THRESHOLD_CHARS = 12000
 # Raw log characters per <pre> message; with the tags and HTML
 # escaping this stays under Telegram's 4096-char message limit.
 CHUNK_CHARS = 3500
-# Abuse guards (the command is open to anyone while debugging):
+# Minimum DB role value allowed to use /logs (roles table:
+# user=100, admin=9999). Kept in sync with
+# services.storage.ADMIN_ROLE_VALUE.
+ADMIN_ROLE_VALUE = 9999
+# Abuse guards:
 # one /logs per chat per cooldown, and at most this many log
 # fetches in flight across all chats.
 LOGS_COOLDOWN_SECONDS = 10
@@ -291,16 +297,35 @@ def handle_logs_command(
     known_secrets: Iterable[str] = (),
     rate_limiter: LogsRateLimiter | None = None,
     clock: Callable[[], float] = time.monotonic,
+    role_value_provider: Callable[[object], int] | None = None,
 ) -> bool:
     """Handles ``/logs [n]``; True if the message was consumed.
 
-    Open to any chat (temporary debugging decision -- see module
-    docstring); redaction always applies. Throttled chats get a
-    brief wait message instead of logs.
+    Admin-only: ``role_value_provider(chat_id)`` must return a
+    DB role value >= ADMIN_ROLE_VALUE (9999). Denial is silent
+    (consumed, no reply) and fail-closed: no provider or a
+    provider exception (e.g. DB error) denies. Redaction always
+    applies. Throttled admins get a brief wait message.
     """
     lines = parse_logs_command(text)
     if lines is None:
         return False
+    try:
+        role_value = (
+            int(role_value_provider(chat_id))
+            if role_value_provider is not None else 0
+        )
+    except Exception:
+        logger.exception(
+            "/logs role check failed for chat %s; denying.", chat_id
+        )
+        return True
+    if role_value < ADMIN_ROLE_VALUE:
+        logger.info(
+            "/logs denied for chat %s (role value %s).",
+            chat_id, role_value,
+        )
+        return True
     limiter = rate_limiter if rate_limiter is not None else LogsRateLimiter()
     allowed, wait = limiter.acquire(chat_id, now=clock())
     if not allowed:
@@ -340,6 +365,7 @@ def try_handle_admin_update(
     known_secrets: Iterable[str] = (),
     rate_limiter: LogsRateLimiter | None = None,
     clock: Callable[[], float] = time.monotonic,
+    role_value_provider: Callable[[object], int] | None = None,
 ) -> bool:
     """Webhook fast path: consume ``/logs`` before normal dispatch.
 
@@ -347,8 +373,7 @@ def try_handle_admin_update(
     caller must not dispatch it to the TeleBot handler pool.
     Runs in the caller's thread; bot.py calls it in a dedicated
     daemon thread so a stuck handler pool cannot block it.
-    (Name kept from the admin-only version; the command is
-    temporarily open to any chat.)
+    Admin role check happens inside handle_logs_command.
     """
     if not isinstance(update, dict):
         return False
@@ -370,4 +395,5 @@ def try_handle_admin_update(
             else DEFAULT_RATE_LIMITER
         ),
         clock=clock,
+        role_value_provider=role_value_provider,
     )

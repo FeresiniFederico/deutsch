@@ -360,8 +360,8 @@ class OracleStorage(StorageService):
         try:
             self._write(
                 "INSERT INTO users (chat_id, username, first_name, tier, "
-                "status, personal_context) VALUES (:chat_id, :username, "
-                ":first_name, 'free', 'idle', NULL)",
+                "status, personal_context, role_code) VALUES (:chat_id, "
+                ":username, :first_name, 'free', 'idle', NULL, 'user')",
                 {"chat_id": cid, "username": username,
                  "first_name": first_name},
             )
@@ -407,6 +407,27 @@ class OracleStorage(StorageService):
                 if expires_at <= datetime.now(timezone.utc):
                     return "free"
         return tier if tier in ("free", "paying", "blocked") else "free"
+
+    def get_user_role_value(self, chat_id) -> int:
+        """``roles.role_value`` for the chat (user=100, admin=9999).
+
+        Unknown chats return 0. DB errors propagate to the
+        caller; /logs treats them as denial (fail closed).
+        Registration defaults new users to role_code='user'
+        (also the DB column default, migration 0008).
+        """
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return 0
+        row = self._query_one(
+            "SELECT r.role_value FROM users u "
+            "JOIN roles r ON r.role_code = u.role_code "
+            "WHERE u.chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+        if row is None or row[0] is None:
+            return 0
+        return int(row[0])
 
     def _level_for(self, cid: int) -> str:
         row = self._query_one(
