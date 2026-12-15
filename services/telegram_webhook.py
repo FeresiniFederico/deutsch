@@ -20,7 +20,11 @@ itself lives only in the server environment (like
 
 The webhook is registered with Telegram once and the
 registration persists across restarts and deploys; re-register
-only if the public URL or the secret changes. The helpers and
+only if the public URL, the secret or ``allowed_updates``
+changes (``callback_query`` was added for the demo quiz's
+inline-keyboard buttons: after deploying that, run the
+``register`` CLI once or button taps are never delivered).
+The helpers and
 CLI below are operator tools for that; nothing here runs at
 import or at bot startup. There is no polling fallback:
 rollback from a bad deploy means redeploying the previous
@@ -49,9 +53,9 @@ logger = logging.getLogger("deutsch_bot.telegram_webhook")
 WEBHOOK_PATH = "/telegram/webhook"
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
 DEFAULT_WEBHOOK_URL = "https://144-24-237-80.sslip.io/telegram/webhook"
-# The bot only handles text messages (handlers/telegram.py), so
-# that is all Telegram needs to deliver.
-ALLOWED_UPDATES = ["message"]
+# The bot handles text messages plus inline-keyboard button
+# taps (demo quiz), so Telegram must deliver both update kinds.
+ALLOWED_UPDATES = ["message", "callback_query"]
 
 _API_BASE = "https://api.telegram.org"
 # Telegram requires the secret token to be 1-256 characters from

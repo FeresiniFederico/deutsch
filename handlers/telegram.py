@@ -25,6 +25,7 @@ from services.admin_logs import (
     parse_logs_command,
 )
 from services.word_of_day import send_manual_word
+from handlers.demo_quiz import handle_demo_callback, start_demo_quiz
 
 logger = logging.getLogger(__name__)
 
@@ -533,6 +534,13 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             ).start()
             return
 
+        # Hidden static demo quiz (handlers/demo_quiz.py): not in
+        # the public help. Checked after conversation precedence,
+        # so inside conversation mode it is a reply like "word".
+        if command in ("demoquiz", "/demoquiz") or command_token == "/demoquiz":
+            start_demo_quiz(bot, chat_id)
+            return
+
         if text == "?" or command in ("/help", "help"):
             bot.reply_to(message, format_supported_inputs())
             return
@@ -604,3 +612,21 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             args=(bot, chat_id, text, storage, gemini, message.message_id),
             daemon=True,
         ).start()
+
+    # Inline-keyboard button taps (demo quiz). Telegram delivers
+    # these as callback_query updates, which the webhook
+    # registration must list in allowed_updates.
+    @bot.callback_query_handler(
+        func=lambda call: bool(
+            getattr(call, "data", "") and call.data.startswith("dq:")
+        )
+    )
+    def on_demo_quiz_callback(call):
+        chat_id = call.message.chat.id
+        if access.get_tier(chat_id) is AccessTier.BLOCKED:
+            logger.warning(
+                "Blocked callback from chat_id %s. Ignoring.", chat_id
+            )
+            bot.answer_callback_query(call.id)
+            return
+        handle_demo_callback(bot, call)

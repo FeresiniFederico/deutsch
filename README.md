@@ -481,8 +481,11 @@ be removed manually.
 
 The webhook is registered with Telegram once; registration
 persists across restarts and deploys, so merging/deploying
-needs no re-registration. Re-register only if the public URL
-or the secret changes — and only once the endpoint is
+needs no re-registration. Re-register only if the public URL,
+the secret or `allowed_updates` changes — `callback_query`
+was added for the demo quiz's inline-keyboard buttons, so
+after deploying that, run `register` once or button taps are
+never delivered. Re-register only once the endpoint is
 reachable through the load balancer (verify: `GET /healthz`
 answers `200`, and a `POST /telegram/webhook` without the
 secret header answers `403`):
@@ -496,6 +499,20 @@ python -m services.telegram_webhook delete # stops all update delivery
 
 Rollback from a bad deploy is redeploying the previous
 version; there is no polling mode to fall back to.
+
+## Demo quiz (`demoquiz`, hidden)
+
+`demoquiz` (or `/demoquiz`) sends a fake, static 3-question
+A2 multiple-choice quiz (`handlers/demo_quiz.py`) to evaluate
+the UX of a future deterministic learning path: inline
+keyboard buttons, immediate pre-written feedback per answer
+(including why each specific wrong answer is wrong),
+progress, final score and restart. No AI call, no DB state —
+question and score travel in the buttons' `callback_data`.
+Not listed in the `?` help; inside conversation mode it stays
+a conversation reply. Button taps arrive as `callback_query`
+updates, so the webhook registration must include them in
+`allowed_updates` (see Registration above).
 
 ## Temporary `/logs` command (admin-only, remove after debugging)
 

@@ -125,7 +125,9 @@ class RegistrationHelperTests(unittest.TestCase):
         payload = build_set_webhook_payload(secret=SECRET)
         self.assertEqual(payload["url"], DEFAULT_WEBHOOK_URL)
         self.assertEqual(payload["secret_token"], SECRET)
-        self.assertEqual(payload["allowed_updates"], ["message"])
+        self.assertEqual(
+            payload["allowed_updates"], ["message", "callback_query"]
+        )
         self.assertFalse(payload["drop_pending_updates"])
 
     def test_payload_rejects_bad_secret_and_http_url(self):
