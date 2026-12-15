@@ -5,12 +5,13 @@ import json
 import time
 import threading
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from telebot import TeleBot
 from telebot.types import Update
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from config import settings, logger
+from config import format_time_of_day, settings, logger
 from state import get_last_run_date, save_last_run_date
 from prompts import Prompts
 from services import (
@@ -24,7 +25,8 @@ from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
 from services.telegram_webhook import TelegramWebhook
 from services.admin_logs import parse_logs_command, try_handle_admin_update
-from services.word_of_day import send_word_of_day
+from services.daily_pregen import iter_user_chunks, pregenerate_all
+from services.word_of_day import generate_word_message, send_word_message
 
 # Service instances
 # Storage goes through the StorageService interface: Oracle
@@ -46,176 +48,731 @@ gemini_service = GeminiService()
 bot = TeleBot(settings.telegram_token)
 
 
-def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True) -> None:
-    """Executes the daily morning exercise generator with retry logic.
+class EmptyLearningContextError(ValueError):
+    """The learning context is empty; no exercise can be built.
 
-    NOTE: the automatic run still targets the single configured
-    chat (TELEGRAM_CHAT_ID) / the chat that typed "ancora".
-    Per-user morning fan-out over all registered users is the
-    next step; storage is already per chat.
+    Raised instead of failing silently: an empty context used
+    to swallow "ancora" with no reply at all (2026-12-14).
+    Callers notify the user (morning send / ancora) or record
+    a failed pre-generation row (04:00 job, retried at 07:00).
     """
-    target_chat_id = chat_id if chat_id is not None else settings.telegram_chat_id
+
+
+@dataclass
+class DailyContent:
+    """One user's daily word + exercise, generated or stored.
+
+    ``pending_context`` is the Friday summary update split off
+    the Gemini reply; it is applied to the user's personal
+    word list at send time, not at generation time, so a
+    pre-generated Friday exercise does not change the context
+    hours before the user sees it (and a row that is never
+    sent never changes it at all).
+    """
+
+    exercise_text: str
+    pending_context: str | None = None
+    word: str | None = None
+    word_message: str | None = None
+    level: str | None = None
+
+
+def _supports_pregeneration() -> bool:
+    """True only for a backend that really supports it (Oracle).
+
+    Identity check, not truthiness: test doubles and older
+    storage objects must not accidentally opt in.
+    """
+    return getattr(
+        storage_service, "supports_pregeneration", False,
+    ) is True
+
+
+def _pregen_enabled() -> bool:
+    return bool(getattr(settings, "pregen_enabled", True))
+
+
+def _chunk_size() -> int:
+    return max(1, int(getattr(settings, "pregen_chunk_size", 50)))
+
+
+def generate_daily_content(
+    chat_id,
+    *,
+    today_str: str,
+    is_friday: bool,
+    include_word: bool,
+) -> DailyContent:
+    """Generates one user's daily exercise (+ word of the day).
+
+    Generation only -- nothing is sent and no context is
+    updated here, so the same code serves the 04:00
+    pre-generation job (store the result), the 07:00 fallback
+    (store, then send) and a manual "ancora" (send fresh,
+    never stored as pre-generated). Raises
+    EmptyLearningContextError on an empty context and whatever
+    Gemini raises on failure; a word-of-the-day failure never
+    blocks the exercise (the content simply has no word).
+    """
+    # Learning context for this chat (Oracle: common level word
+    # list + personal word-list blob; Sheets: A10).
+    context_text = storage_service.get_context(chat_id)
+    if not context_text or not str(context_text).strip():
+        raise EmptyLearningContextError(
+            f"learning context for chat {chat_id} is empty"
+        )
+
+    # The prompt is framed as certificate-exam preparation for
+    # the user's level from the DB (users.level_code, fallback
+    # A1; Sheets uses DEFAULT_LEVEL). The teacher sentence is
+    # added at prompt assembly, never stored in the word-list
+    # context.
+    try:
+        level = storage_service.get_user_level(chat_id)
+    except Exception as e:
+        logger.warning(
+            "Could not read user level for chat %s: %s", chat_id, e,
+        )
+        level = None
+
+    prompt = Prompts.daily_exercise(
+        context=context_text, is_friday=is_friday, level=level,
+    )
+    gemini_reply = gemini_service.generate_content(prompt)
+    if not gemini_reply or not str(gemini_reply).strip():
+        raise ValueError(
+            f"Gemini returned an empty exercise for chat {chat_id}"
+        )
+
+    # Friday summary marker: split the exercise from the
+    # context update; the update travels as pending_context
+    # and is applied at send time (see DailyContent).
+    pending_context = None
+    exercise_text = str(gemini_reply).strip()
+    if Prompts.MARKER_SUMMARY in exercise_text:
+        exercise_text, _, summary = exercise_text.partition(
+            Prompts.MARKER_SUMMARY,
+        )
+        exercise_text = exercise_text.strip()
+        pending_context = summary.strip() or None
+    if not exercise_text:
+        raise ValueError(
+            f"Gemini returned no exercise text for chat {chat_id}"
+        )
+
+    # Word of the day: generated after the exercise so a Gemini
+    # failure above cannot leave a word with no exercise; its
+    # own failure never blocks the exercise. Skipped when
+    # today's word was already sent (morning retry after the
+    # exercise failed, or a re-run later the same day).
+    word = None
+    word_message = None
+    if include_word:
+        try:
+            last = storage_service.get_last_word_of_day(chat_id)
+        except Exception as e:
+            logger.warning(
+                "Could not read last word for chat %s: %s", chat_id, e,
+            )
+            last = None
+        if last and last[1] == today_str:
+            logger.info(
+                "Word of the day already sent today for chat %s; "
+                "not generating another.", chat_id,
+            )
+        else:
+            try:
+                word, word_message = generate_word_message(
+                    gemini_service, level,
+                    avoid_word=last[0] if last else None,
+                    title="Parola del giorno",
+                )
+            except Exception as e:
+                logger.warning(
+                    "Word of the day generation failed for chat "
+                    "%s (exercise still sent): %s", chat_id, e,
+                )
+                word = word_message = None
+
+    return DailyContent(
+        exercise_text=exercise_text,
+        pending_context=pending_context,
+        word=word,
+        word_message=word_message,
+        level=level,
+    )
+
+
+def send_daily_content(
+    chat_id,
+    content: DailyContent,
+    *,
+    today_str: str,
+    is_auto: bool,
+) -> None:
+    """Sends generated/stored daily content to one chat.
+
+    Order: word of the day first, then the exercise (the
+    established morning order). A word failure is logged and
+    never blocks the exercise. Raises only when the exercise
+    itself cannot be sent; everything after a successful
+    exercise send (storing the current exercise, applying the
+    Friday pending context, leaving conversation mode,
+    payment prompt, streak/last-run) is best-effort with
+    logging, so a storage hiccup after delivery cannot cause
+    a duplicate exercise on retry.
+    """
+    if content.word_message:
+        try:
+            last = storage_service.get_last_word_of_day(chat_id)
+        except Exception:
+            last = None
+        if last and last[1] == today_str:
+            logger.info(
+                "Word of the day already sent today for chat %s; "
+                "skipping stored word.", chat_id,
+            )
+        else:
+            try:
+                send_word_message(bot, chat_id, content.word_message)
+                if content.word:
+                    try:
+                        storage_service.set_last_word_of_day(
+                            content.word, today_str, chat_id,
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "Could not record word of the day for "
+                            "chat %s: %s", chat_id, e,
+                        )
+            except Exception as e:
+                logger.warning(
+                    "Word of the day send failed for chat %s "
+                    "(exercise still sent): %s", chat_id, e,
+                )
+
+    send_long_message(
+        bot=bot, chat_id=chat_id,
+        text=f"🌅 {content.exercise_text}",
+    )
+
+    # --- exercise delivered; everything below is best-effort ---
+    try:
+        storage_service.update_exercise(content.exercise_text, chat_id)
+    except Exception as e:
+        logger.error(
+            "Could not store current exercise for chat %s: %s",
+            chat_id, e,
+        )
+
+    if content.pending_context:
+        # Friday context update, applied now that the exercise
+        # is actually in front of the user. Oracle: appends to
+        # the user's personal word-list blob; Sheets: appends
+        # below A10.
+        try:
+            storage_service.update_context(
+                content.pending_context, chat_id,
+            )
+            logger.info(
+                "New learning context saved for chat %s.", chat_id,
+            )
+        except Exception as e:
+            logger.error(
+                "Could not apply Friday context update for chat "
+                "%s: %s", chat_id, e,
+            )
+
+    if is_auto:
+        # Sending the automatic daily exercise ends any
+        # conversation in progress (a manual "ancora" run does
+        # not -- and in conversation mode "ancora" is treated
+        # as a conversation reply anyway).
+        exit_conversation_for_daily_exercise(storage_service, chat_id)
+        # After the daily exercise, ask free chats to subscribe
+        # (EUR 5/month). Only for the automatic morning run --
+        # a manual "ancora" run does not repeat the request. A
+        # payment failure never fails the morning task: it is
+        # logged inside send_payment_request.
+        send_payment_request(
+            bot=bot,
+            chat_id=chat_id,
+            access=access_service,
+            payment=payment_service,
+        )
+
+    try:
+        save_last_run_date(storage_service, today_str, chat_id=chat_id)
+    except Exception as e:
+        logger.error(
+            "Could not save last run date/streak for chat %s: %s",
+            chat_id, e,
+        )
+
+
+def _notify_empty_context(chat_id) -> None:
+    try:
+        bot.send_message(
+            chat_id,
+            "⚠️ Non riesco a generare l'esercizio: il "
+            "contesto di apprendimento è vuoto. "
+            "Riprova più tardi o scrivi 'context' "
+            "per controllare.",
+        )
+    except Exception as tg_err:
+        logger.error(
+            "Failed to send empty-context notice: %s", tg_err,
+        )
+
+
+def _run_single_morning_task(target_chat_id, is_auto: bool) -> None:
+    """Daily exercise for one chat, with the retry loop.
+
+    This is the manual "ancora" path (is_auto=False: fresh
+    generation, no word of the day, no Friday update, no
+    payment prompt, conversation untouched) and the Sheets
+    rollback's automatic path (is_auto=True, single configured
+    chat). The Oracle automatic run fans out instead:
+    run_morning_send_all.
+    """
     max_retries = settings.morning_task_max_retries
     retry_delay = settings.morning_task_retry_delay_seconds
 
     for attempt in range(1, max_retries + 1):
         try:
-            logger.info("Starting morning task (Attempt %d/%d)...", attempt, max_retries)
-
-            # 1. Fetch learning context for this chat (Oracle:
-            # common level word list + personal word-list blob;
-            # Sheets: A10)
-            context_text = storage_service.get_context(target_chat_id)
-            today_str = datetime.now(settings.timezone).strftime("%Y-%m-%d")
-
-            if not context_text:
-                # Never fail silently: an empty context used to
-                # swallow "ancora" with no reply at all
-                # (2026-12-14). Tell the user, log a warning, and
-                # for a manual "ancora" do not mark today as done,
-                # so fixing the context and retrying works. The
-                # automatic run marks today done after notifying,
-                # to avoid repeating the alert on every restart
-                # catch-up. (Oracle get_context already falls back
-                # to a built-in word list, so this mainly guards
-                # the Sheets backend.)
-                logger.warning(
-                    "Learning context for chat %s is empty; "
-                    "cannot generate exercise.", target_chat_id,
-                )
-                try:
-                    bot.send_message(
-                        target_chat_id,
-                        "⚠️ Non riesco a generare l'esercizio: il "
-                        "contesto di apprendimento è vuoto. "
-                        "Riprova più tardi o scrivi 'context' "
-                        "per controllare.",
-                    )
-                except Exception as tg_err:
-                    logger.error(
-                        "Failed to send empty-context notice: %s",
-                        tg_err,
-                    )
-                if is_auto:
-                    save_last_run_date(
-                        storage_service, today_str,
-                        chat_id=target_chat_id,
-                    )
-                return
-
-            # 2. Build dynamic prompt (Friday includes summary update instructions).
-            # The prompt is framed as certificate-exam preparation
-            # for the user's level from the DB (users.level_code,
-            # fallback A1; Sheets uses DEFAULT_LEVEL). The teacher sentence
-            # is added at prompt assembly, never stored in the
-            # word-list context.
-            try:
-                level = storage_service.get_user_level(target_chat_id)
-            except Exception as e:
-                logger.warning(
-                    "Could not read user level for chat %s: %s",
-                    target_chat_id, e,
-                )
-                level = None
-            now = datetime.now(settings.timezone)
-            is_friday = (now.weekday() == 4) and is_auto
-            prompt = Prompts.daily_exercise(
-                context=context_text, is_friday=is_friday, level=level,
+            logger.info(
+                "Starting morning task for chat %s "
+                "(Attempt %d/%d)...",
+                target_chat_id, attempt, max_retries,
             )
-
-            # 3. Call Gemini
-            gemini_reply = gemini_service.generate_content(prompt)
-
-            # 3b. Word of the day: automatic morning run only,
-            # right before the exercise message. Generated after
-            # the exercise so a Gemini failure above cannot leave
-            # a word with no exercise; its own failure never
-            # blocks the exercise (send_word_of_day never raises
-            # and skips if already sent today, e.g. on retry).
-            if is_auto:
-                send_word_of_day(
-                    bot=bot,
-                    chat_id=target_chat_id,
-                    storage=storage_service,
-                    gemini=gemini_service,
-                    level=level,
-                    today_str=today_str,
-                )
-
-            # 4. Handle summary marker
-            exercise_sent = False
-            if Prompts.MARKER_SUMMARY in gemini_reply:
-                parts = gemini_reply.split(Prompts.MARKER_SUMMARY, 1)
-                telegram_exercise = parts[0].strip()
-                new_context = parts[1].strip()
-
-                # Update context (Oracle: append to the user's
-                # personal word-list blob; Sheets: append below
-                # A10)
-                storage_service.update_context(new_context, target_chat_id)
-                logger.info("New learning context saved for chat %s.", target_chat_id)
-
-                # Send exercise to Telegram and store it
-                if telegram_exercise:
-                    msg = f"🌅{telegram_exercise}"
-                    send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
-                    storage_service.update_exercise(
-                        telegram_exercise, target_chat_id
-                    )
-                    exercise_sent = True
-            else:
-                # Normal exercise flow
-                msg = f"🌅 {gemini_reply}"
-                send_long_message(bot=bot, chat_id=target_chat_id, text=msg)
-                storage_service.update_exercise(gemini_reply, target_chat_id)
-                exercise_sent = True
-
-            # 5. After the daily exercise, ask free chats to subscribe
-            # (EUR 5/month). Only for the automatic morning run — a
-            # manual "ancora" run does not repeat the request — and
-            # only when an exercise was actually sent. A payment
-            # failure never fails the morning task: it is logged
-            # inside send_payment_request and the run still completes.
-            # Sending the automatic daily exercise ends any
-            # conversation in progress (a manual "ancora" run does
-            # not — and in conversation mode "ancora" is treated as
-            # a conversation reply anyway).
-            if is_auto and exercise_sent:
-                exit_conversation_for_daily_exercise(storage_service, target_chat_id)
-
-            if is_auto and exercise_sent:
-                send_payment_request(
-                    bot=bot,
-                    chat_id=target_chat_id,
-                    access=access_service,
-                    payment=payment_service,
-                )
-
-            # Mark today as completed
-            save_last_run_date(
-                storage_service, today_str, chat_id=target_chat_id
+            now = datetime.now(settings.timezone)
+            today_str = now.strftime("%Y-%m-%d")
+            content = generate_daily_content(
+                target_chat_id,
+                today_str=today_str,
+                is_friday=(now.weekday() == 4) and is_auto,
+                include_word=is_auto,
+            )
+            send_daily_content(
+                target_chat_id, content,
+                today_str=today_str, is_auto=is_auto,
             )
             logger.info("Morning task completed successfully.")
             return
-
+        except EmptyLearningContextError:
+            # Never fail silently. For a manual "ancora" do not
+            # mark today as done, so fixing the context and
+            # retrying works. The automatic run marks today
+            # done after notifying, to avoid repeating the
+            # alert on every restart catch-up. (Oracle
+            # get_context already falls back to a built-in word
+            # list, so this mainly guards the Sheets backend.)
+            logger.warning(
+                "Learning context for chat %s is empty; "
+                "cannot generate exercise.", target_chat_id,
+            )
+            _notify_empty_context(target_chat_id)
+            if is_auto:
+                try:
+                    save_last_run_date(
+                        storage_service,
+                        datetime.now(settings.timezone).strftime(
+                            "%Y-%m-%d",
+                        ),
+                        chat_id=target_chat_id,
+                    )
+                except Exception as e:
+                    logger.error(
+                        "Could not save last run date for chat "
+                        "%s: %s", target_chat_id, e,
+                    )
+            return
         except Exception as e:
             err_msg = str(e)
-            logger.error("Morning task attempt %d failed: %s", attempt, err_msg)
-
+            logger.error(
+                "Morning task attempt %d failed: %s", attempt, err_msg,
+            )
             if attempt < max_retries:
                 logger.info("Retrying in %d seconds...", retry_delay)
                 time.sleep(retry_delay)
             else:
-                logger.critical("All %d morning task attempts failed. Sending alert to Telegram.", max_retries)
+                logger.critical(
+                    "All %d morning task attempts failed. "
+                    "Sending alert to Telegram.", max_retries,
+                )
                 try:
                     alert_msg = (
-                        f"❌ **ERRORE CRITICO Task Mattutino**\n\n"
-                        f"Il task delle 8:00 è fallito dopo {max_retries} tentativi consecutivi.\n\n"
+                        "❌ **ERRORE CRITICO Task Mattutino**\n\n"
+                        f"Il task delle "
+                        f"{format_time_of_day(settings.morning_time)} "
+                        f"è fallito dopo {max_retries} tentativi "
+                        "consecutivi.\n\n"
                         f"**Errore:**\n`{err_msg}`"
                     )
                     bot.send_message(target_chat_id, alert_msg)
                 except Exception as tg_err:
-                    logger.error("Failed to send error notification on Telegram: %s", tg_err)
+                    logger.error(
+                        "Failed to send error notification on "
+                        "Telegram: %s", tg_err,
+                    )
+
+
+def run_pregeneration_task(now: datetime | None = None):
+    """04:00 job: pre-generate today's content for all users.
+
+    Oracle only (Sheets keeps its current behaviour) and
+    skipped when PREGEN_ENABLED=false. Returns the
+    PregenStats, or None when skipped. Per-user failures are
+    recorded as failed rows and retried on the fly by the
+    morning send; nobody is messaged at 04:00.
+    """
+    if not _supports_pregeneration():
+        logger.info(
+            "Pre-generation skipped: storage backend does not "
+            "support it (Sheets rollback keeps the single-chat "
+            "morning task).",
+        )
+        return None
+    if not _pregen_enabled():
+        logger.info(
+            "Pre-generation skipped: PREGEN_ENABLED=false "
+            "(morning send will generate on the fly).",
+        )
+        return None
+    now = now or datetime.now(settings.timezone)
+    today_str = now.strftime("%Y-%m-%d")
+    is_friday = now.weekday() == 4
+    logger.info(
+        "Starting daily pre-generation for %s (Friday=%s)...",
+        today_str, is_friday,
+    )
+    return pregenerate_all(
+        storage_service,
+        lambda chat_id: generate_daily_content(
+            chat_id,
+            today_str=today_str,
+            is_friday=is_friday,
+            include_word=True,
+        ),
+        today_str,
+        chunk_size=_chunk_size(),
+        concurrency=int(getattr(settings, "pregen_concurrency", 2)),
+    )
+
+
+def _send_one_morning_user(
+    chat_id, today_str: str, is_friday: bool, catch_up: bool,
+) -> str:
+    """Morning send for one user; returns the outcome name.
+
+    Sends the pre-generated row when ready; generates on the
+    fly when it is missing/failed (or unreadable, e.g. the
+    table is not migrated yet) and stores that before
+    sending. Never raises: a failure is logged, recorded and
+    reported to the user with a brief message -- never
+    silent, never blocking the other users in the chunk.
+    """
+    if catch_up:
+        # Restart catch-up only: a user whose daily run is
+        # already recorded today (sent before the restart, or
+        # a manual ancora) is not sent a second exercise. The
+        # scheduled 07:00 run does not skip on last_run, so a
+        # manual ancora before 07:00 never suppresses the
+        # daily word/exercise.
+        try:
+            if get_last_run_date(
+                storage_service, chat_id=chat_id,
+            ) == today_str:
+                return "skipped_already_run"
+        except Exception as e:
+            logger.warning(
+                "Could not read last run date for chat %s: %s",
+                chat_id, e,
+            )
+
+    row = None
+    try:
+        row = storage_service.get_pregenerated(chat_id, today_str)
+    except Exception as e:
+        logger.warning(
+            "Could not read pre-generated content for chat %s "
+            "(migration 0007 applied?); generating on the fly: %s",
+            chat_id, e,
+        )
+
+    if row and str(row.get("status") or "").lower() == "sent":
+        return "skipped_sent"
+
+    content = None
+    generated_on_the_fly = False
+    stored_ready = False
+    if row and str(row.get("status") or "").lower() == "ready" \
+            and str(row.get("exercise_text") or "").strip():
+        content = DailyContent(
+            exercise_text=str(row["exercise_text"]).strip(),
+            pending_context=row.get("pending_context"),
+            word=row.get("word"),
+            word_message=row.get("word_message"),
+        )
+        stored_ready = True
+    else:
+        # Missing/failed row: fallback generation, same code
+        # path as pre-generation, stored before sending so a
+        # crash between generation and send is recoverable.
+        try:
+            content = generate_daily_content(
+                chat_id,
+                today_str=today_str,
+                is_friday=is_friday,
+                include_word=True,
+            )
+            generated_on_the_fly = True
+        except EmptyLearningContextError:
+            logger.warning(
+                "Learning context for chat %s is empty; "
+                "cannot generate exercise.", chat_id,
+            )
+            _notify_empty_context(chat_id)
+            _mark_pregenerated_failed(chat_id, today_str,
+                                      "empty learning context")
+            try:
+                save_last_run_date(
+                    storage_service, today_str, chat_id=chat_id,
+                )
+            except Exception as e:
+                logger.error(
+                    "Could not save last run date for chat %s: %s",
+                    chat_id, e,
+                )
+            return "failed"
+        except Exception as e:
+            logger.error(
+                "Morning fallback generation failed for chat %s: %s",
+                chat_id, e,
+            )
+            _mark_pregenerated_failed(chat_id, today_str, str(e))
+            _notify_morning_failure(chat_id)
+            return "failed"
+        try:
+            storage_service.save_pregenerated(
+                chat_id, today_str,
+                exercise_text=content.exercise_text,
+                pending_context=content.pending_context,
+                word=content.word,
+                word_message=content.word_message,
+            )
+            stored_ready = True
+        except Exception as e:
+            logger.warning(
+                "Could not store fallback content for chat %s "
+                "(sending anyway): %s", chat_id, e,
+            )
+
+    try:
+        send_daily_content(
+            chat_id, content, today_str=today_str, is_auto=True,
+        )
+    except Exception as e:
+        logger.error(
+            "Morning send failed for chat %s: %s", chat_id, e,
+        )
+        if not stored_ready:
+            _mark_pregenerated_failed(chat_id, today_str, str(e))
+        # A stored ready row stays ready on a send failure, so
+        # a restart catch-up resends the same content instead
+        # of regenerating (and re-applying a Friday update).
+        _notify_morning_failure(chat_id)
+        return "failed"
+
+    try:
+        storage_service.mark_pregenerated_sent(chat_id, today_str)
+    except Exception as e:
+        logger.warning(
+            "Could not mark pre-generated row sent for chat %s: %s",
+            chat_id, e,
+        )
+    return "sent_fallback" if generated_on_the_fly else "sent_pregenerated"
+
+
+def _mark_pregenerated_failed(chat_id, today_str, error) -> None:
+    try:
+        storage_service.mark_pregenerated_failed(
+            chat_id, today_str, error=error,
+        )
+    except Exception as e:
+        logger.warning(
+            "Could not record morning failure for chat %s: %s",
+            chat_id, e,
+        )
+
+
+def _notify_morning_failure(chat_id) -> None:
+    try:
+        bot.send_message(
+            chat_id,
+            "⚠️ Non sono riuscito a inviarti l'esercizio di "
+            "oggi. Scrivi 'ancora' per riprovare.",
+        )
+    except Exception as tg_err:
+        logger.error(
+            "Failed to send morning failure notice to chat %s: %s",
+            chat_id, tg_err,
+        )
+
+
+def run_morning_send_all(
+    catch_up: bool = False, now: datetime | None = None,
+) -> dict:
+    """07:00 job (Oracle): send today's content to every user.
+
+    Walks eligible users in keyset-paginated chunks and sends
+    sequentially (Telegram-friendly order; generation already
+    happened at 04:00, fallback generation is the exception).
+    One user's failure never stops the chunk. Returns outcome
+    counters.
+    """
+    now = now or datetime.now(settings.timezone)
+    today_str = now.strftime("%Y-%m-%d")
+    is_friday = now.weekday() == 4
+    stats = {
+        "total": 0,
+        "sent_pregenerated": 0,
+        "sent_fallback": 0,
+        "skipped_sent": 0,
+        "skipped_already_run": 0,
+        "failed": 0,
+        "chunks": 0,
+        "list_error": None,
+    }
+    logger.info(
+        "Starting morning send for %s (Friday=%s, catch_up=%s)...",
+        today_str, is_friday, catch_up,
+    )
+    try:
+        for chunk in iter_user_chunks(storage_service, _chunk_size()):
+            stats["chunks"] += 1
+            for chat_id in chunk:
+                stats["total"] += 1
+                outcome = _send_one_morning_user(
+                    chat_id, today_str, is_friday, catch_up,
+                )
+                stats[outcome] = stats.get(outcome, 0) + 1
+    except Exception as e:
+        # Listing users failed (DB unreachable). Users already
+        # processed keep their outcome; the rest get nothing
+        # today unless a restart catch-up succeeds -- say so
+        # loudly in the log.
+        stats["list_error"] = str(e)
+        logger.critical(
+            "Morning send for %s stopped while listing users: %s",
+            today_str, e,
+        )
+    logger.info("Morning send for %s finished: %s", today_str, stats)
+    return stats
+
+
+def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True):
+    """Daily morning exercise entry point.
+
+    - Manual "ancora" (explicit chat_id, is_auto=False):
+      fresh generation for that chat, exactly as before;
+      pre-generated content is never used or touched.
+    - Automatic, no chat_id, Oracle backend: fan out over
+      every eligible user, sending the 04:00 pre-generated
+      content (on-the-fly fallback per user). Returns the
+      send stats.
+    - Automatic, Sheets rollback (or an explicit chat_id):
+      the original single-chat task with retries.
+    """
+    if is_auto and chat_id is None and _supports_pregeneration():
+        return run_morning_send_all()
+    target_chat_id = (
+        chat_id if chat_id is not None else settings.telegram_chat_id
+    )
+    _run_single_morning_task(target_chat_id, is_auto)
+    return None
+
+
+def decide_startup_catch_up(
+    now: datetime,
+    last_run: str | None,
+    *,
+    supports_pregeneration: bool,
+    pregen_enabled: bool,
+) -> str | None:
+    """What a restart should catch up on: "send", "pregenerate", None.
+
+    - At/after MORNING_TIME with today's run not recorded for
+      the configured chat: catch up the morning send (per-user
+      idempotency inside the send prevents duplicates).
+    - Between PREGENERATE_TIME and MORNING_TIME (Oracle,
+      pre-generation enabled): catch up pre-generation; it is
+      idempotent, so ready rows are skipped without a Gemini
+      call. This runs even if a manual ancora already marked
+      today, because the daily content is still needed.
+    - Otherwise the scheduler will fire at the normal times.
+    """
+    today_str = now.strftime("%Y-%m-%d")
+    minutes = now.hour * 60 + now.minute
+    morning = settings.morning_time[0] * 60 + settings.morning_time[1]
+    pregenerate = (
+        settings.pregenerate_time[0] * 60
+        + settings.pregenerate_time[1]
+    )
+    if minutes >= morning:
+        return "send" if last_run != today_str else None
+    if supports_pregeneration and pregen_enabled \
+            and pregenerate <= minutes < morning:
+        return "pregenerate"
+    return None
+
+
+def schedule_daily_jobs(scheduler) -> None:
+    """Registers the 04:00 pre-generation and 07:00 send jobs.
+
+    Pre-generation is registered only for a backend that
+    supports it (Oracle) with PREGEN_ENABLED on; the morning
+    job always runs (fan-out on Oracle, single-chat on the
+    Sheets rollback). max_instances/coalesce keep a slow run
+    from overlapping or queueing duplicates.
+    """
+    tz_name = getattr(settings.timezone, "key", str(settings.timezone))
+    if settings.pregenerate_time >= settings.morning_time:
+        logger.warning(
+            "PREGENERATE_TIME %s is not before MORNING_TIME %s; "
+            "pre-generated content will only be ready the next "
+            "day. Check the configuration.",
+            format_time_of_day(settings.pregenerate_time),
+            format_time_of_day(settings.morning_time),
+        )
+    if _supports_pregeneration() and _pregen_enabled():
+        hour, minute = settings.pregenerate_time
+        scheduler.add_job(
+            run_pregeneration_task, "cron",
+            hour=hour, minute=minute,
+            id="daily_pregenerate", replace_existing=True,
+            max_instances=1, coalesce=True,
+        )
+        logger.info(
+            "Daily pre-generation scheduled for %s %s.",
+            format_time_of_day(settings.pregenerate_time), tz_name,
+        )
+    elif _supports_pregeneration():
+        logger.info(
+            "Daily pre-generation disabled (PREGEN_ENABLED=false); "
+            "morning send will generate on the fly.",
+        )
+    hour, minute = settings.morning_time
+    scheduler.add_job(
+        run_morning_task, "cron",
+        hour=hour, minute=minute,
+        id="daily_morning_send", replace_existing=True,
+        max_instances=1, coalesce=True,
+    )
+    logger.info(
+        "Daily morning send scheduled for %s %s.",
+        format_time_of_day(settings.morning_time), tz_name,
+    )
 
 
 def dispatch_webhook_update(update: dict) -> None:
@@ -345,19 +902,54 @@ def main() -> None:
 
     logger.info("Last recorded run: %s (Today: %s)", last_run, today)
 
-    # Catch-up check: If today's run was missed and it is already 8:00 or later
-    if last_run != today:
-        if now.hour >= 8:
-            logger.info("8:00 AM has already passed today and task was not executed. Triggering immediate run...")
-            threading.Thread(target=run_morning_task, daemon=True).start()
+    # Startup catch-up for a missed daily job (restart/deploy
+    # downtime): after MORNING_TIME, catch up today's send if
+    # it has not run; between PREGENERATE_TIME and
+    # MORNING_TIME, catch up pre-generation (idempotent). The
+    # configured chat's last_run is the trigger proxy, as
+    # before; per-user idempotency inside the send (sent rows,
+    # last_run) prevents duplicates for everyone else.
+    catch_up = decide_startup_catch_up(
+        now, last_run,
+        supports_pregeneration=_supports_pregeneration(),
+        pregen_enabled=_pregen_enabled(),
+    )
+    if catch_up == "send":
+        logger.info(
+            "Morning send time %s has passed and today's run "
+            "was not recorded. Triggering catch-up send...",
+            format_time_of_day(settings.morning_time),
+        )
+        if _supports_pregeneration():
+            threading.Thread(
+                target=run_morning_send_all,
+                kwargs={"catch_up": True},
+                daemon=True,
+            ).start()
         else:
-            logger.info("Task not yet executed today, but current time is before 8:00 AM. Scheduler will trigger.")
+            threading.Thread(target=run_morning_task, daemon=True).start()
+    elif catch_up == "pregenerate":
+        logger.info(
+            "Pre-generation time %s has passed; triggering "
+            "catch-up pre-generation (ready rows are skipped)...",
+            format_time_of_day(settings.pregenerate_time),
+        )
+        threading.Thread(
+            target=run_pregeneration_task, daemon=True,
+        ).start()
+    else:
+        logger.info(
+            "No startup catch-up needed; scheduler will "
+            "trigger the daily jobs.",
+        )
 
-    # Schedule daily morning task at 07:00 (Europe/Rome timezone)
+    # Daily jobs: 04:00 pre-generation (Oracle only) and
+    # 07:00 morning send, Europe/Zurich by default
+    # (PREGENERATE_TIME / MORNING_TIME / TIMEZONE env).
     scheduler = BackgroundScheduler(timezone=settings.timezone)
-    scheduler.add_job(run_morning_task, "cron", hour=7, minute=0)
+    schedule_daily_jobs(scheduler)
     scheduler.start()
-    logger.info("Scheduler started. Daily task set for 07:00 Europe/Rome.")
+    logger.info("Scheduler started.")
 
     try:
         logger.info(

@@ -532,6 +532,158 @@ class OracleStorage(StorageService):
                 "0006 applied?): %s", e,
             )
 
+    # -- Daily pre-generation -------------------------------------------
+    # daily_pregenerated (migration 0007): one row per
+    # (chat_id, run_date) with the word + exercise generated at
+    # 04:00 for the 07:00 send. Unlike the word-of-the-day
+    # columns above, these methods raise on DB errors (missing
+    # table included): the pre-generation job and the morning
+    # send catch per user and fall back to on-the-fly
+    # generation, so deploying ahead of the migration degrades
+    # to generating at 07:00 instead of breaking the send.
+
+    supports_pregeneration = True
+
+    def list_eligible_chat_ids(
+        self, after_chat_id=None, limit: int = 50,
+    ) -> list[int]:
+        """Eligible users for the daily send, keyset-paginated.
+
+        Everyone except blocked chats, ascending chat_id,
+        strictly after ``after_chat_id`` (None = from the
+        start). Keyset (not OFFSET) so concurrent registrations
+        cannot shift the walk.
+        """
+        after = None
+        if after_chat_id is not None and str(after_chat_id).strip() != "":
+            after = int(after_chat_id)
+        rows = self._query_all(
+            "SELECT chat_id FROM users "
+            "WHERE COALESCE(tier, 'free') <> 'blocked' "
+            "AND (:after_chat_id IS NULL OR chat_id > :after_chat_id) "
+            "ORDER BY chat_id FETCH FIRST :limit ROWS ONLY",
+            {"after_chat_id": after,
+             "limit": max(1, min(int(limit), 1000))},
+        )
+        return [int(row[0]) for row in rows]
+
+    def get_pregenerated(self, chat_id, date_str: str) -> dict | None:
+        """Stored row for one user/day as a dict, or None."""
+        cid = self._require_chat_id(chat_id)
+        row = self._query_one(
+            "SELECT exercise_text, pending_context, word, "
+            "word_message, status, error_message "
+            "FROM daily_pregenerated "
+            "WHERE chat_id = :chat_id "
+            "AND run_date = TO_DATE(:date_str, 'YYYY-MM-DD')",
+            {"chat_id": cid, "date_str": date_str},
+        )
+        if row is None:
+            return None
+        return {
+            "chat_id": cid,
+            "date": date_str,
+            "exercise_text": _text(row[0]) or None,
+            "pending_context": _text(row[1]) or None,
+            "word": _text(row[2]).strip() or None,
+            "word_message": _text(row[3]) or None,
+            "status": _text(row[4]).strip().lower() or "ready",
+            "error_message": _text(row[5]) or None,
+        }
+
+    def save_pregenerated(
+        self, chat_id, date_str: str, exercise_text: str,
+        pending_context: str | None = None,
+        word: str | None = None,
+        word_message: str | None = None,
+    ) -> None:
+        """Upserts ready content; never overwrites a sent row.
+
+        The orchestrator skips ready/sent rows, so in practice
+        this inserts a missing row or replaces a failed one;
+        the ``status <> 'sent'`` guard makes a racing re-run
+        harmless even if that check is bypassed.
+        """
+        cid = self._require_chat_id(chat_id)
+        params = {
+            "chat_id": cid,
+            "date_str": date_str,
+            "exercise_text": exercise_text,
+            "pending_context": pending_context,
+            "word": word[:200] if word else None,
+            "word_message": word_message,
+        }
+        self._write(
+            "MERGE INTO daily_pregenerated d "
+            "USING (SELECT :chat_id AS chat_id, "
+            "TO_DATE(:date_str, 'YYYY-MM-DD') AS run_date "
+            "FROM dual) s "
+            "ON (d.chat_id = s.chat_id AND d.run_date = s.run_date) "
+            "WHEN MATCHED THEN UPDATE SET "
+            "d.exercise_text = :exercise_text, "
+            "d.pending_context = :pending_context, "
+            "d.word = :word, "
+            "d.word_message = :word_message, "
+            "d.status = 'ready', "
+            "d.error_message = NULL, "
+            "d.generated_at = SYSTIMESTAMP, "
+            "d.sent_at = NULL, "
+            "d.updated_at = SYSTIMESTAMP "
+            "WHERE d.status <> 'sent' "
+            "WHEN NOT MATCHED THEN INSERT "
+            "(chat_id, run_date, exercise_text, pending_context, "
+            "word, word_message, status, error_message, "
+            "generated_at, sent_at, updated_at) VALUES "
+            "(:chat_id, TO_DATE(:date_str, 'YYYY-MM-DD'), "
+            ":exercise_text, :pending_context, :word, "
+            ":word_message, 'ready', NULL, SYSTIMESTAMP, NULL, "
+            "SYSTIMESTAMP)",
+            params,
+        )
+
+    def mark_pregenerated_sent(self, chat_id, date_str: str) -> None:
+        """Marks the row sent (idempotent: sent_at is kept)."""
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "UPDATE daily_pregenerated "
+            "SET status = 'sent', sent_at = SYSTIMESTAMP, "
+            "error_message = NULL, updated_at = SYSTIMESTAMP "
+            "WHERE chat_id = :chat_id "
+            "AND run_date = TO_DATE(:date_str, 'YYYY-MM-DD') "
+            "AND status <> 'sent'",
+            {"chat_id": cid, "date_str": date_str},
+        )
+
+    def mark_pregenerated_failed(
+        self, chat_id, date_str: str, error: str | None = None,
+    ) -> None:
+        """Upserts a failed row; never overwrites a sent row.
+
+        Inserts when generation failed before anything could
+        be saved (exercise_text stays NULL), so the morning
+        send can see the failure and retry on the fly.
+        """
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "MERGE INTO daily_pregenerated d "
+            "USING (SELECT :chat_id AS chat_id, "
+            "TO_DATE(:date_str, 'YYYY-MM-DD') AS run_date "
+            "FROM dual) s "
+            "ON (d.chat_id = s.chat_id AND d.run_date = s.run_date) "
+            "WHEN MATCHED THEN UPDATE SET "
+            "d.status = 'failed', "
+            "d.error_message = :error_message, "
+            "d.updated_at = SYSTIMESTAMP "
+            "WHERE d.status <> 'sent' "
+            "WHEN NOT MATCHED THEN INSERT "
+            "(chat_id, run_date, status, error_message, "
+            "updated_at) VALUES "
+            "(:chat_id, TO_DATE(:date_str, 'YYYY-MM-DD'), "
+            "'failed', :error_message, SYSTIMESTAMP)",
+            {"chat_id": cid, "date_str": date_str,
+             "error_message": (error or "")[:2000] or None},
+        )
+
     # -- Context --------------------------------------------------------
 
     def _merged_context(self, cid: int) -> str:
