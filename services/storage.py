@@ -305,6 +305,37 @@ class StorageService(ABC):
         """Records a failed next-text generation. Default: no-op."""
         return None
 
+    # -- Audio file_id cache (migration 0012) -----------------------
+    # Telegram stores the uploaded audio; we keep only its
+    # file_id + the hash of the exercise it belongs to (+ caption
+    # so a resend looks identical). Default: in-process cache
+    # (Sheets rollback / deploy ahead of migration). Oracle
+    # overrides with users-row columns.
+
+    def _audio_cache_store(self) -> dict:
+        store = self.__dict__.get("_audio_cache")
+        if store is None:
+            store = {}
+            self.__dict__["_audio_cache"] = store
+        return store
+
+    def get_audio_cache(self, chat_id) -> dict | None:
+        """{file_id, exercise_hash, caption} or None."""
+        entry = self._audio_cache_store().get(str(chat_id))
+        return dict(entry) if entry else None
+
+    def set_audio_cache(self, chat_id, file_id: str,
+                        exercise_hash: str,
+                        caption: str | None = None) -> None:
+        self._audio_cache_store()[str(chat_id)] = {
+            "file_id": file_id,
+            "exercise_hash": exercise_hash,
+            "caption": caption,
+        }
+
+    def clear_audio_cache(self, chat_id) -> None:
+        self._audio_cache_store().pop(str(chat_id), None)
+
     # -- Context -----------------------------------------------------
 
     @abstractmethod

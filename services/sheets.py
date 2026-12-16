@@ -118,6 +118,8 @@ class SheetsService(StorageService):
         """Writes the exercise to cell Z10."""
         ws = self._get_worksheet()
         ws.update([[text]], settings.cell_exercise)
+        # New exercise: drop cached audio file_id (in-process).
+        self.clear_audio_cache(chat_id)
         logger.info("Updated cell %s with exercise (length: %d)", settings.cell_exercise, len(text))
 
     def get_streak(self, chat_id=None) -> tuple[int, int]:
