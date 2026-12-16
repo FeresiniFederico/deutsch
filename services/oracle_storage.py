@@ -183,6 +183,21 @@ def _text(value) -> str:
     return str(value)
 
 
+def _is_unique_violation(exc: Exception) -> bool:
+    """True for ORA-00001 (unique constraint violated).
+
+    python-oracledb exposes the Oracle error code on
+    ``exc.args[0].code``; fall back to the message text so test
+    doubles and older drivers still classify correctly.
+    """
+    args = getattr(exc, "args", ())
+    if args:
+        code = getattr(args[0], "code", None)
+        if code == 1:
+            return True
+    return "ORA-00001" in str(exc)
+
+
 class OracleStorage(StorageService):
     """StorageService backed by Oracle Autonomous Database."""
 
@@ -1041,6 +1056,50 @@ class OracleStorage(StorageService):
             "WHERE chat_id = :chat_id",
             {"chat_id": cid, "park": 1 if park else 0},
         )
+
+    # -- Webhook dedupe (migration 0015) -------------------------
+    # processed_updates: PK insert before processing. A retry
+    # landing on another instance hits ORA-00001 and is dropped.
+    # Other DB errors raise; the webhook guard falls back to
+    # in-memory dedupe and logs critically.
+
+    supports_processed_updates = True
+
+    def record_update_if_new(self, update_id: int) -> bool:
+        try:
+            self._write(
+                "INSERT INTO processed_updates (update_id) "
+                "VALUES (:update_id)",
+                {"update_id": int(update_id)},
+            )
+        except Exception as exc:
+            if _is_unique_violation(exc):
+                return False
+            raise
+        return True
+
+    def cleanup_processed_updates(self, days: int = 7) -> int:
+        pool = self._get_pool()
+        conn = pool.acquire()
+        try:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    "DELETE FROM processed_updates "
+                    "WHERE received_at < SYSTIMESTAMP "
+                    "- NUMTODSINTERVAL(:days, 'DAY')",
+                    {"days": int(days)},
+                )
+                deleted = getattr(cur, "rowcount", 0) or 0
+                conn.commit()
+                return deleted
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                cur.close()
+        finally:
+            pool.release(conn)
 
     # -- Word-of-the-day pool + next text (migration 0011) -------
     # word_of_day_pool: 20 shared, level-independent words

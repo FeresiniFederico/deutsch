@@ -24,7 +24,10 @@ from services import (
 from handlers import register_handlers, send_long_message, send_payment_request
 from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
-from services.telegram_webhook import TelegramWebhook
+from services.telegram_webhook import (
+    DatabaseDuplicateGuard,
+    TelegramWebhook,
+)
 from services.admin_logs import parse_logs_command, try_handle_admin_update
 from services.word_of_day import (
     ensure_word_pool,
@@ -103,6 +106,12 @@ def _supports_pregeneration() -> bool:
 def _supports_sent_daily() -> bool:
     return getattr(
         storage_service, "supports_sent_daily", False,
+    ) is True
+
+
+def _supports_processed_updates() -> bool:
+    return getattr(
+        storage_service, "supports_processed_updates", False,
     ) is True
 
 
@@ -990,6 +999,31 @@ def run_word_pool_job(now: datetime | None = None) -> bool:
     )
 
 
+def run_processed_updates_cleanup() -> int:
+    """Daily job: delete webhook dedupe rows older than 7 days.
+
+    Telegram retries deliveries for hours, not days, so a week
+    of update_ids is far more than dedupe needs. Best-effort:
+    failure is logged and retried tomorrow; rows piling up for
+    a day is harmless. No-op without DB dedupe (Sheets).
+    """
+    if not _supports_processed_updates():
+        return 0
+    try:
+        deleted = storage_service.cleanup_processed_updates(days=7)
+    except Exception:
+        logger.exception(
+            "processed_updates cleanup failed; will retry tomorrow."
+        )
+        return 0
+    if deleted:
+        logger.info(
+            "processed_updates cleanup deleted %s row(s) older "
+            "than 7 days.", deleted,
+        )
+    return deleted
+
+
 def schedule_daily_jobs(scheduler) -> None:
     """Registers midnight word pool + daily send scheduling.
 
@@ -1008,6 +1042,13 @@ def schedule_daily_jobs(scheduler) -> None:
         id="word_pool_midnight", replace_existing=True,
         max_instances=1, coalesce=True,
     )
+    if _supports_processed_updates():
+        scheduler.add_job(
+            run_processed_updates_cleanup, "cron",
+            hour=3, minute=30,
+            id="processed_updates_cleanup", replace_existing=True,
+            max_instances=1, coalesce=True,
+        )
     if _supports_sent_daily():
         scheduler.add_job(
             run_sent_daily_sweeper, "interval",
@@ -1136,9 +1177,21 @@ def main() -> None:
             "endpoint will reject all updates with 503 until it "
             "is configured and the bot is restarted."
         )
+    # Dedupe: with Oracle, update_ids are inserted into
+    # processed_updates before processing, so a Telegram retry
+    # landing on the other instance is dropped too (in-memory
+    # guard in front for same-instance retries; DB failure
+    # falls back to in-memory only, logged critically). Sheets
+    # rollback keeps the in-memory guard alone.
     webhook = TelegramWebhook(
         secret=settings.telegram_webhook_secret,
         dispatch=dispatch_webhook_update,
+        guard=(
+            DatabaseDuplicateGuard(
+                storage_service.record_update_if_new
+            )
+            if _supports_processed_updates() else None
+        ),
     )
 
     # Serve the landing page (services/website/index.html) and

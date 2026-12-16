@@ -44,6 +44,7 @@ import json
 import logging
 import os
 import re
+import threading
 import urllib.request
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -74,23 +75,68 @@ class DuplicateUpdateGuard:
     quickly, and a retry must not run the handlers twice (a
     duplicated correction or exercise would be user-visible).
     In-memory only: after a restart Telegram may redeliver the
-    last update once, which is acceptable.
+    last update once, which is acceptable. With two bot
+    instances behind the load balancer this alone is not
+    enough -- a retry can land on the other instance -- so
+    production wraps it in :class:`DatabaseDuplicateGuard`.
     """
 
     def __init__(self, max_size: int = 1000) -> None:
         self._max_size = max_size
         self._order: deque[int] = deque()
         self._seen: set[int] = set()
+        self._lock = threading.Lock()
 
     def is_duplicate(self, update_id: int) -> bool:
         """Records ``update_id``; True if it was already recorded."""
-        if update_id in self._seen:
+        with self._lock:
+            if update_id in self._seen:
+                return True
+            self._seen.add(update_id)
+            self._order.append(update_id)
+            while len(self._order) > self._max_size:
+                self._seen.discard(self._order.popleft())
+            return False
+
+
+class DatabaseDuplicateGuard:
+    """Cross-instance dedupe backed by the ``processed_updates``
+    table (migration 0015), with the in-memory guard in front.
+
+    ``record_if_new(update_id)`` atomically inserts the id and
+    returns True only for the first delivery across *all*
+    instances; a duplicate insert returns False. The in-memory
+    guard runs first so same-instance retries cost no DB query.
+    If the DB is unreachable, log critically and rely on the
+    in-memory guard alone -- never reject the delivery, which
+    would only make Telegram retry harder. Processing stays in
+    the webhook request: no queue, no polling.
+    """
+
+    def __init__(
+        self,
+        record_if_new: Callable[[int], bool],
+        memory_guard: DuplicateUpdateGuard | None = None,
+    ) -> None:
+        self._record_if_new = record_if_new
+        self._memory = (
+            memory_guard if memory_guard is not None
+            else DuplicateUpdateGuard()
+        )
+
+    def is_duplicate(self, update_id: int) -> bool:
+        if self._memory.is_duplicate(update_id):
             return True
-        self._seen.add(update_id)
-        self._order.append(update_id)
-        while len(self._order) > self._max_size:
-            self._seen.discard(self._order.popleft())
-        return False
+        try:
+            return not self._record_if_new(update_id)
+        except Exception:
+            logger.critical(
+                "Webhook dedupe DB insert failed for update_id %s; "
+                "falling back to in-memory dedupe only. Check the "
+                "processed_updates table / DB connection.",
+                update_id, exc_info=True,
+            )
+            return False
 
 
 class TelegramWebhook:
