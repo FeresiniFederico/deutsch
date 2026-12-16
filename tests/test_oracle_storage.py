@@ -280,6 +280,22 @@ class TestCurrentSchema(unittest.TestCase):
         self.assertEqual(OracleStorage(**config)._schema, "ADMIN")
 
 
+class TestPoolMaxClamp(unittest.TestCase):
+    """Free-tier ADB allows 30 sessions total; the pool cap of 12
+    keeps two instances under it even if ORACLE_POOL_MAX is
+    misconfigured."""
+
+    def test_pool_max_clamped_to_12(self):
+        self.assertEqual(OracleStorage(pool_max=20)._pool_max, 12)
+        self.assertEqual(OracleStorage(pool_max=100)._pool_max, 12)
+
+    def test_pool_max_within_cap_unchanged(self):
+        self.assertEqual(OracleStorage(pool_max=10)._pool_max, 10)
+        self.assertEqual(OracleStorage(pool_max=12)._pool_max, 12)
+        self.assertEqual(OracleStorage()._pool_max, 10)
+        self.assertEqual(OracleStorage(pool_max=0)._pool_max, 10)
+
+
 class TestRegistration(unittest.TestCase):
     def test_new_user_registered_free_existing_preserved(self):
         storage, db = make_storage()
