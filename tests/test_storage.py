@@ -1,8 +1,8 @@
 """
 Tests for the storage interface (services.storage.StorageService).
 
-These verify the contract that lets the backend be swapped:
-Oracle Autonomous Database by default, Google Sheets as rollback.
+Oracle Autonomous Database is the sole backend; missing
+Oracle configuration fails closed (StorageConfigError).
 """
 
 import os
@@ -22,14 +22,16 @@ from unittest.mock import MagicMock, patch
 
 
 from services.storage import StorageService
-from services.sheets import SheetsService, GoogleSheetsStorage
 from services.oracle_storage import OracleStorage
-from services import create_default_storage, create_storage
+from services import (
+    StorageConfigError,
+    create_default_storage,
+    create_storage,
+)
 
 
 class InMemoryStorage(StorageService):
-    """Minimal in-memory implementation, proving the interface can be
-    implemented without Google Sheets (as a future DB backend would)."""
+    """Minimal in-memory implementation of the interface."""
 
     def __init__(self):
         self._context_entries = []
@@ -89,37 +91,28 @@ class InMemoryStorage(StorageService):
 
 
 class TestStorageInterface(unittest.TestCase):
-    def test_oracle_is_the_default_implementation(self):
-        self.assertTrue(issubclass(SheetsService, StorageService))
+    def test_oracle_is_the_only_implementation(self):
         self.assertTrue(issubclass(OracleStorage, StorageService))
-        self.assertIs(GoogleSheetsStorage, SheetsService)
-        # Default backend is Oracle (STORAGE_BACKEND unset): with
-        # Oracle configuration present, the factory returns it.
         oracle_config = {
             "user": "deutsch_app", "password": "x", "dsn": "deutschdb_tp",
             "wallet_dir": "/tmp/wallet", "wallet_password": "y",
         }
-        with patch("config.settings",
-                   SimpleNamespace(storage_backend="oracle")), \
-                patch("services._oracle_config_from_settings",
-                      return_value=oracle_config):
+        with patch("services._oracle_config_from_settings",
+                   return_value=oracle_config):
             default = create_default_storage()
-        self.assertIsInstance(default, StorageService)
         self.assertIsInstance(default, OracleStorage)
 
-    def test_oracle_default_missing_config_falls_back_to_sheets(self):
-        # Deploy-before-setup safety valve: Oracle selected but its
-        # configuration absent -> critical log + Sheets fallback.
-        with patch("config.settings",
-                   SimpleNamespace(storage_backend="oracle")), \
-                patch("services._oracle_config_from_settings",
-                      return_value={}):
+    def test_missing_config_fails_closed(self):
+        # No fallback backend: critical log + StorageConfigError,
+        # so the process exits instead of serving wrong state.
+        with patch("services._oracle_config_from_settings",
+                   return_value={}):
             with self.assertLogs("services", level="CRITICAL"):
-                default = create_default_storage()
-        self.assertIsInstance(default, SheetsService)
-
-    def test_sheets_is_the_explicit_rollback(self):
-        self.assertIsInstance(create_storage(backend="sheets"), SheetsService)
+                with self.assertRaises(StorageConfigError):
+                    create_default_storage()
+        with self.assertLogs("services", level="CRITICAL"):
+            with self.assertRaises(StorageConfigError):
+                create_storage(oracle_config={"user": "u"})
 
     def test_interface_cannot_be_instantiated_directly(self):
         with self.assertRaises(TypeError):
@@ -179,40 +172,6 @@ class TestStreakAndLastRun(unittest.TestCase):
         save_last_run_date(storage, "2026-11-20")  # gap: reset, max kept
         self.assertEqual(get_streak(storage), (1, 2))
         self.assertEqual(get_last_run_date(storage), "2026-11-20")
-
-
-class TestSheetsStreakAndLastRunCells(unittest.TestCase):
-    """Sheets implementation: streak JSON in E10, last run date in F10."""
-
-    def _service_with_fake_sheet(self, cells):
-        from unittest.mock import MagicMock
-
-        service = SheetsService()
-        ws = MagicMock()
-        ws.acell.side_effect = lambda addr: MagicMock(value=cells.get(addr))
-        ws.update.side_effect = lambda values, addr: cells.__setitem__(addr, values[0][0])
-        service._worksheet = ws
-        return service
-
-    def test_streak_and_last_run_use_e10_and_f10(self):
-        import json
-
-        cells = {}
-        service = self._service_with_fake_sheet(cells)
-        self.assertEqual(service.get_streak(), (0, 0))
-        self.assertIsNone(service.get_last_run_date())
-
-        service.update_streak(5, 12)
-        service.update_last_run_date("2026-11-15")
-
-        self.assertEqual(json.loads(cells["E10"]), {"streak": 5, "max_streak": 12})
-        self.assertEqual(cells["F10"], "2026-11-15")
-        self.assertEqual(service.get_streak(), (5, 12))
-        self.assertEqual(service.get_last_run_date(), "2026-11-15")
-
-    def test_unparseable_streak_cell_returns_zero(self):
-        service = self._service_with_fake_sheet({"E10": "not json"})
-        self.assertEqual(service.get_streak(), (0, 0))
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ install_stubs()
 
 import unittest
 
-from services.access import AccessTier, DbAccessService, DefaultAccessService
+from services.access import AccessTier, DbAccessService
 from services.oracle_storage import OracleStorage
 from services.storage import CONVERSATION_STATUS
 
@@ -480,43 +480,27 @@ class TestWordListContext(unittest.TestCase):
 
 
 class TestBackendSelection(unittest.TestCase):
-    def test_default_oracle_missing_config_falls_back_to_sheets(self):
-        from services import create_storage
-        from services.sheets import SheetsService
+    def test_missing_config_fails_closed(self):
+        from services import StorageConfigError, create_storage
 
         with self.assertLogs("services", level="CRITICAL"):
-            storage = create_storage(backend="oracle", oracle_config={})
-        self.assertIsInstance(storage, SheetsService)
-
-    def test_explicit_sheets_rollback(self):
-        from services import create_storage
-        from services.sheets import SheetsService
-
-        self.assertIsInstance(create_storage(backend="sheets"), SheetsService)
+            with self.assertRaises(StorageConfigError):
+                create_storage(oracle_config={})
 
     def test_configured_oracle_selected(self):
         from services import create_storage
 
-        storage = create_storage(backend="oracle", oracle_config={
+        storage = create_storage(oracle_config={
             "user": "deutsch_app", "password": "x", "dsn": "deutschdb_tp",
             "wallet_dir": "/tmp/wallet", "wallet_password": "y",
         })
         self.assertIsInstance(storage, OracleStorage)
 
-    def test_unknown_backend_rejected(self):
-        from services import create_storage
-
-        with self.assertRaises(ValueError):
-            create_storage(backend="mongodb")
-
-    def test_access_follows_storage(self):
+    def test_access_is_db_backed(self):
         from services import create_access_service
-        from services.sheets import SheetsService
 
         storage, _db = make_storage()
         self.assertIsInstance(create_access_service(storage), DbAccessService)
-        self.assertIsInstance(
-            create_access_service(SheetsService()), DefaultAccessService)
 
 
 class FakeBot:
@@ -558,7 +542,7 @@ class TestStartCommand(unittest.TestCase):
         bot = FakeBot()
         register_handlers(bot=bot, storage=storage, gemini=MagicMock(),
                           trigger_morning_task_fn=MagicMock(),
-                          access=DefaultAccessService())
+                          access=DbAccessService(storage))
         bot.handler(make_message(text, chat_id))
         return bot
 

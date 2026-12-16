@@ -3,8 +3,9 @@
 On deutsch-ff the non-secret Oracle/Vault config lives in
 /var/lib/ocarun/deutsch-vault.env (path overridable via
 DEUTSCH_VAULT_ENV_FILE) and is read as fallback defaults only:
-explicit environment/.env values win, so STORAGE_BACKEND=sheets
-in .env remains the rollback. A missing file is ignored.
+explicit environment/.env values win. A missing file is
+ignored. STORAGE_BACKEND is no longer allowlisted (Oracle is
+the only backend; a stale line in the file is ignored).
 """
 import importlib
 import os
@@ -56,7 +57,7 @@ class ParseVaultEnvFileTestCase(unittest.TestCase):
 
     def test_parses_allowlisted_keys_only(self):
         values = config._parse_vault_env_file(self._write(FILE_BODY))
-        self.assertEqual(values["STORAGE_BACKEND"], "oracle")
+        self.assertNotIn("STORAGE_BACKEND", values)
         self.assertEqual(values["ORACLE_WALLET_DIR"],
                          "/var/lib/ocarun/deutsch-wallet")
         self.assertEqual(values["ORACLE_DB_USER_SECRET_OCID"],
@@ -80,19 +81,17 @@ class ParseVaultEnvFileTestCase(unittest.TestCase):
 
 class VaultEnvPrecedenceTestCase(unittest.TestCase):
     def test_file_is_fallback_explicit_env_wins(self):
-        defaults = {"STORAGE_BACKEND": "oracle",
-                    "ORACLE_WALLET_DIR": "/from/file"}
+        defaults = {"ORACLE_WALLET_DIR": "/from/file"}
         with patch.dict(config._VAULT_ENV_DEFAULTS, defaults, clear=True):
             with patch.dict(os.environ, {}, clear=False):
                 for key in RELEVANT_ENV:
                     os.environ.pop(key, None)
-                self.assertEqual(config._env("STORAGE_BACKEND"), "oracle")
                 self.assertEqual(config._env("ORACLE_WALLET_DIR"),
                                  "/from/file")
-                # Explicit value (env or .env via load_dotenv) wins:
-                # this is what makes the sheets rollback work.
-                os.environ["STORAGE_BACKEND"] = "sheets"
-                self.assertEqual(config._env("STORAGE_BACKEND"), "sheets")
+                # Explicit value (env or .env via load_dotenv) wins.
+                os.environ["ORACLE_WALLET_DIR"] = "/explicit"
+                self.assertEqual(config._env("ORACLE_WALLET_DIR"),
+                                 "/explicit")
                 # Even an explicit empty value wins over the file.
                 os.environ["ORACLE_WALLET_DIR"] = ""
                 self.assertEqual(config._env("ORACLE_WALLET_DIR"), "")
@@ -110,10 +109,13 @@ class VaultEnvPrecedenceTestCase(unittest.TestCase):
         clean = {k: v for k, v in os.environ.items()
                  if k not in RELEVANT_ENV}
         clean["DEUTSCH_VAULT_ENV_FILE"] = "/nonexistent/deutsch-vault.env"
+        # Restore the dummy Oracle config tests/stubs.py installs,
+        # so later bot imports still pass fail-closed storage.
+        clean["ORACLE_WALLET_DIR"] = "/tmp/test-wallet"
         with patch.dict(os.environ, clean, clear=True):
             importlib.reload(config)
 
-    def test_settings_from_file_and_sheets_rollback_wins(self):
+    def test_settings_from_file_explicit_env_wins(self):
         handle = tempfile.NamedTemporaryFile(
             "w", suffix=".env", delete=False)
         handle.write(FILE_BODY)
@@ -122,7 +124,7 @@ class VaultEnvPrecedenceTestCase(unittest.TestCase):
 
         settings = self._reload_config(
             {"DEUTSCH_VAULT_ENV_FILE": handle.name})
-        self.assertEqual(settings.storage_backend, "oracle")
+        self.assertFalse(hasattr(settings, "storage_backend"))
         self.assertEqual(settings.oracle_wallet_dir,
                          "/var/lib/ocarun/deutsch-wallet")
         self.assertEqual(settings.oracle_db_schema, "ADMIN")
@@ -131,18 +133,17 @@ class VaultEnvPrecedenceTestCase(unittest.TestCase):
         self.assertEqual(settings.oracle_wallet_password_secret_ocid,
                          "ocid1.vaultsecret.example.wallet")
 
-        # Rollback: STORAGE_BACKEND=sheets in .env/environment
-        # overrides STORAGE_BACKEND=oracle in the provisioned file.
+        # Explicit environment wins over the provisioned file.
         settings = self._reload_config({
             "DEUTSCH_VAULT_ENV_FILE": handle.name,
-            "STORAGE_BACKEND": "sheets",
+            "ORACLE_WALLET_DIR": "/explicit/wallet",
         })
-        self.assertEqual(settings.storage_backend, "sheets")
+        self.assertEqual(settings.oracle_wallet_dir, "/explicit/wallet")
 
     def test_missing_file_settings_use_code_defaults(self):
         settings = self._reload_config(
             {"DEUTSCH_VAULT_ENV_FILE": "/nonexistent/deutsch-vault.env"})
-        self.assertEqual(settings.storage_backend, "oracle")
+        self.assertFalse(hasattr(settings, "storage_backend"))
         self.assertEqual(settings.oracle_wallet_dir, "")
         self.assertEqual(settings.oracle_db_user_secret_ocid, "")
 

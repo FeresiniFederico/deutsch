@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 
-from services.access import AccessService, AccessTier, DefaultAccessService
+from services.access import AccessService, AccessTier, DbAccessService
 from services import create_default_access_service
 from handlers.telegram import register_handlers, handle_test_pay_command
 
@@ -76,9 +76,11 @@ def dispatch(text, access, chat_id=999):
 
 
 class TestAccessService(unittest.TestCase):
-    def test_default_marks_every_chat_free(self):
-        access = create_default_access_service()
-        self.assertIsInstance(access, DefaultAccessService)
+    def test_default_is_db_backed_unknown_chat_free(self):
+        storage = MagicMock()
+        storage.get_user_tier.return_value = "free"
+        access = create_default_access_service(storage)
+        self.assertIsInstance(access, DbAccessService)
         for chat_id in (1, 999, "12345", -100123):
             with self.subTest(chat_id=chat_id):
                 self.assertIs(access.get_tier(chat_id), AccessTier.FREE)
@@ -104,14 +106,14 @@ class TestTestPayCommand(unittest.TestCase):
         self.assertIn("Test pay riuscito", bot.sent[0][1])
 
     def test_free_chat_gets_paying_only_message(self):
-        bot, _trigger = dispatch("test pay", DefaultAccessService())
+        bot, _trigger = dispatch("test pay", FixedTierAccess(AccessTier.FREE))
         self.assertEqual(len(bot.sent), 1)
         text = bot.sent[0][1]
         self.assertIn("piano a pagamento", text)
         self.assertIn("free", text)
 
     def test_test_pay_is_case_insensitive(self):
-        bot, _trigger = dispatch("Test Pay", DefaultAccessService())
+        bot, _trigger = dispatch("Test Pay", FixedTierAccess(AccessTier.FREE))
         self.assertEqual(len(bot.sent), 1)
         self.assertIn("piano a pagamento", bot.sent[0][1])
 
@@ -131,7 +133,7 @@ class TestAccessGuard(unittest.TestCase):
         self.assertIn("Non sei autorizzato", bot.replies[0])
 
     def test_free_chat_can_use_current_features(self):
-        bot, trigger = dispatch("ancora", DefaultAccessService())
+        bot, trigger = dispatch("ancora", FixedTierAccess(AccessTier.FREE))
         time.sleep(0.3)
         self.assertTrue(any("ancora" in r for r in bot.replies))
         trigger.assert_called_once()

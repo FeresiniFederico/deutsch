@@ -1,10 +1,10 @@
 """
 Tests for conversation mode ("conversation" / "stop").
 
-Covers storage cells J10/K10, the 7-message history cap, start /
-reply / stop flow with mocked Gemini + TTS + Telegram, message
-routing in and out of the mode, and the daily-exercise exit.
-No real Gemini/Telegram/Sheets calls: everything is mocked.
+Covers the 7-message history cap, start / reply / stop flow
+with mocked Gemini + TTS + Telegram, message routing in and
+out of the mode, and the daily-exercise exit. Everything is
+mocked.
 """
 
 import json
@@ -28,7 +28,6 @@ from handlers.conversation import (
     start_conversation,
     stop_conversation,
 )
-from services.sheets import SheetsService
 from services.storage import CONVERSATION_STATUS
 
 
@@ -75,50 +74,6 @@ REPLY_JSON = json.dumps({
     "next_sentence_de": "Gern! Mit Milch oder ohne?",
     "next_sentence_it": "Volentieri! Con latte o senza?",
 })
-
-
-class TestSheetsConversationCells(unittest.TestCase):
-    def _service(self, cells):
-        service = SheetsService()
-        ws = MagicMock()
-        ws.acell.side_effect = lambda addr: MagicMock(value=cells.get(addr))
-        ws.update.side_effect = lambda values, addr: cells.__setitem__(addr, values[0][0])
-        service._worksheet = ws
-        return service
-
-    def test_status_uses_k10_and_history_uses_j10(self):
-        cells = {}
-        service = self._service(cells)
-        self.assertEqual(service.get_conversation_status(123), "")
-        self.assertEqual(service.get_conversation_history(123), [])
-
-        service.set_conversation_status(123, CONVERSATION_STATUS)
-        service.set_conversation_history(123, [{"role": "user", "text": "Hallo"}])
-
-        self.assertEqual(cells["K10"], "CONVERSATION")
-        self.assertEqual(json.loads(cells["J10"]), [{"role": "user", "text": "Hallo"}])
-        self.assertEqual(service.get_conversation_status(123), "CONVERSATION")
-        self.assertEqual(
-            service.get_conversation_history(123), [{"role": "user", "text": "Hallo"}]
-        )
-
-    def test_history_capped_at_last_7_on_write_and_read(self):
-        cells = {}
-        service = self._service(cells)
-        messages = [{"role": "user", "text": f"msg {i}"} for i in range(10)]
-        service.set_conversation_history(123, messages)
-        stored = json.loads(cells["J10"])
-        self.assertEqual(len(stored), 7)
-        self.assertEqual(stored[0]["text"], "msg 3")
-        self.assertEqual(stored[-1]["text"], "msg 9")
-
-        # Even an over-long cell written by hand reads back capped.
-        cells["J10"] = json.dumps(messages)
-        self.assertEqual(len(service.get_conversation_history(123)), 7)
-
-    def test_unparseable_history_cell_returns_empty(self):
-        service = self._service({"J10": "not json"})
-        self.assertEqual(service.get_conversation_history(123), [])
 
 
 class TestParseAndFormat(unittest.TestCase):

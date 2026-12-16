@@ -31,7 +31,7 @@ from services.telegram_ux import (
     setup_admin_commands,
     update_progress_card,
 )
-from services.access import AccessService, AccessTier, DefaultAccessService
+from services.access import AccessService, AccessTier, DbAccessService
 from services.payment import PaymentService
 from services.gemini import GeminiService
 from services.tts import create_audio_buffer
@@ -55,8 +55,7 @@ logger = logging.getLogger(__name__)
 def _user_level(storage: StorageService, chat_id) -> str | None:
     """User's CEFR level for prompt framing (None = prompt fallback).
 
-    Oracle reads users.level_code; Sheets returns DEFAULT_LEVEL
-    (default A1).
+    Reads users.level_code (fallback A1).
     A storage failure must not break the command: prompts fall
     back to A1 framing.
     """
@@ -302,7 +301,7 @@ def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageServi
 # consumed, the following one is generated asynchronously and
 # stored (next_text, migration 0011), so the next request is
 # instant. Empty/failed slot -> synchronous generation, never
-# an empty/silent reply. Sheets rollback: fresh generation.
+# an empty/silent reply.
 
 _next_text_lock = threading.Lock()
 _next_text_inflight: set = set()
@@ -371,7 +370,7 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
 
     Consumes the always-ready next text instantly when present
     and queues the following one async; empty/failed slot (new
-    user, failed async generation, Sheets rollback) generates
+    user, failed async generation) generates
     synchronously -- never an empty or silent reply.
     """
     text_reply = None
@@ -616,7 +615,7 @@ def handle_test_pay_command(bot: TeleBot, chat_id: int | str, access: AccessServ
 def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiService, trigger_morning_task_fn, access: AccessService | None = None, on_correction_done=None) -> None:
     """Registers message and command routes on the TeleBot instance."""
     if access is None:
-        access = DefaultAccessService()
+        access = DbAccessService(storage)
 
     # Chats already registered in this process, so the defensive
     # ensure_user on first contact costs one DB write per chat per
@@ -627,8 +626,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
     def ensure_registered(message, chat_id, from_user=None) -> bool:
         """Registers chat_id as free if new; True when just created.
 
-        Sheets backend: no-op returning False. A storage failure
-        is logged and never blocks the reply.
+        A storage failure is logged and never blocks the reply.
         """
         ensure = getattr(storage, "ensure_user", None)
         if ensure is None:

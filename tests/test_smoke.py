@@ -36,7 +36,6 @@ class TestBotModules(unittest.TestCase):
             "services/access.py",
             "services/payment.py",
             "services/storage.py",
-            "services/sheets.py",
             "services/gemini.py",
             "services/tts.py",
             "services/pdf_guide.py",

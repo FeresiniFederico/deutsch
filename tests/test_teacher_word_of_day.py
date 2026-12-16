@@ -241,7 +241,7 @@ class TestManualWord(unittest.TestCase):
 class TestWordCommandRouting(unittest.TestCase):
     def _dispatch(self, text, in_conversation=False):
         from handlers.telegram import register_handlers
-        from services.access import DefaultAccessService
+        from services.access import DbAccessService
 
         handlers = []
         bot = MagicMock()
@@ -255,10 +255,11 @@ class TestWordCommandRouting(unittest.TestCase):
         storage.get_context.return_value = CONTEXT
         storage.get_user_level.return_value = "A1"
         storage.get_last_word_of_day.return_value = None
+        storage.get_user_tier.return_value = "free"
         gemini = gemini_picking([("die Wolke", "la nuvola")])
         register_handlers(
             bot, storage, gemini, MagicMock(),
-            access=DefaultAccessService(),
+            access=DbAccessService(storage),
         )
         handler = handlers[0]
         message = MagicMock()
@@ -326,6 +327,8 @@ class TestMorningTaskOrder(unittest.TestCase):
         storage.get_context.return_value = CONTEXT
         storage.get_user_level.return_value = "B1"
         storage.get_last_word_of_day.return_value = None
+        storage.get_next_exercise.return_value = None
+        storage.get_pregenerated.return_value = None
         gemini = MagicMock()
         gemini.generate_content.side_effect = (
             lambda prompt: (
@@ -345,7 +348,8 @@ class TestMorningTaskOrder(unittest.TestCase):
                 patch.object(
                     bot_module, "exit_conversation_for_daily_exercise",
                 ), \
-                patch.object(bot_module, "save_last_run_date"):
+                patch.object(bot_module, "save_last_run_date"), \
+                patch.object(bot_module, "ensure_next_exercise_async"):
             bot_module.run_morning_task(chat_id=123, is_auto=is_auto)
         return sent, gemini
 

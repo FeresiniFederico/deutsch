@@ -28,8 +28,7 @@ logger = logging.getLogger("deutsch_bot")
 # identifiers, not secrets) are provisioned in this separate file
 # and read here as *fallback defaults only*: a value set in the
 # real environment or in .env (load_dotenv above) always wins.
-# In particular STORAGE_BACKEND=sheets in .env overrides the
-# STORAGE_BACKEND=oracle in this file, which is the rollback.
+# Explicit environment/.env values always win over this file.
 # The path can be overridden with DEUTSCH_VAULT_ENV_FILE; a
 # missing/unreadable file is ignored (local development, tests).
 DEFAULT_VAULT_ENV_FILE = "/var/lib/ocarun/deutsch-vault.env"
@@ -38,7 +37,6 @@ DEFAULT_VAULT_ENV_FILE = "/var/lib/ocarun/deutsch-vault.env"
 # else (tokens, passwords) is ignored, so the file can never
 # inject a secret or override unrelated settings.
 _VAULT_ENV_KEYS = frozenset({
-    "STORAGE_BACKEND",
     "ORACLE_WALLET_DIR",
     "ORACLE_DB_SCHEMA",
     "ORACLE_POOL_MAX",
@@ -261,16 +259,9 @@ class Settings:
         "https://144-24-237-80.sslip.io/telegram/webhook",
     )
 
-    # Storage backend: "oracle" (default, multi-user Oracle
-    # Autonomous Database) or "sheets" (Google Sheets, the
-    # single-learner rollback). Set STORAGE_BACKEND=sheets in the
-    # server environment and restart to switch back. If Oracle is
-    # selected but its configuration below is absent, the bot logs
-    # critically and falls back to Sheets, so deploying before the
-    # server is configured cannot take the bot down; if the
-    # configuration is present, Oracle errors surface in the logs
-    # and the manual switch above is the rollback.
-    storage_backend: str = _env("STORAGE_BACKEND", "oracle").strip().lower()
+    # Storage is Oracle Autonomous Database only (no backend
+    # switch, no fallback): missing Oracle configuration fails
+    # closed at startup. See services.create_storage.
 
     # Oracle Autonomous Database (services/oracle_storage.py).
     # Dedicated app user (not ADMIN), wallet directory on the
@@ -299,7 +290,7 @@ class Settings:
     oracle_db_schema: str = (
         _env("ORACLE_DB_SCHEMA", "ADMIN").strip().upper() or "ADMIN"
     )
-    # Free-tier DB allows 30 sessions; pool is capped at 20 in code.
+    # Free-tier DB allows 30 sessions; pool is capped at 12 in code.
     oracle_pool_max: int = _env_int("ORACLE_POOL_MAX", 10)
     # OCI Vault secret OCIDs for the values above (identifiers,
     # not secrets; provisioned in the vault env file, or .env). When set, the value is fetched
@@ -308,17 +299,6 @@ class Settings:
     oracle_db_password_secret_ocid: str = _env("ORACLE_DB_PASSWORD_SECRET_OCID", "")
     oracle_db_dsn_secret_ocid: str = _env("ORACLE_DB_DSN_SECRET_OCID", "")
     oracle_wallet_password_secret_ocid: str = _env("ORACLE_WALLET_PASSWORD_SECRET_OCID", "")
-
-    # CEFR level used to frame AI prompts when the backend has
-    # no per-user level (Sheets rollback). Oracle reads the level
-    # from users.level_code instead. Invalid values read as A1
-    # (prompts.templates.Prompts.normalise_level).
-    default_level: str = os.getenv("DEFAULT_LEVEL", "A1").strip().upper() or "A1"
-
-    # Google Sheets (rollback backend)
-    spreadsheet_name: str = os.getenv("SPREADSHEET_NAME", "")
-    sheet_tab_name: str = os.getenv("SHEET_TAB_NAME", "")
-    cred_file: str = os.getenv("CRED_FILE", "")
 
     # Google GenAI
     gen_api_key: str = os.getenv("GEN_API_KEY", "")
@@ -367,8 +347,8 @@ class Settings:
     # offset/DST).
     timezone: ZoneInfo = _env_timezone()
 
-    # Morning send (Oracle fans out over all eligible users;
-    # Sheets rollback keeps the single-chat task). Each user's
+    # Morning send: the sent_daily sweeper fans out over all
+    # eligible users. Each user's
     # next exercise is generated asynchronously after they
     # reply/consume and stored in next_exercise -- there is no
     # 04:00 pre-generation job anymore. PREGEN_CHUNK_SIZE keeps
@@ -377,14 +357,6 @@ class Settings:
     pregen_chunk_size: int = _env_bounded_int(
         "PREGEN_CHUNK_SIZE", 50, 1, 500,
     )
-
-    # Sheet Cell Coordinates (Sheets rollback backend)
-    cell_context: str = "A10"   # Vocabulary, grammar, learning summary
-    cell_exercise: str = "Z10"  # Daily exercise text
-    cell_streak: str = "E10"    # Streak data, as JSON {"streak": n, "max_streak": n}
-    cell_last_run: str = "F10"  # Last daily exercise run date (YYYY-MM-DD)
-    cell_conversation_history: str = "J10"  # Conversation-mode history, JSON list (last 7 messages)
-    cell_conversation_status: str = "K10"  # Conversation-mode status ("CONVERSATION" or empty)
 
     # LLM Models Fallback List
     gemini_models: tuple = (
@@ -395,10 +367,6 @@ class Settings:
     )
     gemini_timeout_seconds: int = 60
     gemini_max_retries_per_model: int = 2
-
-    # Task settings
-    morning_task_max_retries: int = 5
-    morning_task_retry_delay_seconds: int = 300  # 5 minutes
 
 
 settings = Settings()

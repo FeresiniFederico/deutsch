@@ -2,8 +2,7 @@
 Regression tests: no hardcoded CEFR level in AI prompts.
 
 The level framing every prompt comes from the user's DB row
-(``users.level_code``) via ``storage.get_user_level``; the Sheets
-rollback uses the configurable ``DEFAULT_LEVEL`` (default A1).
+(``users.level_code``) via ``storage.get_user_level``.
 A hardcoded level (historically A2) in a prompt template would
 silently override the DB, so these tests render every prompt at
 A1 and B1 and assert the requested level is present and "A2"
@@ -12,8 +11,6 @@ hardcoded "A2" at all.
 """
 import os
 import sys
-from types import SimpleNamespace
-from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -69,28 +66,6 @@ class TestNoHardcodedLevelInPrompts(unittest.TestCase):
                 with self.subTest(level=level, prompt=name):
                     self.assertIn(level, prompt)
                     self.assertNotIn("A2", prompt)
-
-
-class TestSheetsDefaultLevel(unittest.TestCase):
-    def test_sheets_level_is_configurable_default_level(self):
-        from services import sheets as sheets_module
-
-        service = sheets_module.SheetsService()
-        # settings is a frozen dataclass: swap the module-level
-        # reference instead of mutating the field.
-        with patch.object(sheets_module, "settings",
-                          SimpleNamespace(default_level="B1")):
-            self.assertEqual(service.get_user_level(123), "B1")
-        with patch.object(sheets_module, "settings",
-                          SimpleNamespace(default_level="bogus")):
-            self.assertEqual(service.get_user_level(123), "A1")
-
-    def test_default_level_defaults_to_a1(self):
-        from config import settings
-
-        # DEFAULT_LEVEL unset in the test environment.
-        if "DEFAULT_LEVEL" not in os.environ:
-            self.assertEqual(settings.default_level, "A1")
 
 
 class TestOracleUnknownLevelFallback(unittest.TestCase):

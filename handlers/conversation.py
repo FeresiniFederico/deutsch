@@ -4,7 +4,7 @@ Conversation exercise mode ("conversation" / "stop").
 Flow:
 - The user types ``conversation``: the chat's status becomes
   ``CONVERSATION`` (stored through the storage service, per chat
-  in Oracle / cell K10 in Google Sheets) and the stored history
+  in Oracle) and the stored history
   is reset. Gemini introduces a real-life scenario and a fake
   person to talk to, then that person's first German sentence
   is sent as audio with the written sentence + Italian

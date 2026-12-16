@@ -5,20 +5,16 @@ Root cause of the failures this file fixes
 -------------------------------------------
 Every test file used to install its own stubs like this::
 
-    for mod in ["telebot", "gspread", "google", ...]:
+    for mod in ["telebot", "google", ...]:
         if mod not in sys.modules:
             sys.modules[mod] = MagicMock()
 
 That is broken in two ways:
 
 1. ``MagicMock()`` is not a package (it has no ``__path__``), so any
-   ``from gspread.utils import ...`` / ``from google import genai``
-   in the production code fails with
-   ``ModuleNotFoundError: No module named 'gspread.utils';
-   'gspread' is not a package``. ``test_help.py`` and
-   ``test_smoke.py`` therefore failed whenever they ran on their
-   own, and only passed in a full-suite run if another test file
-   that happened to stub ``gspread.utils`` ran first.
+   ``from google import genai`` in the production code fails
+   with ``ModuleNotFoundError: No module named 'google.genai';
+   'google' is not a package``.
 2. The stubs replaced real, installed dependencies unconditionally,
    so the tests never exercised the real libraries even when they
    were available.
@@ -37,6 +33,7 @@ Call it at the top of every test file, before importing any
 production module. It is idempotent.
 """
 import importlib.util
+import os
 import sys
 import types
 from unittest.mock import MagicMock
@@ -47,8 +44,6 @@ from unittest.mock import MagicMock
 _MODULES = [
     ("telebot", True),
     ("telebot.types", False),
-    ("gspread", True),
-    ("gspread.utils", False),
     ("google", True),
     ("google.genai", False),
     ("gtts", False),
@@ -69,6 +64,17 @@ def _make_stub(name: str) -> types.ModuleType:
 
 
 def install_stubs() -> None:
+    # Dummy Oracle config (never connected: pool is lazy) so
+    # importing bot.py succeeds in tests -- create_storage now
+    # fails closed when Oracle config is missing. Real values
+    # in the environment always win (setdefault).
+    for key, value in {
+        "ORACLE_DB_USER": "test_user",
+        "ORACLE_DB_PASSWORD": "test_password",
+        "ORACLE_DB_DSN": "testdb_tp",
+        "ORACLE_WALLET_DIR": "/tmp/test-wallet",
+    }.items():
+        os.environ.setdefault(key, value)
     """Install package-correct stubs for external libs that are missing."""
     for name, _is_package in _MODULES:
         if name in sys.modules:
@@ -77,8 +83,7 @@ def install_stubs() -> None:
             continue
         stub = _make_stub(name)
         sys.modules[name] = stub
-        # Give the stub MagicMock attributes, so e.g. ``gspread.utils``
-        # exposes ``a1_to_rowcol`` / ``rowcol_to_a1`` and ``telebot``
+        # Give the stub MagicMock attributes, so e.g. ``telebot``
         # exposes ``TeleBot`` when the real library is absent.
         # Attributes are created lazily by __getattr__ on ModuleType?
         # No — ModuleType has no such hook, so use a module __class__

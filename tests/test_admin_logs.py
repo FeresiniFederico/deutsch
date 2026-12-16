@@ -308,10 +308,26 @@ class AuthorizationTests(unittest.TestCase):
         bot.send_message.assert_not_called()
         self.assertEqual(runner.calls, [])
 
-    def test_sheets_backend_role_zero_disables_logs(self):
-        from services.sheets import SheetsService
+    def test_role_zero_disables_logs(self):
+        from services.storage import StorageService
 
-        service = SheetsService()
+        class NoRoles(StorageService):
+            def get_context(self, chat_id=None): return ""
+            def read_full_context(self, chat_id=None): return ""
+            def update_context(self, text, chat_id=None): pass
+            def replace_context(self, text, chat_id=None): pass
+            def get_exercise(self, chat_id=None): return ""
+            def update_exercise(self, text, chat_id=None): pass
+            def get_streak(self, chat_id=None): return (0, 0)
+            def update_streak(self, streak, max_streak, chat_id=None): pass
+            def get_last_run_date(self, chat_id=None): return None
+            def update_last_run_date(self, date_str, chat_id=None): pass
+            def get_conversation_status(self, chat_id): return ""
+            def set_conversation_status(self, chat_id, status): pass
+            def get_conversation_history(self, chat_id): return []
+            def set_conversation_history(self, chat_id, messages): pass
+
+        service = NoRoles()
         self.assertEqual(service.get_user_role_value(424242), 0)
         self.assertFalse(service.is_admin(424242))
         bot = MagicMock()
