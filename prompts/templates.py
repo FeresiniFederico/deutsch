@@ -241,7 +241,12 @@ Immediately after this marker, output the **complete updated Learning Context** 
 
     @staticmethod
     def flashcards(context: str, level: str | None = None) -> str:
-        """Prompt to generate interactive spoiler flashcards."""
+        """Prompt for structured-JSON flashcards.
+
+        The bot renders one card at a time with show/hide
+        buttons, so Gemini returns data, not presentation:
+        no spoiler tags, no HTML, no numbering.
+        """
         lvl = Prompts.normalise_level(level)
         return f"""
 {Prompts.teacher_sentence(lvl)}
@@ -251,17 +256,13 @@ Immediately after this marker, output the **complete updated Learning Context** 
 
 Task: Create 10 flashcards to review random words or verbs extracted ONLY from the context above.
 
-STRICT FORMATTING INSTRUCTIONS:
-- Return ONLY the 10 flashcards. No introduction, no conclusion.
-- For each flashcard, write the visible prompt (e.g. the Italian word or German verb), followed by the hidden translation wrapped inside HTML spoiler tags like this: <tg-spoiler>hidden translation</tg-spoiler>.
-- You can freely use parentheses, dashes, or normal text inside the spoiler tags without issues.
-
-EXAMPLE FORMAT:
-1. Mangiare
-<tg-spoiler>essen - aß - gegessen</tg-spoiler>
-
-2. La casa
-<tg-spoiler>Das Haus</tg-spoiler>
+STRICT OUTPUT INSTRUCTIONS:
+- Return ONLY a JSON object, no introduction, no conclusion, no markdown code fence.
+- Schema: {{"cards": [{{"front": "...", "back": "...", "example": "..."}}]}}
+- "front": the visible prompt, e.g. the Italian word or expression to translate.
+- "back": the hidden solution, e.g. the German word with article, or verb with its principal parts (essen - aß - gegessen).
+- "example": one short German example sentence using the word.
+- Plain text only inside the strings: no HTML tags, no spoiler tags.
 """
 
     @staticmethod

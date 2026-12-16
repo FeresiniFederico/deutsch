@@ -302,20 +302,8 @@ Configuration via environment: `TIMEZONE` (default
 env name kept). `PREGENERATE_TIME` / `PREGEN_ENABLED` /
 `PREGEN_CONCURRENCY` are gone with the 04:00 job.
 
-**Audio file_id cache (migration 0012).** Exercise audio is
-generated only on the first **`audio`** request for the
-current exercise — never pre-generated, MP3 held in memory
-only for the upload. Telegram keeps the file; the bot stores
-only its `file_id` + exercise hash + caption
-(`users.audio_file_id` / `audio_exercise_hash` /
-`audio_caption`). Repeat requests resend by `file_id` with no
-Gemini/TTS call; a new exercise clears the cache, and a stale
-`file_id` resend failure regenerates and overwrites. Sheets
-rollback keeps an in-process cache.
-
-**Migrations:** apply `db/migrations/0010_next_exercise.sql`,
-`db/migrations/0011_word_pool_next_text.sql` and
-`db/migrations/0012_audio_file_id_cache.sql` as `ADMIN`
+**Migrations:** apply `db/migrations/0010_next_exercise.sql`
+and `db/migrations/0011_word_pool_next_text.sql` as `ADMIN`
 (idempotent). Deploying first is safe but degraded: missing
 objects are logged and generation falls back to on-demand
 until they are applied.
@@ -532,6 +520,23 @@ breaks the exercise, conversation or correction flow.
   conversation mode home labels are conversation replies, like
   every other command word. An umlaut keyboard helper
   (ä/ö/ü/ß) exists for future fill-in-the-blank exercises.
+- **Flashcards with buttons**: `flashcards` generates a set
+  as structured JSON from Gemini
+  (`{"cards": [{"front", "back", "example"}]}`, legacy
+  free-text replies still parsed as fallback) and shows one
+  card at a time, edited in place: 👁 Mostra soluzione /
+  🙈 Nascondi toggles that card's solution only, ⬅️/➡️ move
+  between cards (solution hidden again), with progress,
+  🔁 Ricomincia and 🆕 Nuove flashcards. This replaces the
+  old spoiler message, where one tap revealed every solution
+  and they could not be re-hidden without leaving the chat.
+  Card sets are DB sessions (`flashcard_sessions`, migration
+  `db/migrations/0013_flashcard_sessions.sql`, idempotent;
+  sessions older than 7 days are pruned), so buttons keep
+  working across restarts; the Sheets rollback keeps sessions
+  in process memory. Buttons carry only
+  `fc:<session>:<index>:<revealed>:<action>`; no webhook
+  re-registration is needed (`callback_query` already allowed).
 - **Chat actions**: `typing` before Gemini work,
   `upload_voice` before TTS audio.
 - **Reactions / effects**: ✅ reaction on a correct demo-quiz

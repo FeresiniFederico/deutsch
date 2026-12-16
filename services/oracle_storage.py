@@ -492,79 +492,6 @@ class OracleStorage(StorageService):
                 "0009 applied?): %s", e,
             )
 
-    # -- Audio file_id cache (migration 0012) -----------------------
-    # users.audio_file_id / audio_exercise_hash / audio_caption.
-    # Missing columns (deploy ahead of migration) degrade to the
-    # in-process default cache instead of breaking ``audio``.
-
-    def get_audio_cache(self, chat_id) -> dict | None:
-        cid = self._resolve_chat_id(chat_id)
-        if cid is None:
-            return None
-        try:
-            row = self._query_one(
-                "SELECT audio_file_id, audio_exercise_hash, "
-                "audio_caption FROM users WHERE chat_id = :chat_id",
-                {"chat_id": cid},
-            )
-        except Exception as e:
-            logger.warning(
-                "Could not read audio cache (migration 0012 "
-                "applied?): %s", e,
-            )
-            return super().get_audio_cache(cid)
-        if not row or not row[0]:
-            return None
-        return {
-            "file_id": _text(row[0]),
-            "exercise_hash": _text(row[1]),
-            "caption": _text(row[2]) or None,
-        }
-
-    def set_audio_cache(self, chat_id, file_id: str,
-                        exercise_hash: str,
-                        caption: str | None = None) -> None:
-        cid = self._resolve_chat_id(chat_id)
-        if cid is None:
-            return
-        try:
-            self.ensure_user(cid)
-            self._write(
-                "UPDATE users SET audio_file_id = :file_id, "
-                "audio_exercise_hash = :exercise_hash, "
-                "audio_caption = :caption, "
-                "updated_at = SYSTIMESTAMP "
-                "WHERE chat_id = :chat_id",
-                {"chat_id": cid, "file_id": file_id,
-                 "exercise_hash": exercise_hash,
-                 "caption": (caption or "")[:1024] or None},
-            )
-        except Exception as e:
-            logger.warning(
-                "Could not store audio cache (migration 0012 "
-                "applied?): %s", e,
-            )
-            super().set_audio_cache(cid, file_id, exercise_hash, caption)
-
-    def clear_audio_cache(self, chat_id) -> None:
-        cid = self._resolve_chat_id(chat_id)
-        if cid is None:
-            return
-        super().clear_audio_cache(cid)
-        try:
-            self._write(
-                "UPDATE users SET audio_file_id = NULL, "
-                "audio_exercise_hash = NULL, audio_caption = NULL, "
-                "updated_at = SYSTIMESTAMP "
-                "WHERE chat_id = :chat_id",
-                {"chat_id": cid},
-            )
-        except Exception as e:
-            logger.warning(
-                "Could not clear audio cache (migration 0012 "
-                "applied?): %s", e,
-            )
-
     def _level_for(self, cid: int) -> str:
         row = self._query_one(
             "SELECT level_code FROM users WHERE chat_id = :chat_id",
@@ -1035,6 +962,58 @@ class OracleStorage(StorageService):
              "error_message": (error or "")[:2000] or None},
         )
 
+    # -- Flashcard sessions (migration 0013) ----------------------
+    # Structured card sets as JSON, one row per session; the
+    # buttons carry only the session id. Methods raise on DB
+    # errors; callers catch and fall back to the in-process
+    # cache, so deploying ahead of the migration still works.
+
+    supports_flashcard_sessions = True
+
+    def save_flashcard_session(self, chat_id, session_id: str,
+                               cards: list[dict]) -> str | None:
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        self._write(
+            "INSERT INTO flashcard_sessions "
+            "(session_id, chat_id, cards_json, created_at, "
+            "updated_at) VALUES (:session_id, :chat_id, "
+            ":cards_json, SYSTIMESTAMP, SYSTIMESTAMP)",
+            {"session_id": session_id, "chat_id": cid,
+             "cards_json": json.dumps(cards, ensure_ascii=False)},
+        )
+        # Housekeeping: drop this user's sessions older than
+        # 7 days so the table cannot grow without bound.
+        self._write(
+            "DELETE FROM flashcard_sessions "
+            "WHERE chat_id = :chat_id "
+            "AND created_at < SYSTIMESTAMP - 7",
+            {"chat_id": cid},
+        )
+        return session_id
+
+    def get_flashcard_session(self, chat_id,
+                              session_id: str) -> list[dict] | None:
+        """Cards only when the session belongs to ``chat_id``."""
+        cid = self._require_chat_id(chat_id)
+        row = self._query_one(
+            "SELECT cards_json FROM flashcard_sessions "
+            "WHERE session_id = :session_id "
+            "AND chat_id = :chat_id",
+            {"session_id": session_id, "chat_id": cid},
+        )
+        if row is None:
+            return None
+        try:
+            cards = json.loads(_text(row[0]))
+        except (ValueError, TypeError):
+            logger.warning(
+                "Corrupt cards_json for flashcard session %s",
+                session_id,
+            )
+            return None
+        return cards if isinstance(cards, list) and cards else None
+
     # -- Context --------------------------------------------------------
 
     def _merged_context(self, cid: int) -> str:
@@ -1161,10 +1140,6 @@ class OracleStorage(StorageService):
             "VALUES (:chat_id, :custom_content)",
             {"chat_id": cid, "custom_content": text},
         )
-        # New current exercise: cached audio belongs to the old
-        # one. Hash mismatch would already miss, clearing keeps
-        # the row honest.
-        self.clear_audio_cache(cid)
 
     # -- Streak / daily routine ------------------------------------------
 

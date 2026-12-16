@@ -1,7 +1,6 @@
 """
 Telegram message and command handlers.
 """
-import hashlib
 import logging
 import threading
 from telebot import TeleBot
@@ -43,6 +42,11 @@ from services.admin_logs import (
 )
 from services.word_of_day import send_manual_word
 from handlers.demo_quiz import handle_demo_callback, start_demo_quiz
+from handlers.flashcards import (
+    CALLBACK_PREFIX as FLASHCARD_CALLBACK_PREFIX,
+    handle_flashcard_callback,
+    start_flashcards,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,23 +160,6 @@ def send_long_message(bot: TeleBot, chat_id: int | str, text: str, max_len: int 
         text = text[split_index:]
 
 
-def exercise_audio_hash(exercise_text: str) -> str:
-    """Stable hash tying cached audio to one exercise text."""
-    return hashlib.sha256(
-        exercise_text.strip().encode("utf-8"),
-    ).hexdigest()
-
-
-def _sent_file_id(sent) -> str | None:
-    """Telegram file_id from a send_audio/send_voice response."""
-    for attr in ("audio", "voice", "document"):
-        media = getattr(sent, attr, None)
-        file_id = getattr(media, "file_id", None)
-        if file_id:
-            return str(file_id)
-    return None
-
-
 def send_audio_message(
     bot: TeleBot,
     chat_id: int | str,
@@ -180,96 +167,45 @@ def send_audio_message(
     lang: str = "de",
     caption: str = "🎧 Ecco l'audio dell'esercizio!",
     filename: str = "esercizio.mp3",
-) -> str | None:
-    """TTS ``text`` in memory, send it, return Telegram file_id.
-
-    The MP3 exists only as an in-memory buffer for the upload
-    and is closed immediately after; nothing is written to
-    disk and nothing is pre-generated. Callers store the
-    returned file_id so repeats resend from Telegram's servers.
-    Returns None on failure (error already reported to user).
-    """
+) -> None:
+    """Converts text to MP3 audio and sends it to the specified chat."""
     if not text.strip():
         bot.send_message(chat_id, "⚠️ Non c'è nessun testo da convertire in audio.")
-        return None
+        return
 
     send_chat_action(bot, chat_id, "upload_voice")
-    audio_buf = None
     try:
         audio_buf = create_audio_buffer(text, lang=lang, filename=filename)
         # Telegram captions are capped at 1024 characters
         if len(caption) > 1024:
             caption = caption[:1020] + "..."
-        sent = bot.send_audio(chat_id, audio_buf, caption=caption)
-        return _sent_file_id(sent)
+        bot.send_audio(chat_id, audio_buf, caption=caption)
     except Exception as e:
         logger.error("Failed to generate or send audio: %s", e)
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione dell'audio: {e}")
-        return None
-    finally:
-        if audio_buf is not None:
-            audio_buf.close()
 
 
 def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'audio': cached file_id resend, else translate+TTS.
-
-    Audio is generated only on the first request for the
-    current exercise (never pre-generated): Gemini translation
-    + gTTS upload, then only Telegram's file_id (+ exercise
-    hash + caption) is stored. Repeat requests for the same
-    exercise resend by file_id -- no Gemini, no TTS, no disk.
-    A new exercise clears/mismatches the cache; a failed
-    resend (stale file_id) falls back to regeneration and
-    overwrites the cache.
-    """
+    """Handles 'audio': translates the current exercise to German, then TTS."""
     try:
+        bot.send_message(chat_id, "🎙️ Elaborazione del testo con Gemini in corso...")
         exercise_text = storage.get_exercise(chat_id)
+
         if not exercise_text:
             bot.send_message(chat_id, "⚠️ Nessun esercizio presente, nessun testo da elaborare.")
             return
-        ex_hash = exercise_audio_hash(exercise_text)
 
-        cached = None
-        try:
-            cached = storage.get_audio_cache(chat_id)
-        except Exception as e:
-            logger.warning("Audio cache read failed for chat %s: %s", chat_id, e)
-        if cached and cached.get("file_id") \
-                and cached.get("exercise_hash") == ex_hash:
-            try:
-                bot.send_audio(
-                    chat_id, cached["file_id"],
-                    caption=cached.get("caption")
-                    or "🎧 Ecco l'audio dell'esercizio!",
-                )
-                logger.info(
-                    "Resent cached audio file_id for chat %s.", chat_id,
-                )
-                return
-            except Exception as e:
-                logger.warning(
-                    "Cached audio resend failed for chat %s (%s); "
-                    "regenerating.", chat_id, e,
-                )
-                try:
-                    storage.clear_audio_cache(chat_id)
-                except Exception:
-                    pass
-
-        bot.send_message(chat_id, "🎙️ Elaborazione del testo con Gemini in corso...")
         send_chat_action(bot, chat_id, "typing")
         prompt = Prompts.audio_translation(exercise_text, level=_user_level(storage, chat_id))
         translated_text = gemini.generate_content(prompt)
+
         if not translated_text:
             bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta.")
             return
 
         bot.send_message(chat_id, "🔊 Conversione della risposta in audio in corso...")
         caption = f"🎧 **Ripasso audio da Gemini:**\n\n{translated_text}"
-        if len(caption) > 1024:
-            caption = caption[:1020] + "..."
-        file_id = send_audio_message(
+        send_audio_message(
             bot=bot,
             chat_id=chat_id,
             text=translated_text,
@@ -277,19 +213,10 @@ def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageServi
             caption=caption,
             filename="ripasso_gemini.mp3",
         )
-        if file_id:
-            try:
-                storage.set_audio_cache(
-                    chat_id, file_id, ex_hash, caption,
-                )
-            except Exception as e:
-                logger.warning(
-                    "Could not store audio cache for chat %s: %s",
-                    chat_id, e,
-                )
     except Exception as e:
         logger.error("Error in audio command: %s", e)
         bot.send_message(chat_id, f"⚠️ Errore durante la creazione dell'audio: {e}")
+
 
 
 # --- Always-ready next text --------------------------------------
@@ -420,33 +347,17 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
 
 
 def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'flashcards': HTML spoiler flashcards from the context."""
-    try:
-        bot.send_message(chat_id, "🃏 Generazione delle Flashcards interattive in corso...")
-        context_text = storage.get_context(chat_id)
+    """Handles 'flashcards': button-driven cards, one at a time.
 
-        if not context_text:
-            bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare le flashcards.")
-            return
-
-        send_chat_action(bot, chat_id, "typing")
-        prompt = Prompts.flashcards(context_text, level=_user_level(storage, chat_id))
-        flashcards_reply = gemini.generate_content(prompt)
-
-        if not flashcards_reply:
-            bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta per le flashcards.")
-            return
-
-        final_msg = (
-            f"🃏 <b>Le tue Flashcards Interattive:</b>\n"
-            f"<i>(Clicca sui testi nascosti per svelare la traduzione)</i>\n\n"
-            f"{flashcards_reply}"
-        )
-        bot.send_message(chat_id, final_msg, parse_mode="HTML")
-    except Exception as e:
-        logger.error("Error generating flashcards: %s", e)
-        bot.send_message(chat_id, f"⚠️ Errore durante la creazione delle flashcards: {e}")
-
+    Structured JSON from Gemini, stored as a DB session;
+    show/hide and navigation edit the card message in place
+    (handlers/flashcards.py). No spoiler tags: Telegram
+    revealed them all on the first tap.
+    """
+    start_flashcards(
+        bot, chat_id, storage, gemini,
+        level=_user_level(storage, chat_id),
+    )
 
 def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageService) -> None:
     """Handles 'context': shows the current learning context."""
@@ -955,6 +866,29 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             bot.answer_callback_query(call.id)
             return
         handle_demo_callback(bot, call)
+
+    # Flashcard buttons (fc: prefix): show/hide one solution
+    # at a time, prev/next, restart, new set. Same
+    # callback_query delivery; no re-registration needed.
+    @bot.callback_query_handler(
+        func=lambda call: bool(
+            getattr(call, "data", "")
+            and call.data.startswith(FLASHCARD_CALLBACK_PREFIX)
+        )
+    )
+    def on_flashcard_callback(call):
+        chat_id = call.message.chat.id
+        if access.get_tier(chat_id) is AccessTier.BLOCKED:
+            logger.warning(
+                "Blocked flashcard callback from chat_id %s. "
+                "Ignoring.", chat_id,
+            )
+            bot.answer_callback_query(call.id)
+            return
+        handle_flashcard_callback(
+            bot, call, storage, gemini,
+            level=_user_level(storage, chat_id),
+        )
 
     # Progress-card / lesson-card inline buttons (ux: prefix).
     # Same callback_query delivery as the demo quiz; no new
