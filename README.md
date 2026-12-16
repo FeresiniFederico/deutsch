@@ -478,9 +478,23 @@ update delivery. Telegram's
 `X-Telegram-Bot-Api-Secret-Token` header is compared (constant
 time) against the configured secret — anything else gets
 `403`. Malformed JSON gets `400`, duplicate `update_id`
-deliveries (Telegram retries) are acknowledged but dispatched
-only once, and the response is sent immediately while handlers
-run in a thread.
+deliveries (Telegram retries) are acknowledged (`200`) but
+dispatched only once, and the response is sent immediately
+while handlers run in a thread. Dedupe is cross-instance
+(migration 0015): with the Oracle backend each `update_id` is
+inserted into `processed_updates` before processing — the
+primary key makes the insert atomic, so a retry landing on
+the other instance behind the load balancer is dropped too.
+An in-memory guard in front makes same-instance retries cost
+no DB query; if the DB is unreachable the bot logs critically
+and falls back to in-memory dedupe only (never rejecting the
+delivery). No queue and no polling: processing stays in the
+webhook request. Rows older than 7 days are deleted by a
+daily 03:30 cleanup job. Sheets rollback keeps the in-memory
+guard alone. Apply
+`db/migrations/0015_processed_updates.sql` as `ADMIN`
+(idempotent) before/with deploy; deploying ahead of it
+degrades to in-memory dedupe with critical logs.
 
 Configuration via environment (same mechanism as
 `TELEGRAM_TOKEN`: the server environment / `.env`, never the

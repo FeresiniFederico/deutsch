@@ -308,6 +308,28 @@ class StorageService(ABC):
         e.g. Telegram 403: user blocked the bot)."""
         return None
 
+    # -- Webhook dedupe (migration 0015) --------------------------
+    # processed_updates: one row per Telegram update_id, inserted
+    # atomically before processing so a retry landing on another
+    # instance is dropped. Defaults: unsupported (Sheets keeps
+    # the in-memory guard only).
+
+    supports_processed_updates: bool = False
+
+    def record_update_if_new(self, update_id: int) -> bool:
+        """Atomically records ``update_id``.
+
+        True when this delivery is the first (process it), False
+        when it was already recorded (duplicate: answer 200 and
+        skip). Raises on backend errors; the caller falls back
+        to the in-memory guard and logs critically.
+        """
+        return True
+
+    def cleanup_processed_updates(self, days: int = 7) -> int:
+        """Deletes dedupe rows older than ``days``; returns count."""
+        return 0
+
     # -- Word-of-the-day pool (migration 0011) --------------------
     # 20 shared words generated once at midnight; each user has
     # an index 1..20 that increments per ask and wraps. Defaults:
