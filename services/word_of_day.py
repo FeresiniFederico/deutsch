@@ -38,6 +38,7 @@ import json
 import logging
 from datetime import date
 import re
+import socket
 
 from prompts.templates import Prompts
 
@@ -173,6 +174,18 @@ def ensure_word_pool(storage, gemini, today_str: str) -> bool:
         existing = storage.get_word_pool(today_str)
         if len(existing) >= POOL_SIZE:
             return True
+        # Multi-instance claim (migration 0016): only the
+        # instance that inserts today's claim row generates;
+        # the other skips (its callers fall back to the
+        # single-word path until the pool lands). An expired
+        # claim (>10 min, owner crashed) can be taken over.
+        if not storage.claim_word_pool(
+                today_str, socket.gethostname()):
+            logger.info(
+                "Word pool for %s claimed by another instance; "
+                "skipping generation.", today_str,
+            )
+            return False
         entries = generate_word_pool(gemini, POOL_SIZE)
         storage.save_word_pool(today_str, entries)
         logger.info(

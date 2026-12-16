@@ -341,6 +341,16 @@ class StorageService(ABC):
         """Pool entries for one day [{idx, word, message}], by idx."""
         return []
 
+    def claim_word_pool(self, date_str: str,
+                        claimed_by: str = "") -> bool:
+        """Atomically claims today's pool generation (0016).
+
+        True when this instance may generate, False when another
+        instance holds a fresh claim. Default True (Sheets has
+        no pool at all; ensure_word_pool returns before this).
+        """
+        return True
+
     def save_word_pool(self, date_str: str, entries: list[dict]) -> None:
         """Replaces one day's pool with ``entries`` (idx assigned
         1..N in order). Default: no-op."""
