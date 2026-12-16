@@ -991,7 +991,7 @@ class OracleStorage(StorageService):
                     + exclude_sql +
                     "ORDER BY sd.chat_id "
                     "FETCH FIRST 1 ROW ONLY "
-                    "FOR UPDATE OF sd SKIP LOCKED",
+                    "FOR UPDATE OF sd.chat_id SKIP LOCKED",
                     params,
                 )
                 row = cur.fetchone()

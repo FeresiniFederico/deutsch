@@ -172,7 +172,7 @@ class TestOracleSentDailySql(unittest.TestCase):
             exclude_chat_ids={3, 4}, now=NOW, claimed_by="ff-1")
         self.assertEqual(claim, {"chat_id": 7, "failed_count": 2})
         sql, params = pool.calls[0]
-        self.assertIn("FOR UPDATE OF sd SKIP LOCKED", sql)
+        self.assertIn("FOR UPDATE OF sd.chat_id SKIP LOCKED", sql)
         self.assertIn("COALESCE(u.tier, 'free') <> 'blocked'", sql)
         self.assertIn("sd.failed_count < 30", sql)
         self.assertIn("sd.last_sent_at < :cutoff", sql)
