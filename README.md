@@ -302,8 +302,20 @@ Configuration via environment: `TIMEZONE` (default
 env name kept). `PREGENERATE_TIME` / `PREGEN_ENABLED` /
 `PREGEN_CONCURRENCY` are gone with the 04:00 job.
 
-**Migrations:** apply `db/migrations/0010_next_exercise.sql`
-and `db/migrations/0011_word_pool_next_text.sql` as `ADMIN`
+**Audio file_id cache (migration 0012).** Exercise audio is
+generated only on the first **`audio`** request for the
+current exercise — never pre-generated, MP3 held in memory
+only for the upload. Telegram keeps the file; the bot stores
+only its `file_id` + exercise hash + caption
+(`users.audio_file_id` / `audio_exercise_hash` /
+`audio_caption`). Repeat requests resend by `file_id` with no
+Gemini/TTS call; a new exercise clears the cache, and a stale
+`file_id` resend failure regenerates and overwrites. Sheets
+rollback keeps an in-process cache.
+
+**Migrations:** apply `db/migrations/0010_next_exercise.sql`,
+`db/migrations/0011_word_pool_next_text.sql` and
+`db/migrations/0012_audio_file_id_cache.sql` as `ADMIN`
 (idempotent). Deploying first is safe but degraded: missing
 objects are logged and generation falls back to on-demand
 until they are applied.
