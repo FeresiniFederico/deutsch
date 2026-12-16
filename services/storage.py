@@ -64,6 +64,9 @@ it):
   (``word_of_day_pool``); each user walks it with
   ``users.word_of_day_index`` (1..20, wrapping). Sheets keeps
   on-demand generation.
+- **Flashcard sessions** (Oracle only, migration 0013):
+  structured card sets (``flashcard_sessions.cards_json``)
+  rendered one card at a time with show/hide buttons.
 - **Always-ready next text** (Oracle only, migration 0011):
   one stored ``text`` reading per user (``next_text``),
   replenished async after consumption, like next_exercise.
@@ -335,6 +338,22 @@ class StorageService(ABC):
 
     def clear_audio_cache(self, chat_id) -> None:
         self._audio_cache_store().pop(str(chat_id), None)
+    # -- Flashcard sessions (migration 0013) -----------------------
+    # One card set per session; buttons carry only the session
+    # id, so sets survive restarts. Defaults: unsupported
+    # (Sheets keeps sessions in process memory).
+
+    supports_flashcard_sessions: bool = False
+
+    def save_flashcard_session(self, chat_id, session_id: str,
+                               cards: list[dict]) -> str | None:
+        """Stores a card set; returns the session id or None."""
+        return None
+
+    def get_flashcard_session(self, chat_id,
+                              session_id: str) -> list[dict] | None:
+        """Cards of ``session_id`` owned by ``chat_id``, or None."""
+        return None
 
     # -- Context -----------------------------------------------------
 

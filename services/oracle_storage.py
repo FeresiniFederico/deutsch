@@ -1035,6 +1035,58 @@ class OracleStorage(StorageService):
              "error_message": (error or "")[:2000] or None},
         )
 
+    # -- Flashcard sessions (migration 0013) ----------------------
+    # Structured card sets as JSON, one row per session; the
+    # buttons carry only the session id. Methods raise on DB
+    # errors; callers catch and fall back to the in-process
+    # cache, so deploying ahead of the migration still works.
+
+    supports_flashcard_sessions = True
+
+    def save_flashcard_session(self, chat_id, session_id: str,
+                               cards: list[dict]) -> str | None:
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        self._write(
+            "INSERT INTO flashcard_sessions "
+            "(session_id, chat_id, cards_json, created_at, "
+            "updated_at) VALUES (:session_id, :chat_id, "
+            ":cards_json, SYSTIMESTAMP, SYSTIMESTAMP)",
+            {"session_id": session_id, "chat_id": cid,
+             "cards_json": json.dumps(cards, ensure_ascii=False)},
+        )
+        # Housekeeping: drop this user's sessions older than
+        # 7 days so the table cannot grow without bound.
+        self._write(
+            "DELETE FROM flashcard_sessions "
+            "WHERE chat_id = :chat_id "
+            "AND created_at < SYSTIMESTAMP - 7",
+            {"chat_id": cid},
+        )
+        return session_id
+
+    def get_flashcard_session(self, chat_id,
+                              session_id: str) -> list[dict] | None:
+        """Cards only when the session belongs to ``chat_id``."""
+        cid = self._require_chat_id(chat_id)
+        row = self._query_one(
+            "SELECT cards_json FROM flashcard_sessions "
+            "WHERE session_id = :session_id "
+            "AND chat_id = :chat_id",
+            {"session_id": session_id, "chat_id": cid},
+        )
+        if row is None:
+            return None
+        try:
+            cards = json.loads(_text(row[0]))
+        except (ValueError, TypeError):
+            logger.warning(
+                "Corrupt cards_json for flashcard session %s",
+                session_id,
+            )
+            return None
+        return cards if isinstance(cards, list) and cards else None
+
     # -- Context --------------------------------------------------------
 
     def _merged_context(self, cid: int) -> str:

@@ -532,6 +532,23 @@ breaks the exercise, conversation or correction flow.
   conversation mode home labels are conversation replies, like
   every other command word. An umlaut keyboard helper
   (ä/ö/ü/ß) exists for future fill-in-the-blank exercises.
+- **Flashcards with buttons**: `flashcards` generates a set
+  as structured JSON from Gemini
+  (`{"cards": [{"front", "back", "example"}]}`, legacy
+  free-text replies still parsed as fallback) and shows one
+  card at a time, edited in place: 👁 Mostra soluzione /
+  🙈 Nascondi toggles that card's solution only, ⬅️/➡️ move
+  between cards (solution hidden again), with progress,
+  🔁 Ricomincia and 🆕 Nuove flashcards. This replaces the
+  old spoiler message, where one tap revealed every solution
+  and they could not be re-hidden without leaving the chat.
+  Card sets are DB sessions (`flashcard_sessions`, migration
+  `db/migrations/0013_flashcard_sessions.sql`, idempotent;
+  sessions older than 7 days are pruned), so buttons keep
+  working across restarts; the Sheets rollback keeps sessions
+  in process memory. Buttons carry only
+  `fc:<session>:<index>:<revealed>:<action>`; no webhook
+  re-registration is needed (`callback_query` already allowed).
 - **Chat actions**: `typing` before Gemini work,
   `upload_voice` before TTS audio.
 - **Reactions / effects**: ✅ reaction on a correct demo-quiz

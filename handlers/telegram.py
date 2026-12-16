@@ -43,6 +43,11 @@ from services.admin_logs import (
 )
 from services.word_of_day import send_manual_word
 from handlers.demo_quiz import handle_demo_callback, start_demo_quiz
+from handlers.flashcards import (
+    CALLBACK_PREFIX as FLASHCARD_CALLBACK_PREFIX,
+    handle_flashcard_callback,
+    start_flashcards,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -420,33 +425,17 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
 
 
 def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'flashcards': HTML spoiler flashcards from the context."""
-    try:
-        bot.send_message(chat_id, "🃏 Generazione delle Flashcards interattive in corso...")
-        context_text = storage.get_context(chat_id)
+    """Handles 'flashcards': button-driven cards, one at a time.
 
-        if not context_text:
-            bot.send_message(chat_id, "⚠️ Il contesto è vuoto, impossibile generare le flashcards.")
-            return
-
-        send_chat_action(bot, chat_id, "typing")
-        prompt = Prompts.flashcards(context_text, level=_user_level(storage, chat_id))
-        flashcards_reply = gemini.generate_content(prompt)
-
-        if not flashcards_reply:
-            bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta per le flashcards.")
-            return
-
-        final_msg = (
-            f"🃏 <b>Le tue Flashcards Interattive:</b>\n"
-            f"<i>(Clicca sui testi nascosti per svelare la traduzione)</i>\n\n"
-            f"{flashcards_reply}"
-        )
-        bot.send_message(chat_id, final_msg, parse_mode="HTML")
-    except Exception as e:
-        logger.error("Error generating flashcards: %s", e)
-        bot.send_message(chat_id, f"⚠️ Errore durante la creazione delle flashcards: {e}")
-
+    Structured JSON from Gemini, stored as a DB session;
+    show/hide and navigation edit the card message in place
+    (handlers/flashcards.py). No spoiler tags: Telegram
+    revealed them all on the first tap.
+    """
+    start_flashcards(
+        bot, chat_id, storage, gemini,
+        level=_user_level(storage, chat_id),
+    )
 
 def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageService) -> None:
     """Handles 'context': shows the current learning context."""
@@ -955,6 +944,29 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             bot.answer_callback_query(call.id)
             return
         handle_demo_callback(bot, call)
+
+    # Flashcard buttons (fc: prefix): show/hide one solution
+    # at a time, prev/next, restart, new set. Same
+    # callback_query delivery; no re-registration needed.
+    @bot.callback_query_handler(
+        func=lambda call: bool(
+            getattr(call, "data", "")
+            and call.data.startswith(FLASHCARD_CALLBACK_PREFIX)
+        )
+    )
+    def on_flashcard_callback(call):
+        chat_id = call.message.chat.id
+        if access.get_tier(chat_id) is AccessTier.BLOCKED:
+            logger.warning(
+                "Blocked flashcard callback from chat_id %s. "
+                "Ignoring.", chat_id,
+            )
+            bot.answer_callback_query(call.id)
+            return
+        handle_flashcard_callback(
+            bot, call, storage, gemini,
+            level=_user_level(storage, chat_id),
+        )
 
     # Progress-card / lesson-card inline buttons (ux: prefix).
     # Same callback_query delivery as the demo quiz; no new
