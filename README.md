@@ -504,6 +504,20 @@ guard alone. Apply
 (idempotent) before/with deploy; deploying ahead of it
 degrades to in-memory dedupe with critical logs.
 
+After dedupe, before dispatch, a per-chat token-bucket rate
+limiter (`services/rate_limit.py`) drops updates from a chat
+sending faster than any legitimate learning flow: messages
+burst 5, refill 1 token / 3s (`RATE_LIMIT_BURST`,
+`RATE_LIMIT_REFILL_SECONDS`); inline-button callbacks have
+their own bucket, burst 20, refill 1 / 0.5s
+(`RATE_LIMIT_CALLBACK_BURST`,
+`RATE_LIMIT_CALLBACK_REFILL_SECONDS`), so flashcard flipping
+is never throttled. Over-limit updates are silently dropped
+(logged with the chat_id, still answered `200` so Telegram
+does not retry). In-memory per instance: with two instances
+the effective limit doubles, which is fine for abuse /
+double-tap protection.
+
 Configuration via environment (same mechanism as
 `TELEGRAM_TOKEN`: the server environment / `.env`, never the
 repository):

@@ -169,6 +169,26 @@ def _env_bool(name: str, default: bool) -> bool:
     return default
 
 
+def _env_float(name: str, default: float) -> float:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = float(value)
+    except ValueError:
+        logger.warning(
+            "Invalid %s=%r; using default %s.", name, value, default,
+        )
+        return default
+    if parsed <= 0:
+        logger.warning(
+            "%s=%s must be positive; using default %s.",
+            name, value, default,
+        )
+        return default
+    return parsed
+
+
 def _env_bounded_int(
     name: str, default: int, minimum: int, maximum: int,
 ) -> int:
@@ -323,6 +343,23 @@ class Settings:
     # the only way updates arrive. WEBSITE_PORT defaults to
     # 6767, the load-balancer backend/health-check port.
     website_port: int = _env_int("WEBSITE_PORT", 6767)
+
+    # Per-chat token-bucket rate limiting (services/rate_limit.py),
+    # checked in the webhook handler after dedupe, before dispatch.
+    # Messages: burst 5, refill 1 token / 3s. Inline-button
+    # callbacks get their own generous bucket (burst 20, refill
+    # 1 / 0.5s) so flashcard flipping is never throttled. Over
+    # limit = silent drop + log line, no Telegram reply.
+    rate_limit_burst: float = _env_float("RATE_LIMIT_BURST", 5)
+    rate_limit_refill_seconds: float = _env_float(
+        "RATE_LIMIT_REFILL_SECONDS", 3.0,
+    )
+    rate_limit_callback_burst: float = _env_float(
+        "RATE_LIMIT_CALLBACK_BURST", 20,
+    )
+    rate_limit_callback_refill_seconds: float = _env_float(
+        "RATE_LIMIT_CALLBACK_REFILL_SECONDS", 0.5,
+    )
 
     # Application settings. The scheduler and all daily-run date
     # logic use this timezone (TIMEZONE env, default
