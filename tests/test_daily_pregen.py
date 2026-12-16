@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,6 +41,7 @@ class FakePregenStorage:
     """In-memory storage with pre-generation support."""
 
     supports_pregeneration = True
+    supports_sent_daily = True
 
     def __init__(self, chat_ids=(), blocked=()):
         self.chat_ids = sorted(chat_ids)
@@ -48,6 +49,54 @@ class FakePregenStorage:
         self.rows = {}  # (chat_id, date) -> dict
         self.next_rows = {}  # chat_id -> dict
         self.list_calls = []
+        self.sent_daily = {}  # chat_id -> claim row dict
+
+    # sent_daily claim semantics (migration 0014), in-memory.
+    def ensure_sent_daily_rows(self):
+        for cid in self.chat_ids:
+            self.sent_daily.setdefault(cid, {
+                "chat_id": cid, "last_sent_at": None,
+                "status": None, "claimed_at": None,
+                "claimed_by": None, "failed_count": 0,
+            })
+
+    def claim_sent_daily(self, *, exclude_chat_ids=(), now,
+                         claimed_by=""):
+        self.ensure_sent_daily_rows()
+        naive = now.replace(tzinfo=None)
+        for cid in sorted(self.sent_daily):
+            row = self.sent_daily[cid]
+            if cid in self.blocked or cid in set(exclude_chat_ids):
+                continue
+            if row["status"] == "processing" and not (
+                    row["claimed_at"] is None
+                    or row["claimed_at"] < naive - timedelta(minutes=15)):
+                continue
+            if row["status"] not in (None, "processing"):
+                continue
+            if row["last_sent_at"] is not None and not (
+                    row["last_sent_at"] < naive - timedelta(hours=23)):
+                continue
+            if row["failed_count"] >= 30:
+                continue
+            row["status"] = "processing"
+            row["claimed_at"] = naive
+            row["claimed_by"] = claimed_by
+            return {"chat_id": cid,
+                    "failed_count": row["failed_count"]}
+        return None
+
+    def mark_sent_daily_success(self, chat_id, anchor):
+        row = self.sent_daily[chat_id]
+        row.update(status=None, claimed_at=None, claimed_by=None,
+                   failed_count=0,
+                   last_sent_at=anchor.replace(tzinfo=None))
+
+    def mark_sent_daily_failed(self, chat_id, *, park=False):
+        row = self.sent_daily[chat_id]
+        row.update(status=None, claimed_at=None, claimed_by=None,
+                   failed_count=30 if park
+                   else row["failed_count"] + 1)
 
     def list_eligible_chat_ids(self, after_chat_id=None, limit=50):
         self.list_calls.append((after_chat_id, limit))
@@ -494,12 +543,14 @@ class TestMorningSendAll(BotTestCase):
         self.assertTrue(any("ESERCIZIO DUE" in t
                             for t in self.sent_texts(2)))
 
-    def test_catch_up_skips_already_run(self):
+    def test_already_sent_today_not_eligible(self):
         self.storage.chat_ids = [1]
-        self.storage.last_run[1] = TODAY
+        self.storage.ensure_sent_daily_rows()
+        self.storage.sent_daily[1]["last_sent_at"] = datetime(
+            2026, 12, 15, 7, 0)
         stats = self.bot_module.run_morning_send_all(
             catch_up=True, now=datetime(2026, 12, 15, 8, 0))
-        self.assertEqual(stats["skipped_already_run"], 1)
+        self.assertEqual(stats["total"], 0)
         self.assertEqual(self.sent_texts(), [])
 
 
@@ -615,7 +666,7 @@ class TestCorrectionNoPdf(unittest.TestCase):
 
 
 class TestSchedulerAndCatchUp(BotTestCase):
-    def test_midnight_pool_and_morning_jobs_no_4am(self):
+    def test_midnight_pool_and_sweeper_jobs_no_4am(self):
         scheduler = MagicMock()
         self.bot_module.schedule_daily_jobs(scheduler)
         calls = scheduler.add_job.call_args_list
@@ -625,10 +676,9 @@ class TestSchedulerAndCatchUp(BotTestCase):
             (by_id["word_pool_midnight"].kwargs["hour"],
              by_id["word_pool_midnight"].kwargs["minute"]),
             (0, 0))
-        self.assertEqual(
-            (by_id["daily_morning_send"].kwargs["hour"],
-             by_id["daily_morning_send"].kwargs["minute"]),
-            settings.morning_time)
+        sweeper = by_id["sent_daily_sweeper"]
+        self.assertEqual(sweeper.args[1], "interval")
+        self.assertEqual(sweeper.kwargs["minutes"], 30)
 
     def test_decide_startup_catch_up(self):
         decide = self.bot_module.decide_startup_catch_up

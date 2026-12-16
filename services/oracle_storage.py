@@ -44,7 +44,7 @@ connection). The schema is configurable via ``ORACLE_DB_SCHEMA``
 import json
 import logging
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from services.storage import (
     CONVERSATION_STATUS,
@@ -356,6 +356,7 @@ class OracleStorage(StorageService):
                 {"chat_id": cid, "username": username,
                  "first_name": first_name},
             )
+            self._ensure_sent_daily_row(cid)
             return False
         try:
             self._write(
@@ -372,10 +373,33 @@ class OracleStorage(StorageService):
                 {"chat_id": cid},
             )
             if row is not None:
+                self._ensure_sent_daily_row(cid)
                 return False
             raise
+        self._ensure_sent_daily_row(cid)
         logger.info("Registered new free user chat_id=%s.", cid)
         return True
+
+    def _ensure_sent_daily_row(self, cid: int) -> None:
+        """Inserts the sent_daily claim row if missing.
+
+        Best-effort: deploying ahead of migration 0014 must
+        not break registration; the sweeper backfills rows
+        (ensure_sent_daily_rows) once the table exists.
+        """
+        try:
+            self._write(
+                "INSERT INTO sent_daily (chat_id) "
+                "SELECT :chat_id FROM dual WHERE NOT EXISTS "
+                "(SELECT 1 FROM sent_daily "
+                "WHERE chat_id = :chat_id)",
+                {"chat_id": cid},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not ensure sent_daily row for chat %s: %s",
+                cid, e,
+            )
 
     def get_user_tier(self, chat_id) -> str:
         """Tier for ``chat_id``: free/paying/blocked.
@@ -898,6 +922,125 @@ class OracleStorage(StorageService):
              "error_message": (error or "")[:2000] or None},
         )
 
+
+    # -- Daily send claims / sweeper (migration 0014) -------------
+    # sent_daily: one row per user. Every instance runs the
+    # sweeper every 30 minutes; claiming is atomic (SELECT ...
+    # FOR UPDATE SKIP LOCKED in a short transaction, commit,
+    # then send), so two instances never send the same user.
+    # last_sent_at is anchored to the scheduled morning time
+    # of the send day: a late success (retries until 10:00)
+    # does not push tomorrow's eligibility past 07:00.
+
+    supports_sent_daily = True
+
+    def ensure_sent_daily_rows(self) -> None:
+        """Backfills claim rows for users missing one."""
+        self._write(
+            "INSERT INTO sent_daily (chat_id) "
+            "SELECT u.chat_id FROM users u WHERE NOT EXISTS "
+            "(SELECT 1 FROM sent_daily sd "
+            "WHERE sd.chat_id = u.chat_id)",
+            {},
+        )
+
+    def claim_sent_daily(self, *, exclude_chat_ids=(), now,
+                         claimed_by: str = "") -> dict | None:
+        """Claims one eligible row; {chat_id, failed_count}.
+
+        Eligible: tier not blocked, status null or stale
+        processing (lease 15 min), last_sent_at null or
+        >23h old, failed_count < 30, not attempted this run.
+        Timestamps are naive Europe/Zurich wall time, matching
+        the anchored last_sent_at the bot writes.
+        """
+        naive_now = now.replace(tzinfo=None)
+        params = {
+            "cutoff": naive_now - timedelta(hours=23),
+            "lease_cutoff": naive_now - timedelta(minutes=15),
+        }
+        exclude_sql = ""
+        excluded = [int(c) for c in exclude_chat_ids]
+        if excluded:
+            placeholders = []
+            for i, cid in enumerate(excluded):
+                key = f"excl_{i}"
+                placeholders.append(f":{key}")
+                params[key] = cid
+            exclude_sql = (
+                "AND sd.chat_id NOT IN ("
+                + ", ".join(placeholders) + ") "
+            )
+        pool = self._get_pool()
+        conn = pool.acquire()
+        try:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    "SELECT sd.chat_id, sd.failed_count "
+                    "FROM sent_daily sd "
+                    "JOIN users u ON u.chat_id = sd.chat_id "
+                    "WHERE COALESCE(u.tier, 'free') <> 'blocked' "
+                    "AND (sd.status IS NULL OR "
+                    "(sd.status = 'processing' AND "
+                    "(sd.claimed_at IS NULL OR "
+                    "sd.claimed_at < :lease_cutoff))) "
+                    "AND (sd.last_sent_at IS NULL OR "
+                    "sd.last_sent_at < :cutoff) "
+                    "AND sd.failed_count < 30 "
+                    + exclude_sql +
+                    "ORDER BY sd.chat_id "
+                    "FETCH FIRST 1 ROW ONLY "
+                    "FOR UPDATE OF sd SKIP LOCKED",
+                    params,
+                )
+                row = cur.fetchone()
+                if row is None:
+                    conn.rollback()
+                    return None
+                chat_id, failed_count = int(row[0]), int(row[1] or 0)
+                cur.execute(
+                    "UPDATE sent_daily SET status = 'processing', "
+                    "claimed_at = :claimed_at, "
+                    "claimed_by = :claimed_by "
+                    "WHERE chat_id = :chat_id",
+                    {"chat_id": chat_id,
+                     "claimed_at": naive_now,
+                     "claimed_by": (claimed_by or "")[:64] or None},
+                )
+                conn.commit()
+                return {"chat_id": chat_id,
+                        "failed_count": failed_count}
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                cur.close()
+        finally:
+            pool.release(conn)
+
+    def mark_sent_daily_success(self, chat_id, anchor) -> None:
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "UPDATE sent_daily SET status = NULL, "
+            "claimed_at = NULL, claimed_by = NULL, "
+            "failed_count = 0, last_sent_at = :anchor "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid,
+             "anchor": anchor.replace(tzinfo=None)},
+        )
+
+    def mark_sent_daily_failed(self, chat_id, *,
+                               park: bool = False) -> None:
+        cid = self._require_chat_id(chat_id)
+        self._write(
+            "UPDATE sent_daily SET status = NULL, "
+            "claimed_at = NULL, claimed_by = NULL, "
+            "failed_count = CASE WHEN :park = 1 THEN 30 "
+            "ELSE failed_count + 1 END "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid, "park": 1 if park else 0},
+        )
 
     # -- Word-of-the-day pool + next text (migration 0011) -------
     # word_of_day_pool: 20 shared, level-independent words

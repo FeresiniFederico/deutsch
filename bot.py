@@ -2,6 +2,7 @@
 Main entry point for the German Learning Telegram Bot.
 """
 import json
+import socket
 import time
 import threading
 import logging
@@ -25,7 +26,6 @@ from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
 from services.telegram_webhook import TelegramWebhook
 from services.admin_logs import parse_logs_command, try_handle_admin_update
-from services.daily_pregen import iter_user_chunks
 from services.word_of_day import (
     ensure_word_pool,
     generate_word_message,
@@ -100,8 +100,10 @@ def _supports_pregeneration() -> bool:
 
 
 
-def _chunk_size() -> int:
-    return max(1, int(getattr(settings, "pregen_chunk_size", 50)))
+def _supports_sent_daily() -> bool:
+    return getattr(
+        storage_service, "supports_sent_daily", False,
+    ) is True
 
 
 def generate_daily_content(
@@ -594,8 +596,21 @@ def _run_single_morning_task(target_chat_id, is_auto: bool) -> None:
 
 
 
+def _is_telegram_403(error) -> bool:
+    """True for Telegram 403 (user blocked the bot): permanent,
+    park the sent_daily row instead of burning retries."""
+    code = getattr(error, "error_code", None)
+    if code == 403:
+        return True
+    text = str(error).lower()
+    return "403" in text and (
+        "blocked" in text or "forbidden" in text
+        or "deactivated" in text or "kicked" in text)
+
+
 def _send_one_morning_user(
     chat_id, today_str: str, is_friday: bool, catch_up: bool,
+    notify_failure: bool = True,
 ) -> str:
     """Morning send for one user; returns the outcome name.
 
@@ -623,8 +638,7 @@ def _send_one_morning_user(
         legacy = storage_service.get_pregenerated(chat_id, today_str)
     except Exception:
         legacy = None
-    if legacy and str(legacy.get("status") or "").lower() == "sent" \
-            and catch_up:
+    if legacy and str(legacy.get("status") or "").lower() == "sent":
         return "skipped_sent"
 
     content, source = _ready_stored_content(chat_id, today_str)
@@ -675,7 +689,10 @@ def _send_one_morning_user(
         logger.error(
             "Morning send failed for chat %s: %s", chat_id, e,
         )
-        _notify_morning_failure(chat_id)
+        if _is_telegram_403(e):
+            return "failed_403"
+        if notify_failure:
+            _notify_morning_failure(chat_id)
         return "failed"
 
     _clear_consumed(chat_id, today_str, source)
@@ -708,55 +725,146 @@ def _notify_morning_failure(chat_id) -> None:
         )
 
 
-def run_morning_send_all(
-    catch_up: bool = False, now: datetime | None = None,
+def run_sent_daily_sweeper(
+    now: datetime | None = None,
 ) -> dict:
-    """07:00 job (Oracle): send today's content to every user.
+    """30-minute sweeper (Oracle): claim + send eligible users.
 
-    Walks eligible users in keyset-paginated chunks and sends
-    sequentially (Telegram-friendly order; generation already
-    happened at 04:00, fallback generation is the exception).
-    One user's failure never stops the chunk. Returns outcome
-    counters.
+    Replaces the 07:00 job and startup catch-up. Every
+    instance runs it; sent_daily claims (migration 0014) are
+    atomic, so two instances never send the same user. A row
+    is eligible at/after MORNING_TIME when status is null (or
+    a stale processing lease >15 min), last_sent_at is null
+    or >23h old, and failed_count < 30. Attempted chats are
+    excluded for the rest of this run (simple retry policy:
+    next sweep, 30 min later, tries again). Success is judged
+    on the exercise only -- the word of the day is best-effort
+    and its failure never counts. On success last_sent_at is
+    anchored to today's scheduled morning time, not the actual
+    success time, so late retries never push tomorrow's send.
+    Telegram 403 parks the row (failed_count=30) for manual
+    check. Returns outcome counters; never raises.
     """
     now = now or datetime.now(settings.timezone)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=settings.timezone)
     today_str = now.strftime("%Y-%m-%d")
     is_friday = now.weekday() == 4
+    anchor = now.replace(
+        hour=settings.morning_time[0],
+        minute=settings.morning_time[1],
+        second=0, microsecond=0,
+    )
     stats = {
         "total": 0,
         "sent_pregenerated": 0,
         "sent_fallback": 0,
         "skipped_sent": 0,
         "skipped_already_run": 0,
+        "skipped_before_morning": 0,
         "failed": 0,
+        "failed_403": 0,
+        "parked": 0,
         "chunks": 0,
         "list_error": None,
     }
-    logger.info(
-        "Starting morning send for %s (Friday=%s, catch_up=%s)...",
-        today_str, is_friday, catch_up,
-    )
+    if now < anchor:
+        stats["skipped_before_morning"] = 1
+        return stats
     try:
-        for chunk in iter_user_chunks(storage_service, _chunk_size()):
-            stats["chunks"] += 1
-            for chat_id in chunk:
-                stats["total"] += 1
-                outcome = _send_one_morning_user(
-                    chat_id, today_str, is_friday, catch_up,
-                )
-                stats[outcome] = stats.get(outcome, 0) + 1
+        storage_service.ensure_sent_daily_rows()
     except Exception as e:
-        # Listing users failed (DB unreachable). Users already
-        # processed keep their outcome; the rest get nothing
-        # today unless a restart catch-up succeeds -- say so
-        # loudly in the log.
         stats["list_error"] = str(e)
         logger.critical(
-            "Morning send for %s stopped while listing users: %s",
-            today_str, e,
+            "Sent-daily sweeper cannot backfill claim rows "
+            "(migration 0014 applied?): %s", e,
         )
-    logger.info("Morning send for %s finished: %s", today_str, stats)
+        return stats
+    attempted: set = set()
+    claimed_by = socket.gethostname()
+    while True:
+        try:
+            claim = storage_service.claim_sent_daily(
+                exclude_chat_ids=attempted,
+                now=now,
+                claimed_by=claimed_by,
+            )
+        except Exception as e:
+            stats["list_error"] = str(e)
+            logger.critical(
+                "Sent-daily claim failed (migration 0014 "
+                "applied?): %s", e,
+            )
+            break
+        if not claim:
+            break
+        chat_id = claim["chat_id"]
+        attempted.add(chat_id)
+        stats["total"] += 1
+        # Notify only on the first failure of a streak: retries
+        # every 30 min must not spam the user.
+        outcome = _send_one_morning_user(
+            chat_id, today_str, is_friday, catch_up=False,
+            notify_failure=(claim.get("failed_count", 0) == 0),
+        )
+        if outcome in ("sent_pregenerated", "sent_fallback",
+                       "skipped_sent"):
+            try:
+                storage_service.mark_sent_daily_success(
+                    chat_id, anchor,
+                )
+            except Exception as e:
+                logger.critical(
+                    "Exercise sent to chat %s but marking "
+                    "sent_daily success failed (duplicate "
+                    "possible next sweep): %s", chat_id, e,
+                )
+            stats[outcome] += 1
+        elif outcome == "failed_403":
+            try:
+                storage_service.mark_sent_daily_failed(
+                    chat_id, park=True,
+                )
+            except Exception as e:
+                logger.error(
+                    "Could not park sent_daily for chat %s: %s",
+                    chat_id, e,
+                )
+            stats["failed_403"] += 1
+            stats["parked"] += 1
+            logger.warning(
+                "Chat %s blocked the bot (403); sent_daily "
+                "parked at failed_count=30 for manual check.",
+                chat_id,
+            )
+        else:
+            try:
+                storage_service.mark_sent_daily_failed(chat_id)
+            except Exception as e:
+                logger.error(
+                    "Could not record sent_daily failure for "
+                    "chat %s: %s", chat_id, e,
+                )
+            stats["failed"] += 1
+            if claim.get("failed_count", 0) + 1 >= 30:
+                stats["parked"] += 1
+                logger.warning(
+                    "Chat %s reached 30 daily-send failures; "
+                    "parked for manual check.", chat_id,
+                )
+    if stats["total"] or stats["list_error"]:
+        logger.info(
+            "Sent-daily sweep for %s finished: %s",
+            today_str, stats,
+        )
     return stats
+
+
+def run_morning_send_all(
+    catch_up: bool = False, now: datetime | None = None,
+) -> dict:
+    """Compatibility wrapper: the sweeper is the morning send."""
+    return run_sent_daily_sweeper(now=now)
 
 
 def _run_ancora_oracle(chat_id) -> None:
@@ -883,15 +991,15 @@ def run_word_pool_job(now: datetime | None = None) -> bool:
 
 
 def schedule_daily_jobs(scheduler) -> None:
-    """Registers the midnight word-pool job + 07:00 send job.
+    """Registers midnight word pool + daily send scheduling.
 
-    The 04:00 pre-generation job is gone: each user's next
-    exercise is generated asynchronously after they reply to
-    the current one (or consume one) and stored in
-    next_exercise; the morning send serves it instantly and
-    falls back to synchronous generation when the slot is
-    empty. max_instances/coalesce keep a slow run from
-    overlapping or queueing duplicates.
+    Oracle: the sent_daily sweeper every 30 minutes (every
+    instance; atomic claims prevent duplicates). It only
+    sends at/after MORNING_TIME to eligible rows, so the
+    48 daily runs are one cheap claim query when nobody is
+    due. Sheets rollback: the single-chat 07:00 cron task,
+    unchanged. max_instances/coalesce keep a slow run from
+    overlapping itself in this process.
     """
     tz_name = getattr(settings.timezone, "key", str(settings.timezone))
     scheduler.add_job(
@@ -900,18 +1008,31 @@ def schedule_daily_jobs(scheduler) -> None:
         id="word_pool_midnight", replace_existing=True,
         max_instances=1, coalesce=True,
     )
-    hour, minute = settings.morning_time
-    scheduler.add_job(
-        run_morning_task, "cron",
-        hour=hour, minute=minute,
-        id="daily_morning_send", replace_existing=True,
-        max_instances=1, coalesce=True,
-    )
-    logger.info(
-        "Daily jobs scheduled: word pool at 00:00, morning "
-        "send at %s %s.",
-        format_time_of_day(settings.morning_time), tz_name,
-    )
+    if _supports_sent_daily():
+        scheduler.add_job(
+            run_sent_daily_sweeper, "interval",
+            minutes=30,
+            id="sent_daily_sweeper", replace_existing=True,
+            max_instances=1, coalesce=True,
+        )
+        logger.info(
+            "Daily jobs scheduled: word pool at 00:00, "
+            "sent_daily sweeper every 30 min (sends from %s %s).",
+            format_time_of_day(settings.morning_time), tz_name,
+        )
+    else:
+        hour, minute = settings.morning_time
+        scheduler.add_job(
+            run_morning_task, "cron",
+            hour=hour, minute=minute,
+            id="daily_morning_send", replace_existing=True,
+            max_instances=1, coalesce=True,
+        )
+        logger.info(
+            "Daily jobs scheduled: word pool at 00:00, morning "
+            "send at %s %s.",
+            format_time_of_day(settings.morning_time), tz_name,
+        )
 
 
 def dispatch_webhook_update(update: dict) -> None:
@@ -1058,36 +1179,35 @@ def main() -> None:
 
     logger.info("Last recorded run: %s (Today: %s)", last_run, today)
 
-    # Startup catch-up for a missed daily job (restart/deploy
-    # downtime): after MORNING_TIME, catch up today's send if
-    # it has not run. The
-    # configured chat's last_run is the trigger proxy, as
-    # before; per-user idempotency inside the send (sent rows,
-    # last_run) prevents duplicates for everyone else.
-    catch_up = decide_startup_catch_up(now, last_run)
-    if catch_up == "send":
-        logger.info(
-            "Morning send time %s has passed and today's run "
-            "was not recorded. Triggering catch-up send...",
-            format_time_of_day(settings.morning_time),
-        )
-        if _supports_pregeneration():
-            threading.Thread(
-                target=run_morning_send_all,
-                kwargs={"catch_up": True},
-                daemon=True,
-            ).start()
-        else:
-            threading.Thread(target=run_morning_task, daemon=True).start()
+    # Startup: Oracle runs one sweeper pass immediately (it
+    # sends only eligible rows at/after MORNING_TIME, so a
+    # restart at any hour is safe and duplicates impossible).
+    # Sheets rollback keeps the catch-up decision for its
+    # single-chat task.
+    if _supports_sent_daily():
+        threading.Thread(
+            target=run_sent_daily_sweeper, daemon=True,
+            name="sent-daily-startup",
+        ).start()
     else:
-        logger.info(
-            "No startup catch-up needed; scheduler will "
-            "trigger the daily jobs.",
-        )
+        catch_up = decide_startup_catch_up(now, last_run)
+        if catch_up == "send":
+            logger.info(
+                "Morning send time %s has passed and today's run "
+                "was not recorded. Triggering catch-up send...",
+                format_time_of_day(settings.morning_time),
+            )
+            threading.Thread(target=run_morning_task, daemon=True).start()
+        else:
+            logger.info(
+                "No startup catch-up needed; scheduler will "
+                "trigger the daily jobs.",
+            )
 
-    # Daily job: 07:00 morning send, Europe/Zurich by default
-    # (MORNING_TIME / TIMEZONE env). Next exercises are
-    # generated async after replies/consumption, not at 04:00.
+    # Daily jobs: midnight word pool + sent_daily sweeper
+    # every 30 min (Oracle) / 07:00 single-chat task (Sheets).
+    # MORNING_TIME / TIMEZONE env; next exercises are generated
+    # async after replies/consumption, not at 04:00.
     scheduler = BackgroundScheduler(timezone=settings.timezone)
     schedule_daily_jobs(scheduler)
     scheduler.start()
