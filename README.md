@@ -274,16 +274,31 @@ one row per user):
   row is never regenerated; a failure is logged, recorded
   as `failed`, and retried on the next trigger. Generation
   never blocks the correction reply.
-- **07:00 Europe/Zurich — morning send.** Eligible users are
-  walked in keyset-paginated chunks of `PREGEN_CHUNK_SIZE`
-  (default 50) and sent sequentially: word of the day
-  (next entry from the shared midnight pool; its failure
-  never blocks the exercise), then the stored ready exercise,
-  then the usual post-send steps (current-exercise storage,
-  Friday `pending_context` application, conversation exit,
-  payment prompt, streak). A ready `daily_pregenerated` row
-  from the old 04:00 job is still honoured once as a
-  transition fallback.
+- **Sent-daily sweeper (migration 0014).** Every instance
+  sweeps every 30 minutes (48 runs/day; when nobody is due
+  it is one cheap claim query) and atomically claims
+  eligible `sent_daily` rows — status null or stale
+  `processing` lease (>15 min), `last_sent_at` null or >23h
+  old, `failed_count < 30`, tier not blocked, local time
+  at/after `MORNING_TIME` — with `SELECT ... FOR UPDATE
+  SKIP LOCKED` in a short transaction that commits before
+  sending, so two instances behind the load balancer never
+  send the same user. Attempted chats are excluded for the
+  rest of the run; failures retry next sweep. Success is
+  judged on the exercise only (word of the day is
+  best-effort, its failure never counts); on success
+  `last_sent_at` is anchored to the scheduled morning time
+  of the send day — not the actual success time — so late
+  retries never push tomorrow's send. Exercise failure sets
+  status null and `failed_count += 1`; Telegram 403 (bot
+  blocked) parks the row at `failed_count = 30` for manual
+  check (`SELECT * FROM sent_daily WHERE failed_count >= 30`).
+  Send order per user: word of the day (shared midnight
+  pool), then the stored ready exercise, then post-send
+  steps (current-exercise storage, Friday `pending_context`,
+  conversation exit, payment prompt, streak). A ready
+  `daily_pregenerated` row from the old 04:00 job is still
+  honoured once as a transition fallback.
 - **Manual `ancora`** consumes the stored ready exercise
   instantly too (no word of the day).
 - **Fallback:** when the slot is empty/`failed` (new user,
@@ -292,14 +307,14 @@ one row per user):
   a brief Italian error is sent only if generation truly
   fails. After every successful consumption the following
   exercise is queued asynchronously again.
-- **Startup catch-up:** a restart at/after 07:00 with
-  today's run not recorded catches up the send, skipping
-  users already recorded today.
+- **Startup:** one sweeper pass runs immediately (safe at
+  any hour: it only claims eligible rows at/after
+  `MORNING_TIME`); there is no separate catch-up path.
 
 Configuration via environment: `TIMEZONE` (default
 `Europe/Zurich`), `MORNING_TIME` (default `07:00`),
-`PREGEN_CHUNK_SIZE` (default `50`, morning fan-out chunk;
-env name kept). `PREGENERATE_TIME` / `PREGEN_ENABLED` /
+`PREGEN_CHUNK_SIZE` (legacy env name, no longer used by the
+sweeper). `PREGENERATE_TIME` / `PREGEN_ENABLED` /
 `PREGEN_CONCURRENCY` are gone with the 04:00 job.
 
 **Audio file_id cache (migration 0012).** Exercise audio is
@@ -314,11 +329,12 @@ Gemini/TTS call; a new exercise clears the cache, and a stale
 rollback keeps an in-process cache.
 
 **Migrations:** apply `db/migrations/0010_next_exercise.sql`,
-`db/migrations/0011_word_pool_next_text.sql` and
-`db/migrations/0012_audio_file_id_cache.sql` as `ADMIN`
-(idempotent). Deploying first is safe but degraded: missing
-objects are logged and generation falls back to on-demand
-until they are applied.
+`db/migrations/0011_word_pool_next_text.sql`,
+`db/migrations/0012_audio_file_id_cache.sql` and
+`db/migrations/0014_sent_daily.sql` as `ADMIN` (idempotent).
+Apply 0014 before/with deploy: without `sent_daily` the
+sweeper logs critically and sends nothing (by design — an
+unclaimed fan-out could duplicate across instances).
 
 **Rollback:** `STORAGE_BACKEND=sheets` + restart returns to
 the original single-chat morning task (fresh generation, no

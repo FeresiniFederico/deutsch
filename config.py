@@ -335,7 +335,7 @@ class Settings:
     # next exercise is generated asynchronously after they
     # reply/consume and stored in next_exercise -- there is no
     # 04:00 pre-generation job anymore. PREGEN_CHUNK_SIZE keeps
-    # its env name and bounds the morning fan-out chunk.
+    # its env name; the sent_daily sweeper no longer chunks.
     morning_time: tuple = _env_time("MORNING_TIME", (7, 0))
     pregen_chunk_size: int = _env_bounded_int(
         "PREGEN_CHUNK_SIZE", 50, 1, 500,

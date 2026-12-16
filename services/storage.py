@@ -67,6 +67,15 @@ it):
 - **Flashcard sessions** (Oracle only, migration 0013):
   structured card sets (``flashcard_sessions.cards_json``)
   rendered one card at a time with show/hide buttons.
+- **Daily send claims** (Oracle only, migration 0014):
+  ``sent_daily`` one row per user; a 30-minute sweeper on
+  every instance atomically claims eligible rows (status
+  null or stale ``processing`` lease, last_sent null or
+  >23h old, failed_count < 30) so two instances never send
+  the same user twice. ``last_sent_at`` is anchored to the
+  scheduled morning time of the send day, not the actual
+  (possibly late) success time. Sheets keeps the single-chat
+  07:00 task.
 - **Always-ready next text** (Oracle only, migration 0011):
   one stored ``text`` reading per user (``next_text``),
   replenished async after consumption, like next_exercise.
@@ -262,6 +271,42 @@ class StorageService(ABC):
         next trigger). Default: no-op."""
         return None
 
+
+    # -- Daily send claims / sweeper (migration 0014) -------------
+    # sent_daily: one claim row per user. The sweeper (every
+    # 30 min, every instance) claims eligible rows atomically;
+    # success is judged on the exercise only (word is
+    # best-effort). Defaults: unsupported (Sheets keeps the
+    # single-chat morning task).
+
+    supports_sent_daily: bool = False
+
+    def ensure_sent_daily_rows(self) -> None:
+        """Backfills a claim row for every user missing one."""
+        return None
+
+    def claim_sent_daily(self, *, exclude_chat_ids=(), now,
+                         claimed_by: str = "") -> dict | None:
+        """Atomically claims one eligible row, or None.
+
+        Eligible: tier not blocked, status null or stale
+        ``processing`` (claimed >15 min ago), last_sent_at
+        null or >23h before ``now``, failed_count < 30, and
+        chat not in ``exclude_chat_ids`` (attempted this run).
+        Returns {chat_id, failed_count}. The claim commits
+        before any sending: no locks held across Telegram.
+        """
+        return None
+
+    def mark_sent_daily_success(self, chat_id, anchor) -> None:
+        """status=null, failed_count=0, last_sent_at=anchor
+        (scheduled morning time of the send day)."""
+        return None
+
+    def mark_sent_daily_failed(self, chat_id, *, park: bool = False) -> None:
+        """status=null, failed_count += 1 (or =30 when park,
+        e.g. Telegram 403: user blocked the bot)."""
+        return None
 
     # -- Word-of-the-day pool (migration 0011) --------------------
     # 20 shared words generated once at midnight; each user has
