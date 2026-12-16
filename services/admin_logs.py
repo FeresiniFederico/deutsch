@@ -28,7 +28,6 @@ Security notes:
 - The webhook secret is validated before this code ever sees an
   update (services/telegram_webhook.py), so only Telegram can
   trigger it, and the DB role check then limits it to admins.
-  Sheets rollback has no roles (value 0): /logs is disabled.
 - ``journalctl`` is executed without a shell, with a fixed
   argument list; the only user input is the line count, parsed
   as an integer and clamped to 1..500.

@@ -2,8 +2,7 @@
 Streak and daily-run logic, on top of the storage service.
 
 The streak and the last daily-run date are read and written
-through the ``StorageService`` interface (Oracle users row by
-default; Google Sheets cells E10/F10 on the rollback backend),
+through the ``StorageService`` interface (Oracle users row),
 per chat where the backend supports it.
 
 Only the *rules* live here: how a recorded date changes the streak.

@@ -9,14 +9,11 @@ Given a ``chat_id``, the service returns the chat's plan tier:
 
 Implementations:
 
-- :class:`DbAccessService` — tier from the storage backend's user
-  row (Oracle ``users.tier``, with lazy expiry via
-  ``tier_expires_at``). Used when the Oracle backend is active.
-  New/unknown chats are ``free``; registration happens on
-  ``/start`` / first contact through the storage service.
-- :class:`DefaultAccessService` — every chat is ``free``. Used
-  with the Google Sheets rollback backend, preserving the
-  original open behaviour.
+- :class:`DbAccessService` — tier from the Oracle ``users``
+  row (``users.tier``, with lazy expiry via
+  ``tier_expires_at``). New/unknown chats are ``free``;
+  registration happens on ``/start`` / first contact through
+  the storage service.
 """
 import logging
 from abc import ABC, abstractmethod
@@ -51,19 +48,6 @@ class AccessService(ABC):
     def can_use_paying_features(self, chat_id: int | str) -> bool:
         """True when the chat may use paying-only features."""
         return self.is_paying(chat_id)
-
-
-class DefaultAccessService(AccessService):
-    """Default policy: every chat is on the free plan.
-
-    No chat is blocked and no chat is paying, so every chat can
-    use all current features, and paying-only features answer
-    with the plan-upgrade message. This is the policy paired
-    with the Google Sheets rollback backend.
-    """
-
-    def get_tier(self, chat_id: int | str) -> AccessTier:
-        return AccessTier.FREE
 
 
 class DbAccessService(AccessService):

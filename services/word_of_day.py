@@ -11,8 +11,8 @@ serves the next pre-generated entry, so a day costs one batch
 Gemini call total instead of two calls per user per word.
 The on-demand single-word generation below remains the
 fallback when the pool is missing/stale or the backend has
-no pool (Sheets rollback), so a word request never fails
-silently just because the midnight job did not run.
+no pool (deploy ahead of migration 0011), so a word
+request never fails silently just because the midnight job did not run.
 
 - Morning: every automatic run, right before the daily
   exercise. The word is generated with the exercise

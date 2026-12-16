@@ -7,7 +7,7 @@ next exercise instantly (word generated separately), async
 replenishment after consumption/correction with duplicate
 guard, synchronous fallback for missing/failed slots (never
 empty/silent), no 04:00 job, scheduler/catch-up, config
-parsing and the Sheets no-op.
+parsing.
 """
 import dataclasses
 import os
@@ -30,7 +30,6 @@ from config import format_time_of_day, parse_time_of_day, settings
 from prompts import Prompts
 from services.daily_pregen import iter_user_chunks
 from services.oracle_storage import OracleStorage
-from services.sheets import SheetsService
 
 TODAY = "2026-12-15"  # a Tuesday
 FRIDAY = datetime(2026, 12, 18, 4, 0)
@@ -670,24 +669,19 @@ class TestSchedulerAndCatchUp(BotTestCase):
         scheduler = MagicMock()
         self.bot_module.schedule_daily_jobs(scheduler)
         calls = scheduler.add_job.call_args_list
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         by_id = {c.kwargs["id"]: c for c in calls}
         self.assertEqual(
             (by_id["word_pool_midnight"].kwargs["hour"],
              by_id["word_pool_midnight"].kwargs["minute"]),
             (0, 0))
+        cleanup = by_id["processed_updates_cleanup"]
+        self.assertEqual(
+            (cleanup.kwargs["hour"], cleanup.kwargs["minute"]),
+            (3, 30))
         sweeper = by_id["sent_daily_sweeper"]
         self.assertEqual(sweeper.args[1], "interval")
         self.assertEqual(sweeper.kwargs["minutes"], 30)
-
-    def test_decide_startup_catch_up(self):
-        decide = self.bot_module.decide_startup_catch_up
-        day = datetime(2026, 12, 15)
-        self.assertIsNone(decide(day.replace(hour=5), "2026-12-14"))
-        self.assertEqual(
-            decide(day.replace(hour=8), "2026-12-14"), "send")
-        self.assertIsNone(decide(day.replace(hour=8), TODAY))
-
 
 if __name__ == "__main__":
     unittest.main()

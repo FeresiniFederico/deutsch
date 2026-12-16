@@ -18,11 +18,12 @@ is unset, or whose Vault fetch fails, falls back to the explicit
 environment value (``ORACLE_DB_PASSWORD`` etc.), which keeps local
 development working without Vault. If neither source provides the
 required values, the caller (``services.create_storage``) keeps
-its existing behaviour: critical log + Google Sheets fallback.
+its fail-closed behaviour: critical log + StorageConfigError
+(process exits; no fallback backend).
 
 The ``oci`` SDK is imported lazily inside
-:func:`_create_secrets_client`, so Sheets mode and the unit tests
-never require it.
+:func:`_create_secrets_client`, so the unit tests never
+require it.
 """
 import base64
 import logging
@@ -113,7 +114,7 @@ def resolve_oracle_config(base_config, secret_ocids, fetcher=None) -> dict:
     Vault secret OCIDs. Vault wins when it returns a value. If
     Vault is unconfigured or unreachable, the base config is
     returned unchanged — the caller's missing-config handling
-    (critical log + Sheets fallback) then applies as before.
+    (critical log + StorageConfigError) then applies.
     Secret values are kept in memory only, never logged.
     """
     config = dict(base_config)

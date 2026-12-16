@@ -26,7 +26,8 @@ Covered:
 - A pinned progress card (level, streak, next actions) edited
   in place. Oracle persists the message id in
   ``users.pinned_progress_message_id`` (migration 0009); the
-  Sheets rollback has no per-user storage for it, so the card is
+  Without per-user storage for it (deploy ahead of migration
+  0009) the card is
   sent unpinned and edited via an in-process cache.
 - Deep-link ``/start`` payloads (``lesson_...``, ``ref_...``,
   ``claim_...``) validated against Telegram's start-parameter
@@ -362,7 +363,7 @@ def parse_start_payload(text: str) -> StartPayload | None:
 PROGRESS_CALLBACK_PREFIX = "ux:"
 
 # In-process fallback for backends without persistent storage
-# for the card id (Sheets rollback): edit the same message while
+# for the card id: edit the same message while
 # the process lives; after a restart a fresh card is sent.
 _progress_card_cache: dict = {}
 
@@ -428,7 +429,7 @@ def update_progress_card(bot, storage, chat_id) -> bool:
 
     Oracle: the message id persists in
     ``users.pinned_progress_message_id`` (migration 0009) and the
-    card is pinned. Sheets rollback: no persistent id, so the
+    card is pinned. Without a persistent id the
     card is sent unpinned and edited via the in-process cache.
     A card the user deleted (edit fails) is recreated. Every
     failure is logged and swallowed.

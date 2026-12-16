@@ -4,7 +4,8 @@ No live OCI: the signer and SecretsClient are fakes. Verifies
 that Vault values populate the Oracle config in memory, that a
 Vault failure falls back to explicit environment values, that
 failure with no environment values keeps the critical-log +
-Sheets fallback, and that secret values never reach the logs.
+fail-closed StorageConfigError, and that secret values
+never reach the logs.
 """
 import base64
 import os
@@ -22,7 +23,6 @@ import unittest
 
 from services import create_default_storage
 from services.oracle_storage import OracleStorage
-from services.sheets import SheetsService
 from services.vault_secrets import (
     _create_secrets_client,
     fetch_oracle_secrets,
@@ -161,7 +161,6 @@ class TestResolveOracleConfig(unittest.TestCase):
 
 def settings_namespace(**overrides):
     values = dict(
-        storage_backend="oracle",
         oracle_db_user="",
         oracle_db_password="",
         oracle_db_dsn="",
@@ -207,16 +206,18 @@ class TestStorageFactoryWithVault(unittest.TestCase):
         self.assertNotIn(ENV_CONFIG["password"], joined)
         self.assertNotIn(ENV_CONFIG["wallet_password"], joined)
 
-    def test_vault_failure_without_env_falls_back_to_sheets(self):
+    def test_vault_failure_without_env_fails_closed(self):
+        from services import StorageConfigError
+
         with patch("config.settings", settings_namespace()), \
                 patch("services.vault_secrets._create_secrets_client",
                       side_effect=RuntimeError("no instance principal")):
             with self.assertLogs(level="WARNING") as logs:
-                storage = create_default_storage()
-        self.assertIsInstance(storage, SheetsService)
+                with self.assertRaises(StorageConfigError):
+                    create_default_storage()
         joined = "\n".join(logs.output)
         self.assertIn("CRITICAL", joined)
-        self.assertIn("Falling back to Google Sheets", joined)
+        self.assertIn("Refusing to start", joined)
         for value in VAULT_VALUES.values():
             self.assertNotIn(value, joined)
 

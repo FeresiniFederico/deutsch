@@ -27,7 +27,7 @@ current daily exercise, streak, conversation status/history and
 user registration. Callers (bot and handlers) only use that
 interface, passing the sender's `chat_id`.
 
-The default implementation is the multi-user Oracle Autonomous
+The sole implementation is the multi-user Oracle Autonomous
 Database (`services/oracle_storage.py`: `OracleStorage`):
 one `users` row per `chat_id` (status, tier free/paying/blocked,
 level, streak, personal word list), one common word list per
@@ -69,37 +69,29 @@ level_code = 'A2'` for the common list, or
 chat_id = <id>` for one user (one word per line, e.g.
 `- der Bahnhof — la stazione`).
 
-Google Sheets (`services/sheets.py`: `SheetsService`, alias
-`GoogleSheetsStorage`) remains as the single-learner rollback:
-context in the block from cell A10 downwards, exercise in cell
-Z10, streak as JSON in cell E10, the last daily-exercise run
-date in cell F10, conversation history as JSON in cell J10 and
-conversation status in cell K10.
-
-Backend selection via environment:
-
-- `STORAGE_BACKEND` — `oracle` (default) or `sheets` (rollback:
-  set it and restart the bot).
-- If Oracle is selected but its configuration below is absent,
-  the bot logs critically and falls back to Sheets, so deploying
-  before the server is configured cannot take the bot down. Once
-  the configuration is present, Oracle is used and errors surface
-  in the logs; the explicit `sheets` switch is the rollback.
+There is **no fallback backend** (the Google Sheets rollback
+was removed on 2026-12-16): if the Oracle configuration below
+is absent -- Vault unreachable/unconfigured and no explicit
+`ORACLE_DB_*` env values -- the bot logs critically and exits
+at startup (`StorageConfigError`), so systemd restarts it and
+`/healthz` stays down until the configuration is fixed. It
+never serves stale single-learner state. A stale
+`STORAGE_BACKEND` line in `.env` or the provisioned file is
+ignored and can be deleted.
 
 ### Activating Oracle on the server (operator runbook)
 
-Do this **before** merging/deploying a version that defaults to
-Oracle. Secret values live in OCI Vault and are fetched by the
+Secret values live in OCI Vault and are fetched by the
 bot instance at startup via instance principal
 (`services/vault_secrets.py`), kept in memory only — never
 written to `.env`, disk, or logs, and never in this repository
-or in chat. The non-secret configuration — the backend switch,
-the wallet directory, and the Vault secret OCIDs (identifiers,
+or in chat. The non-secret configuration — the wallet directory and the
+Vault secret OCIDs (identifiers,
 not secrets) — is provisioned on deutsch-ff in
 `/var/lib/ocarun/deutsch-vault.env` and read by `config.py` as
 fallback defaults, so **no manual `.env` edit is needed** to
 activate Oracle. A value set explicitly in the environment or
-`.env` always wins over that file (see the rollback in step 7).
+`.env` always wins over that file.
 The file path can be overridden with `DEUTSCH_VAULT_ENV_FILE`;
 a missing file is ignored.
 
@@ -151,7 +143,6 @@ a missing file is ignored.
    step 3, so merging needs **no manual `.env` edit**:
 
    ```
-   STORAGE_BACKEND=oracle
    ORACLE_DB_SCHEMA=ADMIN
    ORACLE_WALLET_DIR=/var/lib/ocarun/deutsch-wallet
    ORACLE_DB_USER_SECRET_OCID=ocid1.vaultsecret.oc1.<region>.<...>
@@ -177,24 +168,19 @@ a missing file is ignored.
    variables still work: a value whose secret OCID is unset,
    or whose Vault fetch fails, falls back to the explicit
    environment value. If neither source provides the required
-   values, the bot logs critically and falls back to Sheets,
-   as before.
+   values, the bot logs critically and exits (fail closed).
 6. Merge/deploy (the deploy pip-installs `requirements.txt`,
    which includes `oracledb` and `oci`), then verify: journal
    shows `Loaded Oracle configuration from OCI Vault: ...` and
    `Storage backend: Oracle Autonomous Database.` with no
-   critical fallback line; in Telegram send `/start`
+   critical missing-config line; in Telegram send `/start`
    (registered as `free`, welcome message), `ancora` (exercise
    flow), and `conversation` then `stop` (per-user conversation
    state).
-7. Rollback if anything misbehaves: set `STORAGE_BACKEND=sheets`
-   in `/home/ubuntu/bot-gemini/.env` and
-   `sudo systemctl restart geminibot`. Because explicit `.env`
-   values win over the provisioned file, this overrides its
-   `STORAGE_BACKEND=oracle` — the provisioned file does not need
-   to be touched. (Removing the `.env` line and restarting
-   returns to Oracle.) No re-registration of the Telegram
-   webhook is needed either way.
+7. Rollback from a bad deploy is redeploying the previous
+   version. There is no storage rollback: Oracle is the only
+   backend, and a misconfigured instance exits instead of
+   serving stale state (see Storage above).
 
 **Rotating a secret:** update the value in the DB (or download
 a fresh wallet for a new wallet password), create a new version
@@ -210,9 +196,7 @@ Every AI prompt that uses the learning context (daily/`ancora`
 exercise, conversation, `text`, `flashcards`, `audio`,
 correction) is framed at prompt-assembly time with a teacher
 sentence naming the user's level from the DB
-(`users.level_code`, fallback A1; Sheets rollback, which has
-no per-user level, uses the configurable `DEFAULT_LEVEL`,
-default A1): the AI is a German teacher preparing the student
+(`users.level_code`, fallback A1): the AI is a German teacher preparing the student
 to pass the certificate exam for that level, so exercises are
 generated automatically at the right level. The sentence is
 **not** stored in the DB — `context_levels` and
@@ -233,7 +217,7 @@ share the same 20 words (in different order/position). The
 message carries Italian translation, etymology, derivations
 and examples. Manual `ancora` does not send a word. If the
 pool is missing/stale (midnight job failed, deploy ahead of
-the migration, Sheets rollback), the ask ensures the pool
+the migration), the ask ensures the pool
 first and otherwise falls back to the old single-word
 on-demand generation — never silent, and a word failure
 never blocks the exercise. The morning word/date are still
@@ -262,8 +246,7 @@ prototype card keeps only its **Quiz** button.
 
 ## Always-ready next exercise and morning send
 
-With the Oracle backend there is **no 04:00 pre-generation
-job** anymore. Instead each user always has the next
+There is **no 04:00 pre-generation job** anymore. Instead each user always has the next
 exercise ready in the DB (`next_exercise`, migration 0010,
 one row per user):
 
@@ -326,8 +309,8 @@ only its `file_id` + exercise hash + caption
 (`users.audio_file_id` / `audio_exercise_hash` /
 `audio_caption`). Repeat requests resend by `file_id` with no
 Gemini/TTS call; a new exercise clears the cache, and a stale
-`file_id` resend failure regenerates and overwrites. Sheets
-rollback keeps an in-process cache.
+`file_id` resend failure regenerates and overwrites. Deploying
+ahead of migration 0012 keeps an in-process cache.
 
 **Word-pool claim (migration 0016).** Before generating the
 midnight pool an instance inserts today's row into
@@ -345,15 +328,11 @@ Apply 0014 before/with deploy: without `sent_daily` the
 sweeper logs critically and sends nothing (by design — an
 unclaimed fan-out could duplicate across instances).
 
-**Rollback:** `STORAGE_BACKEND=sheets` + restart returns to
-the original single-chat morning task (fresh generation, no
-stored next exercise); the tables can be left in place.
-
 ## Conversation mode
 
 Typing `conversation` starts a conversation exercise: the
 chat's status becomes `CONVERSATION` (stored per user through
-the storage service; cell K10 in the Sheets rollback) and Gemini
+the storage service) and Gemini
 introduces a real-life scenario and a fake person to talk to
 (e.g. a barista in a Zurich café). The person's first German
 sentence arrives as audio, with the written sentence and its
@@ -367,8 +346,8 @@ new scenario) and `stop` (end the mode) are treated as
 commands. Each reply gets a German-teacher correction in
 Italian, then the fake person's next sentence as audio with
 hidden translation. The last 7 messages are kept as history
-per user through the storage service (cell J10 in the Sheets
-rollback, as JSON) so Gemini can stay in character.
+per user through the storage service so Gemini can stay in
+character.
 
 The mode ends on `stop` or when the automatic daily exercise
 is sent; a manual `ancora` run does not end it. Status and
@@ -377,8 +356,7 @@ clean.
 
 The storage interface is chat_id-aware
 (`get/set_conversation_status`, `get/set_conversation_history`)
-and the Oracle backend keeps them per chat; the Google Sheets
-cells J10/K10 are single-learner globals, like the other cells.
+and keeps them per chat.
 
 ## Access and plans
 
@@ -388,11 +366,10 @@ chat's plan — `free`, `paying`, or `blocked`. Blocked chats get no
 response features at all; free and paying chats can use all current
 features, and paying chats can also use paying-only features.
 
-With the Oracle backend the tier comes from the user's database
-row (`DbAccessService`; `paying` only while `tier_expires_at` is
+The tier comes from the user's database row
+(`DbAccessService`; `paying` only while `tier_expires_at` is
 in the future, unknown chats are `free` until `/start` registers
-them). With the Sheets rollback every chat is `free`, the
-original behaviour. To change the policy, implement
+them). To change the policy, implement
 `AccessService` and return it from
 `create_default_access_service()` in `services/__init__.py`.
 
@@ -490,7 +467,7 @@ time) against the configured secret — anything else gets
 deliveries (Telegram retries) are acknowledged (`200`) but
 dispatched only once, and the response is sent immediately
 while handlers run in a thread. Dedupe is cross-instance
-(migration 0015): with the Oracle backend each `update_id` is
+(migration 0015): each `update_id` is
 inserted into `processed_updates` before processing — the
 primary key makes the insert atomic, so a retry landing on
 the other instance behind the load balancer is dropped too.
@@ -499,8 +476,7 @@ no DB query; if the DB is unreachable the bot logs critically
 and falls back to in-memory dedupe only (never rejecting the
 delivery). No queue and no polling: processing stays in the
 webhook request. Rows older than 7 days are deleted by a
-daily 03:30 cleanup job. Sheets rollback keeps the in-memory
-guard alone. Apply
+daily 03:30 cleanup job. Apply
 `db/migrations/0015_processed_updates.sql` as `ADMIN`
 (idempotent) before/with deploy; deploying ahead of it
 degrades to in-memory dedupe with critical logs.
@@ -598,8 +574,8 @@ breaks the exercise, conversation or correction flow.
   Card sets are DB sessions (`flashcard_sessions`, migration
   `db/migrations/0013_flashcard_sessions.sql`, idempotent;
   sessions older than 7 days are pruned), so buttons keep
-  working across restarts; the Sheets rollback keeps sessions
-  in process memory. Buttons carry only
+  working across restarts (an in-process cache covers deploy
+  ahead of the migration). Buttons carry only
   `fc:<session>:<index>:<revealed>:<action>`; no webhook
   re-registration is needed (`callback_query` already allowed).
 - **Chat actions**: `typing` before Gemini work,
@@ -623,9 +599,8 @@ breaks the exercise, conversation or correction flow.
   `db/migrations/0009_pinned_progress.sql`, idempotent; apply
   as `ADMIN` before deploying — deploying first just sends
   the card unpinned until applied) and pins it; a card the
-  user deleted is recreated. The Sheets rollback has no
-  per-user storage for the id, so the card is sent unpinned
-  and edited via an in-process cache.
+  user deleted is recreated. Deploying ahead of the migration
+  sends the card unpinned, edited via an in-process cache.
 - **Deep links**: `/start` payloads are validated against
   Telegram's start-parameter rules (`A-Z a-z 0-9 _ -`, max 64
   chars) and routed after registration/welcome:
@@ -665,8 +640,7 @@ value reaches admin may use it. Roles live in the DB
 `admin` = 9999; `users.role_code` references it and new
 registrations default to `user`. Authorization compares
 numeric values (`role_value >= 9999`), denial is silent, and
-a DB error denies (fail closed). The Sheets rollback has no
-roles (value 0), so `/logs` is disabled there. Log text is
+a DB error denies (fail closed). Log text is
 still redacted (bot token, webhook secret, API keys,
 passwords and similar patterns are masked) before sending, a
 per-chat 10-second cooldown and a cap of 2 concurrent

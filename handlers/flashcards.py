@@ -20,8 +20,8 @@ command. No spoiler tags are ever sent to Telegram.
 
 The card set is a session: stored in the DB
 (``flashcard_sessions``, migration 0013) when the backend
-supports it, with an in-process cache as fallback (Sheets
-rollback / deploy ahead of the migration). Buttons carry only
+supports it, with an in-process cache as fallback (deploy
+ahead of the migration / DB write failure). Buttons carry only
 ``fc:<session>:<index>:<revealed>:<action>`` in callback_data.
 """
 import html
@@ -150,7 +150,7 @@ def create_session(storage, chat_id, cards: list[dict]) -> str:
 
     DB first (survives restarts); the in-process cache always
     holds a copy so taps keep working if the DB write failed
-    or the backend has no session store (Sheets rollback).
+    or the DB store is unavailable.
     """
     session_id = uuid.uuid4().hex[:16]
     try:

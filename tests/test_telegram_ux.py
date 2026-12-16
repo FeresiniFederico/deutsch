@@ -252,7 +252,7 @@ class TestProgressCard(unittest.TestCase):
         self.assertTrue(ux.update_progress_card(bot, storage, 1))
         bot.send_message.assert_not_called()
 
-    def test_sheets_fallback_unpinned(self):
+    def test_no_pinned_support_unpinned(self):
         bot = MagicMock()
         bot.send_message.return_value.message_id = 7
         storage = _FakeStorage()

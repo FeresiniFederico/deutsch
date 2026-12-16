@@ -1,84 +1,47 @@
 """
 Storage interface for the German learning bot.
 
-This module defines the contract that every storage backend must
-implement, independently of where the data actually lives.
+The sole implementation is
+``services.oracle_storage.OracleStorage`` (Oracle Autonomous
+Database, multi-user, one row per chat_id), created by
+``services.create_storage()``. Callers only ever talk to this
+interface, never to the concrete backend. The non-abstract
+defaults below exist for test doubles and deploy-ahead-of-
+migration degradation, not for a second backend.
 
-Implementations:
+What is stored (all per chat_id):
 
-- ``services.oracle_storage.OracleStorage`` — Oracle Autonomous
-  Database, multi-user (one row per chat_id). This is the default
-  (``STORAGE_BACKEND=oracle``).
-- ``services.sheets.SheetsService`` (alias
-  ``GoogleSheetsStorage``) — Google Sheets, single-learner. Kept
-  as the rollback: ``STORAGE_BACKEND=sheets``.
-
-Select the backend in ``services.create_storage()``; callers only
-ever talk to this interface, never to a concrete backend.
-
-What is stored
----------------
-All state is per chat where the backend supports it (``chat_id``
-parameter; the Sheets cells are single-learner globals and ignore
-it):
-
-- **User**: registration/tier/status per chat_id. A new chat is
-  registered as ``free`` on ``/start`` (``ensure_user``).
+- **User**: registration/tier/status. A new chat is registered
+  as ``free`` on ``/start`` (``ensure_user``).
 - **Context**: learning context, only word lists as single
-  strings. Oracle: one common word list per CEFR level
+  strings: one common word list per CEFR level
   (``context_levels.context_text``) plus the user's personal
   word-list blob (``users.personal_context``, full, no cap),
-  merged at read time; no row per word. Sheets: block from
-  cell A10 downwards.
-- **Exercise**: current daily exercise. Oracle: latest
-  per-user exercise. Sheets: cell Z10.
-- **Streak**: current/maximum consecutive-day streak. Oracle:
-  users row. Sheets: JSON in cell E10.
-- **Last run date**: YYYY-MM-DD of the last daily exercise run.
-  Oracle: users row. Sheets: cell F10.
-- **Conversation status / history**: Oracle: users.status +
-  session messages (last 7). Sheets: cells K10 / J10.
-- **Level**: CEFR level code (``users.level_code``) used to
-  frame AI prompts as certificate-exam preparation for that
-  level. Sheets has no per-user level: DEFAULT_LEVEL.
+  merged at read time; no row per word.
+- **Exercise**: latest per-user current exercise.
+- **Streak / last run date**: users row.
+- **Conversation status / history**: users.status + session
+  messages (last 7).
+- **Level**: CEFR level code (``users.level_code``, fallback
+  A1) framing AI prompts as certificate-exam preparation.
 - **Role**: numeric authorization value from the DB ``roles``
   table (``user`` = 100, ``admin`` = 9999; migration 0008).
-  Sheets has no roles and returns 0, so admin-only features
-  such as ``/logs`` stay disabled in the rollback.
-- **Word of the day**: last word sent + date, so the morning
-  word does not repeat on consecutive days.
-- **Daily pre-generation** (Oracle only): word + exercise
-  generated ahead of the morning send (04:00) and stored per
-  user/day in ``daily_pregenerated``; see
-  ``services/daily_pregen.py``. Backends without it (Sheets)
-  keep the interface defaults below and the bot keeps the
-  single-chat morning task.
-- **Pinned progress card** (Oracle only): Telegram message id
-  of the progress card edited in place
-  (``users.pinned_progress_message_id``, migration 0009).
-  Sheets keeps the defaults: card sent unpinned.
-- **Admin chat ids**: chats whose DB role reaches admin, for
-  the per-chat Telegram command-menu scope. Sheets: none.
-- **Word-of-the-day pool** (Oracle only, migration 0011): 20
-  shared, level-independent words generated once at midnight
-  (``word_of_day_pool``); each user walks it with
-  ``users.word_of_day_index`` (1..20, wrapping). Sheets keeps
-  on-demand generation.
-- **Flashcard sessions** (Oracle only, migration 0013):
-  structured card sets (``flashcard_sessions.cards_json``)
-  rendered one card at a time with show/hide buttons.
-- **Daily send claims** (Oracle only, migration 0014):
-  ``sent_daily`` one row per user; a 30-minute sweeper on
-  every instance atomically claims eligible rows (status
-  null or stale ``processing`` lease, last_sent null or
-  >23h old, failed_count < 30) so two instances never send
+- **Word of the day**: last word sent + date; plus the shared
+  20-word midnight pool (migration 0011, claim row 0016) each
+  user walks with ``users.word_of_day_index``.
+- **Always-ready next exercise/text** (migrations 0010/0011):
+  one stored row per user, replenished async after
+  reply/consumption; legacy ``daily_pregenerated`` rows are
+  still honoured once as a transition fallback.
+- **Pinned progress card** (migration 0009), **audio file_id
+  cache** (0012), **flashcard sessions** (0013).
+- **Daily send claims** (migration 0014): ``sent_daily`` one
+  row per user; a 30-minute sweeper on every instance
+  atomically claims eligible rows so two instances never send
   the same user twice. ``last_sent_at`` is anchored to the
-  scheduled morning time of the send day, not the actual
-  (possibly late) success time. Sheets keeps the single-chat
-  07:00 task.
-- **Always-ready next text** (Oracle only, migration 0011):
-  one stored ``text`` reading per user (``next_text``),
-  replenished async after consumption, like next_exercise.
+  scheduled morning time of the send day.
+- **Webhook dedupe** (migration 0015): ``processed_updates``
+  one row per Telegram update_id.
 """
 
 from abc import ABC, abstractmethod
@@ -106,14 +69,14 @@ class StorageService(ABC):
     """Interface for reading and writing the bot's stored data."""
 
     # -- User registration / tier -------------------------------------
-    # Non-abstract defaults keep single-learner backends (Sheets)
-    # working unchanged: no registration, everyone free.
+    # Non-abstract defaults for test doubles: no registration,
+    # everyone free. OracleStorage overrides all of these.
 
     def ensure_user(self, chat_id, username=None, first_name=None) -> bool:
         """Registers ``chat_id`` as a free user if new.
 
         Idempotent: existing users keep tier/status. Returns True
-        when a new user was created. Default: no-op (Sheets).
+        when a new user was created. Default: no-op.
         """
         return False
 
@@ -126,7 +89,7 @@ class StorageService(ABC):
 
         Oracle joins ``users.role_code`` to ``roles.role_value``
         (user=100, admin=9999). Default 0: backends without
-        roles (Sheets rollback) authorize nobody as admin.
+        roles authorize nobody as admin.
         """
         return 0
 
@@ -137,14 +100,14 @@ class StorageService(ABC):
     def list_admin_chat_ids(self) -> list[int]:
         """Chat ids whose role value reaches admin (menu scope).
 
-        Default: none (Sheets has no roles). Display only --
+        Default: none. Display only --
         authorization always re-checks the role in handlers.
         """
         return []
 
     # -- Pinned progress card ----------------------------------------
     # Non-abstract defaults: backends without per-user storage
-    # for the card id (Sheets rollback) send the card unpinned.
+    # for the card id send the card unpinned.
 
     supports_pinned_progress: bool = False
 
@@ -159,9 +122,7 @@ class StorageService(ABC):
     def get_user_level(self, chat_id=None) -> str:
         """CEFR level code for ``chat_id`` (prompt framing).
 
-        Oracle reads ``users.level_code`` (fallback A1). Default
-        A1 for backends without a level; Sheets overrides with
-        the configurable DEFAULT_LEVEL (default A1).
+        Reads ``users.level_code`` (fallback A1).
         """
         return "A1"
 
@@ -189,10 +150,8 @@ class StorageService(ABC):
         return None
 
     # -- Daily pre-generation -----------------------------------------
-    # Non-abstract defaults: backends without pre-generation
-    # (Sheets rollback) report supports_pregeneration=False and
-    # every method is a no-op, so the bot keeps its current
-    # single-chat morning behaviour unchanged.
+    # Legacy daily_pregenerated rows (old 04:00 job) are still
+    # read once as a transition fallback.
 
     supports_pregeneration: bool = False
 
@@ -203,7 +162,7 @@ class StorageService(ABC):
 
         Returns up to ``limit`` ids greater than
         ``after_chat_id`` (from the start when None), ascending.
-        Blocked users are excluded. Default: nobody (Sheets).
+        Blocked users are excluded. Default: nobody.
         """
         return []
 
@@ -213,7 +172,7 @@ class StorageService(ABC):
         Dict keys: chat_id, date, exercise_text, pending_context
         (Friday context update, applied at send time), word,
         word_message, status ("ready" / "sent" / "failed"),
-        error_message. Default: None (Sheets).
+        error_message. Default: None.
         """
         return None
 
@@ -227,7 +186,7 @@ class StorageService(ABC):
 
         Upsert: overwrites a missing/failed/ready row but must
         never overwrite a row already marked sent. Default:
-        no-op (Sheets).
+        no-op.
         """
         return None
 
@@ -243,13 +202,13 @@ class StorageService(ABC):
         Creates the row when generation failed before anything
         could be saved, so the morning send can see the failure
         and retry on the fly. Never overwrites a sent row.
-        Default: no-op (Sheets).
+        Default: no-op.
         """
         return None
 
     # -- Always-ready next exercise (migration 0010) -------------
     # One stored next exercise per user, generated async after
-    # a reply/consumption. Defaults: unsupported (Sheets).
+    # a reply/consumption.
 
     def get_next_exercise(self, chat_id) -> dict | None:
         """Stored next exercise {exercise_text, pending_context,
@@ -276,8 +235,7 @@ class StorageService(ABC):
     # sent_daily: one claim row per user. The sweeper (every
     # 30 min, every instance) claims eligible rows atomically;
     # success is judged on the exercise only (word is
-    # best-effort). Defaults: unsupported (Sheets keeps the
-    # single-chat morning task).
+    # best-effort).
 
     supports_sent_daily: bool = False
 
@@ -311,8 +269,7 @@ class StorageService(ABC):
     # -- Webhook dedupe (migration 0015) --------------------------
     # processed_updates: one row per Telegram update_id, inserted
     # atomically before processing so a retry landing on another
-    # instance is dropped. Defaults: unsupported (Sheets keeps
-    # the in-memory guard only).
+    # instance is dropped.
 
     supports_processed_updates: bool = False
 
@@ -333,7 +290,7 @@ class StorageService(ABC):
     # -- Word-of-the-day pool (migration 0011) --------------------
     # 20 shared words generated once at midnight; each user has
     # an index 1..20 that increments per ask and wraps. Defaults:
-    # unsupported (Sheets generates on demand as before).
+    # unsupported (single-word generation fallback).
 
     supports_word_pool: bool = False
 
@@ -346,8 +303,8 @@ class StorageService(ABC):
         """Atomically claims today's pool generation (0016).
 
         True when this instance may generate, False when another
-        instance holds a fresh claim. Default True (Sheets has
-        no pool at all; ensure_word_pool returns before this).
+        instance holds a fresh claim. Default True (test
+        doubles without a pool never reach this).
         """
         return True
 
@@ -364,7 +321,7 @@ class StorageService(ABC):
 
     # -- Always-ready next text (migration 0011) ------------------
     # One stored reading text per user, generated async after
-    # consumption. Defaults: unsupported (Sheets).
+    # consumption.
 
     supports_next_text: bool = False
 
@@ -389,8 +346,8 @@ class StorageService(ABC):
     # Telegram stores the uploaded audio; we keep only its
     # file_id + the hash of the exercise it belongs to (+ caption
     # so a resend looks identical). Default: in-process cache
-    # (Sheets rollback / deploy ahead of migration). Oracle
-    # overrides with users-row columns.
+    # (deploy ahead of migration 0012); OracleStorage overrides
+    # with users-row columns.
 
     def _audio_cache_store(self) -> dict:
         store = self.__dict__.get("_audio_cache")
@@ -417,8 +374,7 @@ class StorageService(ABC):
         self._audio_cache_store().pop(str(chat_id), None)
     # -- Flashcard sessions (migration 0013) -----------------------
     # One card set per session; buttons carry only the session
-    # id, so sets survive restarts. Defaults: unsupported
-    # (Sheets keeps sessions in process memory).
+    # id, so sets survive restarts.
 
     supports_flashcard_sessions: bool = False
 
@@ -438,9 +394,8 @@ class StorageService(ABC):
     def get_context(self, chat_id=None) -> str:
         """Returns the learning context for ``chat_id``.
 
-        Oracle: common level word list + personal word-list
-        blob (never empty: built-in fallback word list).
-        Sheets: first context cell (A10), stripped.
+        Common level word list + personal word-list blob
+        (never empty: built-in fallback word list).
         """
 
     @abstractmethod
@@ -451,8 +406,7 @@ class StorageService(ABC):
     def update_context(self, text: str, chat_id=None) -> None:
         """Adds ``text`` as a new context entry.
 
-        Oracle: appends to the user's personal word-list blob.
-        Sheets: appends into the first empty cell from A10.
+        Appends to the user's personal word-list blob.
         """
 
     @abstractmethod

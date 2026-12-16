@@ -3,7 +3,6 @@ Main entry point for the German Learning Telegram Bot.
 """
 import json
 import socket
-import time
 import threading
 import logging
 from dataclasses import dataclass
@@ -44,14 +43,12 @@ from services.telegram_ux import (
 )
 
 # Service instances
-# Storage goes through the StorageService interface: Oracle
-# Autonomous Database by default (STORAGE_BACKEND=oracle,
-# multi-user), Google Sheets with STORAGE_BACKEND=sheets (the
-# rollback). If Oracle is selected but not configured on the
-# server, create_default_storage logs critically and falls back
-# to Sheets so a deploy cannot take the bot down. The access
-# service follows the actual storage: DB tiers with Oracle,
-# everyone-free with Sheets. Both share one connection pool.
+# Storage is Oracle Autonomous Database only (multi-user), via
+# the StorageService interface. Missing Oracle configuration
+# raises StorageConfigError here at import: the process exits,
+# systemd restarts it, /healthz stays down -- fail closed,
+# never serve stale state from a fallback backend. Access
+# tiers come from the DB; both share one connection pool.
 storage_service = create_default_storage()
 access_service = create_default_access_service(storage_service)
 # Payment goes through the PaymentService interface; by default this
@@ -92,30 +89,6 @@ class DailyContent:
     level: str | None = None
 
 
-def _supports_pregeneration() -> bool:
-    """True only for a backend that really supports it (Oracle).
-
-    Identity check, not truthiness: test doubles and older
-    storage objects must not accidentally opt in.
-    """
-    return getattr(
-        storage_service, "supports_pregeneration", False,
-    ) is True
-
-
-
-def _supports_sent_daily() -> bool:
-    return getattr(
-        storage_service, "supports_sent_daily", False,
-    ) is True
-
-
-def _supports_processed_updates() -> bool:
-    return getattr(
-        storage_service, "supports_processed_updates", False,
-    ) is True
-
-
 def generate_daily_content(
     chat_id,
     *,
@@ -134,7 +107,7 @@ def generate_daily_content(
     blocks the exercise (the content simply has no word).
     """
     # Learning context for this chat (Oracle: common level word
-    # list + personal word-list blob; Sheets: A10).
+    # list + personal word-list blob).
     context_text = storage_service.get_context(chat_id)
     if not context_text or not str(context_text).strip():
         raise EmptyLearningContextError(
@@ -143,7 +116,7 @@ def generate_daily_content(
 
     # The prompt is framed as certificate-exam preparation for
     # the user's level from the DB (users.level_code, fallback
-    # A1; Sheets uses DEFAULT_LEVEL). The teacher sentence is
+    # A1). The teacher sentence is
     # added at prompt assembly, never stored in the word-list
     # context.
     try:
@@ -303,13 +276,10 @@ def _generate_and_store_next(chat_id) -> None:
 def ensure_next_exercise_async(chat_id) -> bool:
     """Kicks async next-exercise generation; True if started.
 
-    No-op on the Sheets rollback (no DB slot) and when a
-    generation for this chat is already in flight. Never
-    blocks or raises into the caller (correction reply,
+    No-op when a generation for this chat is already in
+    flight. Never blocks or raises into the caller (correction reply,
     morning send, ancora).
     """
-    if not _supports_pregeneration():
-        return False
     with _next_gen_lock:
         if chat_id in _next_gen_inflight:
             return False
@@ -439,8 +409,7 @@ def send_daily_content(
     if content.pending_context:
         # Friday context update, applied now that the exercise
         # is actually in front of the user. Oracle: appends to
-        # the user's personal word-list blob; Sheets: appends
-        # below A10.
+        # the user's personal word-list blob.
         try:
             storage_service.update_context(
                 content.pending_context, chat_id,
@@ -511,99 +480,6 @@ def _notify_empty_context(chat_id) -> None:
         logger.error(
             "Failed to send empty-context notice: %s", tg_err,
         )
-
-
-def _run_single_morning_task(target_chat_id, is_auto: bool) -> None:
-    """Daily exercise for one chat, with the retry loop.
-
-    This is the manual "ancora" path (is_auto=False: fresh
-    generation, no word of the day, no Friday update, no
-    payment prompt, conversation untouched) and the Sheets
-    rollback's automatic path (is_auto=True, single configured
-    chat). The Oracle automatic run fans out instead:
-    run_morning_send_all.
-    """
-    max_retries = settings.morning_task_max_retries
-    retry_delay = settings.morning_task_retry_delay_seconds
-
-    for attempt in range(1, max_retries + 1):
-        try:
-            logger.info(
-                "Starting morning task for chat %s "
-                "(Attempt %d/%d)...",
-                target_chat_id, attempt, max_retries,
-            )
-            now = datetime.now(settings.timezone)
-            today_str = now.strftime("%Y-%m-%d")
-            content = generate_daily_content(
-                target_chat_id,
-                today_str=today_str,
-                is_friday=(now.weekday() == 4) and is_auto,
-                include_word=is_auto,
-            )
-            send_daily_content(
-                target_chat_id, content,
-                today_str=today_str, is_auto=is_auto,
-            )
-            logger.info("Morning task completed successfully.")
-            return
-        except EmptyLearningContextError:
-            # Never fail silently. For a manual "ancora" do not
-            # mark today as done, so fixing the context and
-            # retrying works. The automatic run marks today
-            # done after notifying, to avoid repeating the
-            # alert on every restart catch-up. (Oracle
-            # get_context already falls back to a built-in word
-            # list, so this mainly guards the Sheets backend.)
-            logger.warning(
-                "Learning context for chat %s is empty; "
-                "cannot generate exercise.", target_chat_id,
-            )
-            _notify_empty_context(target_chat_id)
-            if is_auto:
-                try:
-                    save_last_run_date(
-                        storage_service,
-                        datetime.now(settings.timezone).strftime(
-                            "%Y-%m-%d",
-                        ),
-                        chat_id=target_chat_id,
-                    )
-                except Exception as e:
-                    logger.error(
-                        "Could not save last run date for chat "
-                        "%s: %s", target_chat_id, e,
-                    )
-            return
-        except Exception as e:
-            err_msg = str(e)
-            logger.error(
-                "Morning task attempt %d failed: %s", attempt, err_msg,
-            )
-            if attempt < max_retries:
-                logger.info("Retrying in %d seconds...", retry_delay)
-                time.sleep(retry_delay)
-            else:
-                logger.critical(
-                    "All %d morning task attempts failed. "
-                    "Sending alert to Telegram.", max_retries,
-                )
-                try:
-                    alert_msg = (
-                        "❌ **ERRORE CRITICO Task Mattutino**\n\n"
-                        f"Il task delle "
-                        f"{format_time_of_day(settings.morning_time)} "
-                        f"è fallito dopo {max_retries} tentativi "
-                        "consecutivi.\n\n"
-                        f"**Errore:**\n`{err_msg}`"
-                    )
-                    bot.send_message(target_chat_id, alert_msg)
-                except Exception as tg_err:
-                    logger.error(
-                        "Failed to send error notification on "
-                        "Telegram: %s", tg_err,
-                    )
-
 
 
 def _is_telegram_403(error) -> bool:
@@ -877,8 +753,8 @@ def run_morning_send_all(
     return run_sent_daily_sweeper(now=now)
 
 
-def _run_ancora_oracle(chat_id) -> None:
-    """Manual "ancora" on Oracle: ready exercise, else fallback.
+def _run_ancora(chat_id) -> None:
+    """Manual "ancora": ready exercise, else fallback.
 
     Consumes the stored next exercise instantly when present;
     otherwise generates synchronously (new user, failed async
@@ -939,48 +815,22 @@ def _run_ancora_oracle(chat_id) -> None:
 def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True):
     """Daily morning exercise entry point.
 
-    - Manual "ancora" (explicit chat_id, is_auto=False):
-      Oracle serves the stored next exercise (fallback:
-      synchronous generation) and queues the following one;
-      Sheets keeps fresh generation.
-    - Automatic, no chat_id, Oracle: fan out over every
-      eligible user. Returns the send stats.
-    - Automatic, Sheets rollback: single-chat task.
+    - Automatic, no chat_id: the sent_daily sweeper claims and
+      sends every eligible user. Returns the send stats.
+    - Manual "ancora" (explicit chat_id, is_auto=False): serve
+      the stored next exercise (fallback: synchronous
+      generation) and queue the following one.
     """
-    if is_auto and chat_id is None and _supports_pregeneration():
+    if is_auto and chat_id is None:
         return run_morning_send_all()
-    if not is_auto and chat_id is not None \
-            and _supports_pregeneration():
-        _run_ancora_oracle(chat_id)
+    if is_auto:
+        now = datetime.now(settings.timezone)
+        _send_one_morning_user(
+            chat_id, now.strftime("%Y-%m-%d"),
+            is_friday=(now.weekday() == 4), catch_up=False,
+        )
         return None
-    target_chat_id = (
-        chat_id if chat_id is not None else settings.telegram_chat_id
-    )
-    _run_single_morning_task(target_chat_id, is_auto)
-    return None
-
-
-def decide_startup_catch_up(
-    now: datetime,
-    last_run: str | None,
-    *,
-    supports_pregeneration: bool = False,
-    pregen_enabled: bool = False,
-) -> str | None:
-    """What a restart should catch up on: "send" or None.
-
-    At/after MORNING_TIME with today's run not recorded:
-    catch up the morning send (per-user idempotency inside
-    prevents duplicates). No 04:00 pre-generation anymore:
-    the next exercise is generated async after each reply /
-    consumption, with synchronous fallback at send time.
-    Extra kwargs kept for call-site compatibility.
-    """
-    today_str = now.strftime("%Y-%m-%d")
-    minutes = now.hour * 60 + now.minute
-    morning = settings.morning_time[0] * 60 + settings.morning_time[1]
-    if minutes >= morning:
-        return "send" if last_run != today_str else None
+    _run_ancora(chat_id)
     return None
 
 
@@ -1006,10 +856,8 @@ def run_processed_updates_cleanup() -> int:
     Telegram retries deliveries for hours, not days, so a week
     of update_ids is far more than dedupe needs. Best-effort:
     failure is logged and retried tomorrow; rows piling up for
-    a day is harmless. No-op without DB dedupe (Sheets).
+    a day is harmless.
     """
-    if not _supports_processed_updates():
-        return 0
     try:
         deleted = storage_service.cleanup_processed_updates(days=7)
     except Exception:
@@ -1026,15 +874,14 @@ def run_processed_updates_cleanup() -> int:
 
 
 def schedule_daily_jobs(scheduler) -> None:
-    """Registers midnight word pool + daily send scheduling.
+    """Registers midnight word pool + sent_daily sweeper.
 
-    Oracle: the sent_daily sweeper every 30 minutes (every
-    instance; atomic claims prevent duplicates). It only
-    sends at/after MORNING_TIME to eligible rows, so the
-    48 daily runs are one cheap claim query when nobody is
-    due. Sheets rollback: the single-chat 07:00 cron task,
-    unchanged. max_instances/coalesce keep a slow run from
-    overlapping itself in this process.
+    The sweeper runs every 30 minutes on every instance;
+    atomic sent_daily claims prevent duplicates. It only
+    sends at/after MORNING_TIME to eligible rows, so the 48
+    daily runs are one cheap claim query when nobody is due.
+    max_instances/coalesce keep a slow run from overlapping
+    itself in this process.
     """
     tz_name = getattr(settings.timezone, "key", str(settings.timezone))
     scheduler.add_job(
@@ -1043,38 +890,23 @@ def schedule_daily_jobs(scheduler) -> None:
         id="word_pool_midnight", replace_existing=True,
         max_instances=1, coalesce=True,
     )
-    if _supports_processed_updates():
-        scheduler.add_job(
-            run_processed_updates_cleanup, "cron",
-            hour=3, minute=30,
-            id="processed_updates_cleanup", replace_existing=True,
-            max_instances=1, coalesce=True,
-        )
-    if _supports_sent_daily():
-        scheduler.add_job(
-            run_sent_daily_sweeper, "interval",
-            minutes=30,
-            id="sent_daily_sweeper", replace_existing=True,
-            max_instances=1, coalesce=True,
-        )
-        logger.info(
-            "Daily jobs scheduled: word pool at 00:00, "
-            "sent_daily sweeper every 30 min (sends from %s %s).",
-            format_time_of_day(settings.morning_time), tz_name,
-        )
-    else:
-        hour, minute = settings.morning_time
-        scheduler.add_job(
-            run_morning_task, "cron",
-            hour=hour, minute=minute,
-            id="daily_morning_send", replace_existing=True,
-            max_instances=1, coalesce=True,
-        )
-        logger.info(
-            "Daily jobs scheduled: word pool at 00:00, morning "
-            "send at %s %s.",
-            format_time_of_day(settings.morning_time), tz_name,
-        )
+    scheduler.add_job(
+        run_processed_updates_cleanup, "cron",
+        hour=3, minute=30,
+        id="processed_updates_cleanup", replace_existing=True,
+        max_instances=1, coalesce=True,
+    )
+    scheduler.add_job(
+        run_sent_daily_sweeper, "interval",
+        minutes=30,
+        id="sent_daily_sweeper", replace_existing=True,
+        max_instances=1, coalesce=True,
+    )
+    logger.info(
+        "Daily jobs scheduled: word pool at 00:00, "
+        "sent_daily sweeper every 30 min (sends from %s %s).",
+        format_time_of_day(settings.morning_time), tz_name,
+    )
 
 
 def dispatch_webhook_update(update: dict) -> None:
@@ -1178,20 +1010,16 @@ def main() -> None:
             "endpoint will reject all updates with 503 until it "
             "is configured and the bot is restarted."
         )
-    # Dedupe: with Oracle, update_ids are inserted into
-    # processed_updates before processing, so a Telegram retry
-    # landing on the other instance is dropped too (in-memory
-    # guard in front for same-instance retries; DB failure
-    # falls back to in-memory only, logged critically). Sheets
-    # rollback keeps the in-memory guard alone.
+    # Dedupe: update_ids are inserted into processed_updates
+    # before processing, so a Telegram retry landing on the
+    # other instance is dropped too (in-memory guard in front
+    # for same-instance retries; DB failure falls back to
+    # in-memory only, logged critically).
     webhook = TelegramWebhook(
         secret=settings.telegram_webhook_secret,
         dispatch=dispatch_webhook_update,
-        guard=(
-            DatabaseDuplicateGuard(
-                storage_service.record_update_if_new
-            )
-            if _supports_processed_updates() else None
+        guard=DatabaseDuplicateGuard(
+            storage_service.record_update_if_new
         ),
         # Per-chat bucket limiter after dedupe, before dispatch:
         # double-tap ancora / stuck clients are silently dropped
@@ -1232,46 +1060,28 @@ def main() -> None:
             storage_service, chat_id=settings.telegram_chat_id or None
         )
     except Exception:
-        # Configured-but-unreachable storage must not prevent the
+        # Configured-but-unreachable DB must not prevent the
         # webhook/website from starting; errors surface here and
-        # on each use, rollback is STORAGE_BACKEND=sheets.
+        # on each use, and the sweeper retries every 30 min.
         logger.exception(
             "Could not read last run date at startup; continuing. "
-            "Check storage configuration (rollback: "
-            "STORAGE_BACKEND=sheets and restart)."
+            "Check Oracle configuration / DB availability."
         )
         last_run = today
 
     logger.info("Last recorded run: %s (Today: %s)", last_run, today)
 
-    # Startup: Oracle runs one sweeper pass immediately (it
-    # sends only eligible rows at/after MORNING_TIME, so a
-    # restart at any hour is safe and duplicates impossible).
-    # Sheets rollback keeps the catch-up decision for its
-    # single-chat task.
-    if _supports_sent_daily():
-        threading.Thread(
-            target=run_sent_daily_sweeper, daemon=True,
-            name="sent-daily-startup",
-        ).start()
-    else:
-        catch_up = decide_startup_catch_up(now, last_run)
-        if catch_up == "send":
-            logger.info(
-                "Morning send time %s has passed and today's run "
-                "was not recorded. Triggering catch-up send...",
-                format_time_of_day(settings.morning_time),
-            )
-            threading.Thread(target=run_morning_task, daemon=True).start()
-        else:
-            logger.info(
-                "No startup catch-up needed; scheduler will "
-                "trigger the daily jobs.",
-            )
+    # Startup: one sweeper pass immediately (it sends only
+    # eligible rows at/after MORNING_TIME, so a restart at any
+    # hour is safe and duplicates impossible).
+    threading.Thread(
+        target=run_sent_daily_sweeper, daemon=True,
+        name="sent-daily-startup",
+    ).start()
 
     # Daily jobs: midnight word pool + sent_daily sweeper
-    # every 30 min (Oracle) / 07:00 single-chat task (Sheets).
-    # MORNING_TIME / TIMEZONE env; next exercises are generated
+    # every 30 min. MORNING_TIME / TIMEZONE env; next
+    # exercises are generated
     # async after replies/consumption, not at 04:00.
     scheduler = BackgroundScheduler(timezone=settings.timezone)
     schedule_daily_jobs(scheduler)

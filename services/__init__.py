@@ -6,7 +6,6 @@ from services.access import (
     AccessService,
     AccessTier,
     DbAccessService,
-    DefaultAccessService,
 )
 from services.payment import (
     FakePaymentService,
@@ -14,7 +13,6 @@ from services.payment import (
     PaymentService,
     StripePaymentService,
 )
-from services.sheets import SheetsService, GoogleSheetsStorage
 from services.oracle_storage import OracleStorage
 from services.daily_pregen import iter_user_chunks
 from services.gemini import GeminiService
@@ -26,7 +24,6 @@ __all__ = [
     "AccessService",
     "AccessTier",
     "DbAccessService",
-    "DefaultAccessService",
     "create_access_service",
     "create_default_access_service",
     "FakePaymentService",
@@ -36,10 +33,9 @@ __all__ = [
     "create_default_payment_service",
     "create_payment_service",
     "StorageService",
-    "SheetsService",
-    "GoogleSheetsStorage",
     "OracleStorage",
     "create_storage",
+    "StorageConfigError",
     "create_default_storage",
     "iter_user_chunks",
     "GeminiService",
@@ -84,85 +80,73 @@ def _oracle_config_from_settings() -> dict:
     return config
 
 
-def create_storage(
-    backend: str | None = None,
-    oracle_config: dict | None = None,
-) -> StorageService:
-    """Returns the storage backend selected by ``STORAGE_BACKEND``.
+class StorageConfigError(RuntimeError):
+    """Oracle configuration missing/invalid: fail closed.
 
-    Default is ``oracle`` (multi-user Oracle Autonomous Database).
-    ``STORAGE_BACKEND=sheets`` switches back to Google Sheets —
-    the rollback if something does not work with the DB.
-
-    Safety valve for deploy-before-setup: if Oracle is selected
-    but its configuration (Vault secret OCIDs or the explicit
-    ORACLE_DB_USER / ORACLE_DB_PASSWORD / ORACLE_DB_DSN env
-    values, plus ORACLE_WALLET_DIR) is absent, log critically
-    and fall back to Sheets, so merging/deploying before the
-    server wallet+env are in place cannot take the bot down.
-    Once the configuration is present, Oracle is used and errors
-    surface in the logs; the explicit sheets switch above is the
-    rollback. An unknown backend raises instead of guessing.
+    Raised at startup instead of serving stale/wrong state from
+    a fallback backend (the Google Sheets rollback was removed
+    2026-12-16). The process exits, systemd restarts it, and
+    /healthz stays down until the configuration is fixed -- a
+    loud failure, never a silently degraded bot.
     """
-    from config import settings
 
-    name = (backend if backend is not None else settings.storage_backend)
-    name = str(name).strip().lower()
-    if name == "sheets":
-        logger.info("Storage backend: Google Sheets (STORAGE_BACKEND=sheets).")
-        return SheetsService()
-    if name == "oracle":
-        config = (
-            oracle_config if oracle_config is not None
-            else _oracle_config_from_settings()
-        )
-        missing = [
-            key for key in ("user", "password", "dsn", "wallet_dir")
-            if not str(config.get(key) or "").strip()
-        ]
-        if missing:
-            logger.critical(
-                "STORAGE_BACKEND=oracle but Oracle configuration is "
-                "missing (%s). Falling back to Google Sheets. Set "
-                "the ORACLE_*_SECRET_OCID variables (OCI Vault) or "
-                "ORACLE_DB_USER, ORACLE_DB_PASSWORD, ORACLE_DB_DSN, "
-                "plus ORACLE_WALLET_DIR, on the server and restart "
-                "to use the database.",
-                ", ".join(missing),
-            )
-            return SheetsService()
-        logger.info("Storage backend: Oracle Autonomous Database.")
-        return OracleStorage(**config)
-    raise ValueError(
-        f"Unknown storage backend: {name!r} (expected 'oracle' or 'sheets')"
+
+def create_storage(oracle_config: dict | None = None) -> StorageService:
+    """Returns the Oracle storage backend (the only backend).
+
+    Configuration comes from OCI Vault secret OCIDs and/or the
+    explicit ORACLE_DB_USER / ORACLE_DB_PASSWORD / ORACLE_DB_DSN
+    env values, plus ORACLE_WALLET_DIR. If any required value is
+    missing -- Vault unconfigured/unreachable and no explicit
+    env fallback -- log critically and raise StorageConfigError
+    so the process exits instead of serving wrong state.
+    """
+    config = (
+        oracle_config if oracle_config is not None
+        else _oracle_config_from_settings()
     )
+    missing = [
+        key for key in ("user", "password", "dsn", "wallet_dir")
+        if not str(config.get(key) or "").strip()
+    ]
+    if missing:
+        logger.critical(
+            "Oracle configuration is missing (%s). Refusing to "
+            "start: there is no fallback backend. Set the "
+            "ORACLE_*_SECRET_OCID variables (OCI Vault, and check "
+            "the instance is in the deutsch-bot dynamic group) or "
+            "ORACLE_DB_USER, ORACLE_DB_PASSWORD, ORACLE_DB_DSN, "
+            "plus ORACLE_WALLET_DIR, on the server and restart.",
+            ", ".join(missing),
+        )
+        raise StorageConfigError(
+            "missing Oracle configuration: " + ", ".join(missing)
+        )
+    logger.info("Storage backend: Oracle Autonomous Database.")
+    return OracleStorage(**config)
 
 
 def create_default_storage() -> StorageService:
-    """Returns the configured storage backend (Oracle by default)."""
+    """Returns the Oracle storage backend."""
     return create_storage()
 
 
 def create_access_service(storage: StorageService | None = None) -> AccessService:
-    """Returns the access service matching the storage backend.
+    """Returns DB-backed access (free/paying/blocked per user).
 
-    Oracle storage -> DB-backed tiers (free/paying/blocked from
-    the users row). Sheets (explicit rollback or missing-config
-    fallback) -> every chat free, the original behaviour. Pass
-    the already-created storage so both share one connection
-    pool; without it, storage is created from configuration.
+    Pass the already-created storage so both share one
+    connection pool; without it, storage is created from
+    configuration.
     """
     if storage is None:
         storage = create_storage()
-    if isinstance(storage, OracleStorage):
-        return DbAccessService(storage)
-    return DefaultAccessService()
+    return DbAccessService(storage)
 
 
 def create_default_access_service(
     storage: StorageService | None = None,
 ) -> AccessService:
-    """Returns the access service for the configured backend."""
+    """Returns DB-backed access for the Oracle backend."""
     return create_access_service(storage)
 
 
