@@ -492,6 +492,79 @@ class OracleStorage(StorageService):
                 "0009 applied?): %s", e,
             )
 
+    # -- Audio file_id cache (migration 0012) -----------------------
+    # users.audio_file_id / audio_exercise_hash / audio_caption.
+    # Missing columns (deploy ahead of migration) degrade to the
+    # in-process default cache instead of breaking ``audio``.
+
+    def get_audio_cache(self, chat_id) -> dict | None:
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return None
+        try:
+            row = self._query_one(
+                "SELECT audio_file_id, audio_exercise_hash, "
+                "audio_caption FROM users WHERE chat_id = :chat_id",
+                {"chat_id": cid},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not read audio cache (migration 0012 "
+                "applied?): %s", e,
+            )
+            return super().get_audio_cache(cid)
+        if not row or not row[0]:
+            return None
+        return {
+            "file_id": _text(row[0]),
+            "exercise_hash": _text(row[1]),
+            "caption": _text(row[2]) or None,
+        }
+
+    def set_audio_cache(self, chat_id, file_id: str,
+                        exercise_hash: str,
+                        caption: str | None = None) -> None:
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return
+        try:
+            self.ensure_user(cid)
+            self._write(
+                "UPDATE users SET audio_file_id = :file_id, "
+                "audio_exercise_hash = :exercise_hash, "
+                "audio_caption = :caption, "
+                "updated_at = SYSTIMESTAMP "
+                "WHERE chat_id = :chat_id",
+                {"chat_id": cid, "file_id": file_id,
+                 "exercise_hash": exercise_hash,
+                 "caption": (caption or "")[:1024] or None},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not store audio cache (migration 0012 "
+                "applied?): %s", e,
+            )
+            super().set_audio_cache(cid, file_id, exercise_hash, caption)
+
+    def clear_audio_cache(self, chat_id) -> None:
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return
+        super().clear_audio_cache(cid)
+        try:
+            self._write(
+                "UPDATE users SET audio_file_id = NULL, "
+                "audio_exercise_hash = NULL, audio_caption = NULL, "
+                "updated_at = SYSTIMESTAMP "
+                "WHERE chat_id = :chat_id",
+                {"chat_id": cid},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not clear audio cache (migration 0012 "
+                "applied?): %s", e,
+            )
+
     def _level_for(self, cid: int) -> str:
         row = self._query_one(
             "SELECT level_code FROM users WHERE chat_id = :chat_id",
@@ -1088,6 +1161,10 @@ class OracleStorage(StorageService):
             "VALUES (:chat_id, :custom_content)",
             {"chat_id": cid, "custom_content": text},
         )
+        # New current exercise: cached audio belongs to the old
+        # one. Hash mismatch would already miss, clearing keeps
+        # the row honest.
+        self.clear_audio_cache(cid)
 
     # -- Streak / daily routine ------------------------------------------
 
