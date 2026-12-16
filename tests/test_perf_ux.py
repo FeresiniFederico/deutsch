@@ -46,6 +46,9 @@ class FakePoolStorage:
         return [{"idx": i + 1, **e}
                 for i, e in enumerate(self.pool.get(date_str, []))]
 
+    def claim_word_pool(self, date_str, claimed_by=""):
+        return True
+
     def save_word_pool(self, date_str, entries):
         self.pool[date_str] = list(entries)
 

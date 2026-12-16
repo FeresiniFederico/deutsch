@@ -198,6 +198,14 @@ def _is_unique_violation(exc: Exception) -> bool:
     return "ORA-00001" in str(exc)
 
 
+def _is_missing_table(exc: Exception) -> bool:
+    """True for ORA-00942 (table or view does not exist)."""
+    args = getattr(exc, "args", ())
+    if args and getattr(args[0], "code", None) == 942:
+        return True
+    return "ORA-00942" in str(exc)
+
+
 class OracleStorage(StorageService):
     """StorageService backed by Oracle Autonomous Database."""
 
@@ -317,14 +325,17 @@ class OracleStorage(StorageService):
         finally:
             pool.release(conn)
 
-    def _write(self, sql: str, params: dict) -> None:
+    def _write(self, sql: str, params: dict) -> int:
+        """Executes one write + commit; returns rowcount."""
         pool = self._get_pool()
         conn = pool.acquire()
         try:
             cur = conn.cursor()
             try:
                 cur.execute(sql, params)
+                rowcount = getattr(cur, "rowcount", 0) or 0
                 conn.commit()
+                return rowcount
             except Exception:
                 conn.rollback()
                 raise
@@ -1124,6 +1135,59 @@ class OracleStorage(StorageService):
              "message": _text(r[2])}
             for r in rows
         ]
+
+    def claim_word_pool(self, date_str: str,
+                        claimed_by: str = "") -> bool:
+        """Atomic claim row for today's pool generation (0016).
+
+        INSERT wins; ORA-00001 means another instance owns it.
+        A claim older than 10 minutes (owner crashed before
+        storing the pool) is taken over with a conditional
+        UPDATE pinned to the old claimed_at, so two would-be
+        rescuers cannot both win. Missing table (deploy ahead
+        of migration 0016): log and proceed as before.
+        """
+        params = {
+            "date_str": date_str,
+            "claimed_by": (claimed_by or "")[:64] or None,
+        }
+        try:
+            self._write(
+                "INSERT INTO word_pool_claims "
+                "(pool_date, claimed_at, claimed_by) VALUES "
+                "(TO_DATE(:date_str, 'YYYY-MM-DD'), "
+                "SYSTIMESTAMP, :claimed_by)",
+                params,
+            )
+            return True
+        except Exception as exc:
+            if _is_missing_table(exc):
+                logger.warning(
+                    "word_pool_claims missing (migration 0016 "
+                    "not applied); generating word pool without "
+                    "a claim, as before."
+                )
+                return True
+            if not _is_unique_violation(exc):
+                raise
+        row = self._query_one(
+            "SELECT claimed_at FROM word_pool_claims "
+            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD')",
+            {"date_str": date_str},
+        )
+        if row is None:
+            return False
+        taken = self._write(
+            "UPDATE word_pool_claims "
+            "SET claimed_at = SYSTIMESTAMP, "
+            "claimed_by = :claimed_by "
+            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD') "
+            "AND claimed_at = :old_claimed_at "
+            "AND claimed_at < SYSTIMESTAMP "
+            "- NUMTODSINTERVAL(10, 'MINUTE')",
+            {**params, "old_claimed_at": row[0]},
+        )
+        return taken == 1
 
     def save_word_pool(self, date_str: str,
                        entries: list[dict]) -> None:

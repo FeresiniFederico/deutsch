@@ -328,6 +328,14 @@ Gemini/TTS call; a new exercise clears the cache, and a stale
 `file_id` resend failure regenerates and overwrites. Sheets
 rollback keeps an in-process cache.
 
+**Word-pool claim (migration 0016).** Before generating the
+midnight pool an instance inserts today's row into
+`word_pool_claims`; the duplicate insert on the other
+instance means "already owned, skip", and a claim older than
+10 minutes can be taken over conditionally (owner crashed).
+Deploying ahead of 0016 is safe: the missing table is logged
+and generation proceeds without a claim, as before.
+
 **Migrations:** apply `db/migrations/0010_next_exercise.sql`,
 `db/migrations/0011_word_pool_next_text.sql`,
 `db/migrations/0012_audio_file_id_cache.sql` and
