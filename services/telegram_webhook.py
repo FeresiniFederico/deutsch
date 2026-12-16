@@ -155,10 +155,15 @@ class TelegramWebhook:
         secret: str,
         dispatch: Callable[[dict], None],
         guard: DuplicateUpdateGuard | None = None,
+        rate_limiter=None,
     ) -> None:
         self._secret = secret
         self._dispatch = dispatch
         self._guard = guard if guard is not None else DuplicateUpdateGuard()
+        # Optional per-chat bucket limiter (services/rate_limit.py):
+        # checked after dedupe, before dispatch. None = no limiting
+        # (tests, CLI helpers).
+        self._rate_limiter = rate_limiter
 
     def handle(self, headers: Mapping, body: bytes) -> tuple[int, bytes]:
         """Validates and dispatches one webhook delivery."""
@@ -183,6 +188,13 @@ class TelegramWebhook:
         if isinstance(update_id, int) and self._guard.is_duplicate(update_id):
             logger.info("Duplicate webhook update_id %s ignored.", update_id)
             return 200, b'{"ok":true,"duplicate":true}'
+        if (
+            self._rate_limiter is not None
+            and not self._rate_limiter.allow_update(update)
+        ):
+            # Silent drop (the limiter logged chat_id): answering
+            # 200 stops Telegram retrying a throttled update.
+            return 200, b'{"ok":true,"rate_limited":true}'
         try:
             self._dispatch(update)
         except Exception:

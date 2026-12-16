@@ -29,6 +29,7 @@ from services.telegram_webhook import (
     TelegramWebhook,
 )
 from services.admin_logs import parse_logs_command, try_handle_admin_update
+from services.rate_limit import PerChatRateLimiter
 from services.word_of_day import (
     ensure_word_pool,
     generate_word_message,
@@ -1191,6 +1192,17 @@ def main() -> None:
                 storage_service.record_update_if_new
             )
             if _supports_processed_updates() else None
+        ),
+        # Per-chat bucket limiter after dedupe, before dispatch:
+        # double-tap ancora / stuck clients are silently dropped
+        # (logged), callbacks get their own generous bucket.
+        rate_limiter=PerChatRateLimiter(
+            burst=settings.rate_limit_burst,
+            refill_seconds=settings.rate_limit_refill_seconds,
+            callback_burst=settings.rate_limit_callback_burst,
+            callback_refill_seconds=(
+                settings.rate_limit_callback_refill_seconds
+            ),
         ),
     )
 
