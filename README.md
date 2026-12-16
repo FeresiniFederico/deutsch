@@ -166,8 +166,9 @@ a missing file is ignored.
    the environment or in `/home/ubuntu/bot-gemini/.env` takes
    precedence over the file.
 
-   `ORACLE_POOL_MAX` is optional (default 10, capped at 20 in
-   code; the free-tier database allows 30 sessions), and
+   `ORACLE_POOL_MAX` is optional (default 10, capped at 12 in
+   code so two instances stay under the free-tier database's
+   30-session limit), and
    `ORACLE_DB_SCHEMA` is optional too (default `ADMIN`, the
    schema owning the tables — see step 1). No secret
    values go in the provisioned file or `.env`. For local development without Vault,

@@ -229,8 +229,10 @@ class OracleStorage(StorageService):
         # Schema owning the tables (ORACLE_DB_SCHEMA, non-secret,
         # default ADMIN); see module docstring.
         self._schema = _normalise_schema(schema)
-        # Free-tier ADB allows 30 sessions total; stay well under.
-        self._pool_max = max(1, min(int(pool_max or 10), 20))
+        # Free-tier ADB allows 30 sessions total; cap at 12 so two
+        # instances stay under it (24) even if ORACLE_POOL_MAX is
+        # misconfigured, leaving headroom for admin sessions.
+        self._pool_max = max(1, min(int(pool_max or 10), 12))
         self._default_chat_id = default_chat_id
         self._pool_factory = pool_factory
         self._pool = None
