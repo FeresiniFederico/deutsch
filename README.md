@@ -588,9 +588,16 @@ breaks the exercise, conversation or correction flow.
   messages) because effect ids are opaque client strings;
   set an id you have seen work and a rejected effect still
   falls back to the plain message.
+- **Level change**: the progress card's 🎓 Cambia livello
+  button (or `/livello`) opens an inline CEFR picker
+  (A1–C2, current level marked ✅). Tapping a level updates
+  `users.level_code`, clears the ready next exercise/text
+  (generated at the old level, so the next request
+  regenerates at the new one), confirms in Italian and
+  refreshes the progress card.
 - **Pinned progress card**: level, streak, plan and
   next-action inline buttons (Esercizio / Lezione / Quiz /
-  Conversazione), created on `/start`, refreshed after the
+  Conversazione / Cambia livello), created on `/start`, refreshed after the
   morning exercise, a correction and `streak`, and on demand
   with `/progress`. Oracle persists the card's message id in
   `users.pinned_progress_message_id` (migration
