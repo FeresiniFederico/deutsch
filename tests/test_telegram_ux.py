@@ -357,11 +357,15 @@ class TestWiring(unittest.TestCase):
     def test_lezione_and_progress_commands(self):
         bot, captured, _storage, _trigger = self._handlers()
         with patch("handlers.telegram.send_lesson_card") as lesson, \
+                patch("handlers.telegram.send_progress_status") as status, \
                 patch("handlers.telegram.update_progress_card") as card:
             captured["message"](self._message("/lezione"))
             captured["message"](self._message("/progress"))
         lesson.assert_called_once()
-        card.assert_called_once()
+        # /progress sends a fresh status message; it never
+        # pins or edits the pinned progress card.
+        status.assert_called_once()
+        card.assert_not_called()
 
     def test_start_deep_link_lesson_and_claim(self):
         bot, captured, _storage, _trigger = self._handlers()

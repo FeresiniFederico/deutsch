@@ -30,6 +30,7 @@ from services.telegram_ux import (
     send_lesson_card,
     send_level_picker,
     send_milestone,
+    send_progress_status,
     setup_admin_commands,
     update_progress_card,
 )
@@ -128,7 +129,7 @@ SUPPORTED_INPUTS = (
     ("?", "Mostra questo elenco dei comandi disponibili"),
     ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
     ("lezione", "Lezione di grammatica con quiz deterministico"),
-    ("progress", "Mostra e aggiorna la scheda progressi fissata"),
+    ("progress", "Mostra il tuo stato attuale (livello, streak, piano)"),
     ("livello", "Cambia il tuo livello di tedesco (A1-C2)"),
     ("word", "Una parola tedesca a caso per il tuo livello, con etimologia ed esempi"),
     ("audio", "Genera l'audio dell'esercizio del giorno"),
@@ -852,7 +853,15 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
             in_conversation = False
 
-        if in_conversation:
+        # /livello and /progress are explicit settings/status
+        # commands: they escape conversation mode instead of
+        # being swallowed as conversation replies (which made
+        # /livello appear to display nothing). Other plain words
+        # keep conversation precedence, like "ancora" and "word".
+        settings_command = command_token in (
+            "/livello", "/progress", "/progresso",
+        ) or command in ("livello", "progress", "progresso")
+        if in_conversation and not settings_command:
             label_command = canonical_input(text, in_conversation=True)
             if label_command == "hint":
                 handle_conversation_hint(bot, chat_id, storage)
@@ -905,11 +914,17 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             send_lesson_card(bot, chat_id)
             return
 
-        if command in ("progress", "progresso", "/progress", "/progresso"):
-            update_progress_card(bot, storage, chat_id)
+        # command_token strips any @botname suffix, so
+        # "/livello@BotName" from the command menu matches too.
+        if command in ("progress", "progresso") or command_token in (
+            "/progress", "/progresso",
+        ):
+            # Fresh status message every time; never pin or
+            # edit the pinned card from this command.
+            send_progress_status(bot, storage, chat_id)
             return
 
-        if command in ("livello", "/livello"):
+        if command == "livello" or command_token == "/livello":
             send_level_picker(bot, storage, chat_id)
             return
 
