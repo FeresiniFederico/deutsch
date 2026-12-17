@@ -379,90 +379,138 @@ class TestEditDeleteWizard(WizardTestCase):
         super().setUp()
         self.storage.db["personal"][123] = self.PERSONAL
 
-    def test_edit_replaces_one_line_preserving_others(self):
+    def open_search(self, label):
         pw.start_personal_words(self.bot, self.storage, 123)
-        self.tap("Modifica")
+        self.tap(label)
+        self.assertIn("Scrivi la parola", self.last_text())
+
+    def test_search_matches_regex_case_insensitive_both_sides(self):
+        entries = pw.personal_entries(self.PERSONAL)
+        self.assertEqual(
+            [e["german"] for e in pw.search_entries(entries, "KATZ")],
+            ["die Katze"])
+        self.assertEqual(
+            [e["german"] for e in pw.search_entries(entries, "casa")],
+            ["das Haus"])
+        self.assertEqual(
+            [e["german"] for e in pw.search_entries(entries, "a")],
+            ["der Hund", "die Katze", "das Haus"])
+        # Query is literal, not a user-controlled regex.
+        self.assertEqual(pw.search_entries(entries, "der.*"), [])
+        self.assertEqual(pw.search_entries(entries, ""), [])
+
+    def test_edit_right_then_left_both_changed(self):
+        self.open_search("Modifica")
+        self.type_text("katz")
         self.tap("die Katze")
-        self.assertIn("nuova traduzione", self.last_text())
+        self.assertIn("destra", self.last_text())
         self.type_text("la gatta")
-        self.assertIn("die Katze = la gatta", self.last_text())
-        self.tap("Salva")
+        self.assertIn("sinistra", self.last_text())
+        self.type_text("die Mieze")
+        self.assertIn("Tutto ok", self.last_text())
+        self.assertIn("die Katze = il gatto", self.last_text())
+        self.assertIn("die Mieze = la gatta", self.last_text())
         self.assertEqual(
             self.storage.get_personal_context(123),
             "Parole personali:\n"
             "der Hund = il cane\n"
-            "die Katze = la gatta\n"
+            "die Mieze = la gatta\n"
             "das Haus = la casa")
         self.assertIsNone(self.storage.get_personal_word_wizard(123))
 
-    def test_delete_removes_one_line_after_confirm(self):
-        pw.start_personal_words(self.bot, self.storage, 123)
-        self.tap("Elimina")
+    def test_edit_keep_right_change_left(self):
+        self.open_search("Modifica")
+        self.type_text("hund")
         self.tap("der Hund")
-        self.assertIn("Eliminare", self.last_text())
-        self.assertIn("der Hund = il cane", self.last_text())
-        self.tap("🗑 Elimina")
+        self.tap("Mantieni uguale")
+        self.assertIn("sinistra", self.last_text())
+        self.type_text("der Welpe")
+        self.assertEqual(
+            self.storage.get_personal_context(123),
+            "Parole personali:\n"
+            "der Welpe = il cane\n"
+            "die Katze = il gatto\n"
+            "das Haus = la casa")
+
+    def test_edit_change_right_keep_left(self):
+        self.open_search("Modifica")
+        self.type_text("haus")
+        self.tap("das Haus")
+        self.type_text("la casa grande")
+        self.tap("Mantieni uguale")
+        self.assertIn("Tutto ok", self.last_text())
+        self.assertEqual(
+            self.storage.get_personal_context(123),
+            "Parole personali:\n"
+            "der Hund = il cane\n"
+            "die Katze = il gatto\n"
+            "das Haus = la casa grande")
+
+    def test_edit_keep_both_is_noop_ok(self):
+        self.open_search("Modifica")
+        self.type_text("katze")
+        self.tap("die Katze")
+        self.tap("Mantieni uguale")
+        self.tap("Mantieni uguale")
+        self.assertIn("Tutto ok", self.last_text())
+        self.assertEqual(
+            self.storage.get_personal_context(123), self.PERSONAL)
+
+    def test_delete_direct_no_confirmation(self):
+        self.open_search("Elimina")
+        self.type_text("hund")
+        self.tap("der Hund")
+        self.assertIn("Eliminata", self.last_text())
         self.assertEqual(
             self.storage.get_personal_context(123),
             "Parole personali:\n"
             "die Katze = il gatto\n"
             "das Haus = la casa")
+        self.assertIsNone(self.storage.get_personal_word_wizard(123))
 
-    def test_pagination_eight_per_page(self):
-        self.storage.db["personal"][123] = "\n".join(
-            f"Wort{i} = parola{i}" for i in range(20))
-        pw.start_personal_words(self.bot, self.storage, 123)
-        self.tap("Modifica")
-        selections = [d for _l, d in self.buttons()
-                      if d.startswith("pw:sel:")]
-        self.assertEqual(len(selections), 8)
-        self.assertIn("Pagina 1/3", self.last_text())
-        self.tap("Avanti")
-        self.assertIn("Pagina 2/3", self.last_text())
-        self.assertTrue(any("Wort8" in l for l, _ in self.buttons()))
-        self.tap("Avanti")
-        selections = [d for _l, d in self.buttons()
-                      if d.startswith("pw:sel:")]
-        self.assertEqual(len(selections), 4)
-        self.tap("Indietro")
-        self.assertIn("Pagina 2/3", self.last_text())
-
-    def test_search_filters_by_word_and_translation(self):
-        pw.start_personal_words(self.bot, self.storage, 123)
-        self.tap("Modifica")
-        self.assertTrue(self.type_text("katz"))
-        labels = [label for label, _ in self.buttons()]
-        self.assertTrue(any("die Katze" in l for l in labels))
-        self.assertFalse(any("der Hund" in l for l in labels))
-        # Search again by translation, then clear with Mostra tutte.
-        self.assertTrue(self.type_text("casa"))
-        labels = [label for label, _ in self.buttons()]
-        self.assertTrue(any("das Haus" in l for l in labels))
-        self.tap("Mostra tutte")
-        labels = [label for label, _ in self.buttons()]
-        self.assertTrue(any("der Hund" in l for l in labels))
-
-    def test_search_no_results_is_visible(self):
-        pw.start_personal_words(self.bot, self.storage, 123)
-        self.tap("Elimina")
+    def test_search_no_results_stays_on_search(self):
+        self.open_search("Elimina")
         self.type_text("zzzz")
         self.assertIn("Nessuna parola", self.last_text())
-        self.tap("Mostra tutte")
+        self.assertEqual(
+            self.storage.get_personal_word_wizard(123)["step"],
+            "delete_search")
+        self.type_text("hund")
         self.assertTrue(
             any("der Hund" in l for l, _ in self.buttons()))
 
-    def test_stale_list_button_does_not_select_wrong_word(self):
-        pw.start_personal_words(self.bot, self.storage, 123)
-        self.tap("Modifica")
-        stale = [data for label, data in self.buttons()
-                 if "die Katze" in label][0]
-        self.type_text("haus")  # list now shows only das Haus
-        pw.handle_personal_word_callback(
-            self.bot, _call(stale), self.storage)
-        # Still on the (re-rendered) list, nothing selected.
+    def test_search_too_many_matches_asks_refine(self):
+        self.storage.db["personal"][123] = "\n".join(
+            f"Wort{i} = parola{i}" for i in range(30))
+        self.open_search("Modifica")
+        self.type_text("wort")
+        self.assertIn("troppe", self.last_text())
+        self.assertIn("30", self.last_text())
         self.assertEqual(
             self.storage.get_personal_word_wizard(123)["step"],
-            "edit_list")
+            "edit_search")
+        self.type_text("Wort2")
+        selections = [d for _l, d in self.buttons()
+                      if d.startswith("pw:sel:")]
+        self.assertEqual(len(selections), 11)  # Wort2, Wort20-29
+
+    def test_results_new_search_and_stale_button(self):
+        self.open_search("Modifica")
+        self.type_text("a")
+        stale = [data for label, data in self.buttons()
+                 if "die Katze" in label][0]
+        self.type_text("haus")  # new search from results step
+        self.assertTrue(
+            any("das Haus" in l for l, _ in self.buttons()))
+        pw.handle_personal_word_callback(
+            self.bot, _call(stale), self.storage)
+        self.assertEqual(
+            self.storage.get_personal_word_wizard(123)["step"],
+            "edit_results")
+        self.tap("Nuova ricerca")
+        self.assertEqual(
+            self.storage.get_personal_word_wizard(123)["step"],
+            "edit_search")
 
     def test_empty_list_offers_add(self):
         self.storage.db["personal"][123] = ""
@@ -489,6 +537,24 @@ class TestMultiInstanceAndUnavailable(WizardTestCase):
         self.assertEqual(
             instance_a.get_personal_context(123),
             "der Hund = il cane")
+
+    def test_edit_search_continues_on_other_instance(self):
+        backing = {"personal": {123: "der Hund = il cane\n"
+                                     "die Katze = il gatto"},
+                   "wizard": {}}
+        instance_a = FakeStorage(backing)
+        instance_b = FakeStorage(backing)
+        pw.start_personal_words(self.bot, instance_a, 123)
+        self.tap("Modifica", storage=instance_a)
+        self.assertTrue(self.type_text("katz", instance_a))
+        # Selection + edit steps land on the other instance;
+        # state (incl. matches) comes from the shared DB row.
+        self.tap("die Katze", storage=instance_b)
+        self.assertTrue(self.type_text("la gatta", instance_b))
+        self.tap("Mantieni uguale", storage=instance_a)
+        self.assertEqual(
+            instance_b.get_personal_context(123),
+            "der Hund = il cane\ndie Katze = la gatta")
 
     def test_unavailable_table_visible_and_never_intercepts(self):
         class Unavailable(FakeStorage):
@@ -531,8 +597,10 @@ class _FakeCursor:
             raise RuntimeError(
                 "ORA-00942: table or view does not exist")
         if s.startswith("SELECT STEP, PAYLOAD"):
-            self.rows = [("add_translation",
-                          '{"german": "der Hund"}', 1)]
+            # IS JSON column: oracledb returns it decoded.
+            payload = self.db.get(
+                "payload", {"german": "der Hund"})
+            self.rows = [("add_translation", payload, 1)]
 
 
 class _FakeConn:
@@ -583,6 +651,16 @@ class TestOracleWizard(unittest.TestCase):
         self.assertIn("MERGE INTO PERSONAL_WORD_WIZARD", joined)
         self.assertIn("INTERVAL '30' MINUTE", joined)
         self.assertIn("DELETE FROM PERSONAL_WORD_WIZARD", joined)
+
+    def test_wizard_payload_dict_not_repr(self):
+        # Live bug: payload {"page": 0, "query": ""} arrived as
+        # dict, _text() repr broke json.loads, state read as
+        # None and every tap said "sessione scaduta".
+        db = {"sql": [], "payload": {"query": "katz",
+                                     "matches": [{"german": "x"}]}}
+        state = self._storage(db).get_personal_word_wizard(123)
+        self.assertEqual(state["data"]["query"], "katz")
+        self.assertEqual(state["data"]["matches"][0]["german"], "x")
 
     def test_clear_reports_no_state(self):
         db = {"sql": [], "rowcount": 0}

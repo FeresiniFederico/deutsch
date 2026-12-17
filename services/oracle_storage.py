@@ -190,7 +190,8 @@ def _json_value(value):
 
     python-oracledb >= 2.0 fetches CLOB/VARCHAR2 columns carrying
     an ``IS JSON`` check constraint (lesson_exercises.payload,
-    lesson_attempt_sessions.exercise_ids, migration 0017) already
+    lesson_attempt_sessions.exercise_ids, migration 0017;
+    personal_word_wizard.payload, migration 0018) already
     decoded as dict/list. Stringifying that with _text() produces
     a Python repr (single quotes), which json.loads then rejects
     -- the live "esercizio non è valido" bug. Plain CLOB JSON
@@ -1753,7 +1754,7 @@ class OracleStorage(StorageService):
         if row is None:
             return None
         try:
-            data = json.loads(_text(row[1]))
+            data = _json_value(row[1])
         except (ValueError, TypeError):
             logger.warning(
                 "Corrupt wizard payload for chat %s", cid)
