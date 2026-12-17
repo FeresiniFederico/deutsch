@@ -78,8 +78,10 @@ def _park_missing_chapters(cur, chapters):
     on (level_code, position) regardless of is_published, so a new
     seed chapter reusing a removed placeholder's position collides
     unless the placeholder moves first. Parked chapters get
-    position = -chapter_id: unique per level and never colliding
-    with seed positions, which validation requires to be positive.
+    position = 100000 + chapter_id: unique per level, far above
+    seed positions (10-step gaps), and positive as required by
+    the ck_lch_position CHECK (position > 0) -- a negative park
+    value would violate it.
     """
     keep = {(c["level_code"], c["slug"]) for c in chapters}
     cur.execute(
@@ -90,7 +92,7 @@ def _park_missing_chapters(cur, chapters):
                 "UPDATE lesson_chapters SET is_published = 0, "
                 "position = :parked, updated_at = SYSTIMESTAMP "
                 "WHERE chapter_id = :chapter_id",
-                {"parked": -int(chapter_id),
+                {"parked": 100000 + int(chapter_id),
                  "chapter_id": int(chapter_id)},
             )
 
