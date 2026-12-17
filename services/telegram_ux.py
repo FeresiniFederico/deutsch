@@ -29,13 +29,15 @@ Covered:
   Without per-user storage for it (deploy ahead of migration
   0009) the card is
   sent unpinned and edited via an in-process cache.
-- Deep-link ``/start`` payloads (``lesson_...``, ``ref_...``,
+- Deep-link ``/start`` payloads (``lezioni_...``, ``ref_...``,
   ``claim_...``) validated against Telegram's start-parameter
   alphabet (``A-Z a-z 0-9 _ -``, max 64 chars). A claim payload
   is only recognised, never redeemed here: granting a paid tier
   needs the future payment-claim flow, not a link parameter.
 - Lesson chapters live in handlers/lessons.py (DB-stored,
-  migration 0017); the progress-card Lezione button routes there.
+  migration 0017); the progress-card Lezioni button routes
+  there. The only lessons command is ``/lezioni`` (plain
+  ``lezioni`` too); ``/lesson`` and ``/lezione`` are gone.
 """
 import logging
 import re
@@ -59,8 +61,8 @@ PUBLIC_COMMANDS = (
     ("start", "Registrati e mostra il benvenuto"),
     ("help", "Mostra i comandi disponibili"),
     ("ancora", "Nuovo esercizio subito"),
-    ("lezione", "Capitoli di lezione con esercizi"),
-    ("lesson", "Capitoli di lezione con esercizi"),
+    ("lezioni", "Capitoli di lezione con esercizi"),
+    ("parola", "Aggiungi, modifica o elimina le tue parole personali"),
     ("progress", "La tua scheda progressi"),
     ("livello", "Cambia il tuo livello di tedesco (A1-C2)"),
     ("word", "Una parola tedesca a caso per il tuo livello"),
@@ -168,7 +170,7 @@ def setup_admin_commands(bot, chat_id) -> bool:
 # ------------------------------------------------------------ reply keyboards
 
 HOME_BUTTONS = (
-    ("📚 Lezione", "lezione"),
+    ("📚 Lezioni", "lezioni"),
     ("✏️ Esercizio", "ancora"),
     ("🎧 Audio", "audio"),
     ("💬 Conversazione", "conversation"),
@@ -321,7 +323,7 @@ _START_PAYLOAD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 @dataclass(frozen=True)
 class StartPayload:
-    kind: str  # "lesson" | "ref" | "claim" | "unknown" | "invalid"
+    kind: str  # "lezioni" | "ref" | "claim" | "unknown" | "invalid"
     value: str  # payload after the prefix ("" when none/invalid)
     raw: str
 
@@ -341,7 +343,7 @@ def parse_start_payload(text: str) -> StartPayload | None:
     if not _START_PAYLOAD_RE.match(raw):
         return StartPayload("invalid", "", raw)
     for prefix, kind in (
-        ("lesson_", "lesson"),
+        ("lezioni_", "lezioni"),
         ("ref_", "ref"),
         ("claim_", "claim"),
     ):
@@ -384,7 +386,7 @@ def progress_card_buttons() -> InlineKeyboardMarkup:
             "✏️ Esercizio", callback_data=f"{PROGRESS_CALLBACK_PREFIX}ancora",
         ),
         InlineKeyboardButton(
-            "📚 Lezione", callback_data=f"{PROGRESS_CALLBACK_PREFIX}lezione",
+            "📚 Lezioni", callback_data=f"{PROGRESS_CALLBACK_PREFIX}lezioni",
         ),
     )
     markup.row(

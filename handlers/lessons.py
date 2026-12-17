@@ -1,6 +1,6 @@
 """Lesson chapters with deterministic exercises (migration 0017).
 
-Flow: /lesson lists the chapters of the user's CEFR level as
+Flow: /lezioni lists the chapters of the user's CEFR level as
 buttons (✅ on completed); tapping one opens the lesson content
 with an Exercises button; a run is a server-side attempt session
 over the chapter's stored exercises, corrected deterministically
@@ -35,7 +35,7 @@ UNAVAILABLE_TEXT = (
     "📚 Le lezioni non sono ancora disponibili. "
     "Riprova più tardi!"
 )
-STALE_TEXT = "Sessione scaduta, riapri il capitolo con /lesson."
+STALE_TEXT = "Sessione scaduta, riapri il capitolo con /lezioni."
 
 
 def _markup(rows) -> InlineKeyboardMarkup:
@@ -129,7 +129,7 @@ def open_chapter(bot, storage, chat_id, chapter_id) -> bool:
         return False
     if chapter is None:
         bot.send_message(
-            chat_id, "📚 Capitolo non trovato. Usa /lesson.")
+            chat_id, "📚 Capitolo non trovato. Usa /lezioni.")
         return False
     rows = []
     if chapter.get("exercise_count"):

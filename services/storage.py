@@ -46,12 +46,19 @@ What is stored (all per chat_id):
   deterministic exercises, per-user chapter progress (green
   check on a 100% run) and attempt sessions. All chapters
   open, no unlocking; content editable in DB without deploy.
+- **Personal-words wizard** (migration 0018): one DB-backed
+  wizard state per chat for the ``/parola`` add/edit/delete
+  flow over ``users.personal_context`` (still one string).
 """
 
 from abc import ABC, abstractmethod
 
 class LessonsUnavailableError(RuntimeError):
     """Lesson tables missing (deploy ahead of migration 0017)."""
+
+
+class PersonalWordsUnavailableError(RuntimeError):
+    """Wizard table missing (deploy ahead of migration 0018)."""
 
 
 # Status value stored while a chat is in conversation mode.
@@ -466,6 +473,48 @@ class StorageService(ABC):
     def abandon_lesson_sessions(self, chat_id) -> None:
         """Abandons the chat's active session (level change)."""
         return None
+
+    # -- Personal-words wizard (migration 0018) --------------------
+    # One DB-backed wizard state per chat (multi-instance safe:
+    # a step started on one instance continues on the other).
+    # Defaults raise PersonalWordsUnavailableError so the
+    # handler can show a visible Italian message and never
+    # intercept typed input.
+
+    supports_personal_words: bool = False
+
+    def get_personal_context(self, chat_id) -> str:
+        """The user's personal word-list blob only (no common
+        level list merged in)."""
+        raise PersonalWordsUnavailableError(
+            "personal words not available")
+
+    def set_personal_context(self, chat_id, text: str) -> None:
+        """Replaces the personal word-list blob with ``text``."""
+        raise PersonalWordsUnavailableError(
+            "personal words not available")
+
+    def get_personal_word_wizard(self, chat_id) -> dict | None:
+        """Wizard {step, data, expired} for the chat, or None
+        when there is none. Expired rows are flagged, not
+        hidden, so the handler can tell the user once."""
+        raise PersonalWordsUnavailableError(
+            "personal words not available")
+
+    def set_personal_word_wizard(self, chat_id, step: str,
+                                 data: dict) -> None:
+        """Upserts the chat's one wizard state (expiry refreshed)."""
+        raise PersonalWordsUnavailableError(
+            "personal words not available")
+
+    def clear_personal_word_wizard(self, chat_id) -> bool:
+        """Deletes the wizard state; True when one existed.
+
+        The delete is the atomic claim that stops a double tap
+        on two instances from saving twice.
+        """
+        raise PersonalWordsUnavailableError(
+            "personal words not available")
 
 
     # -- Context -----------------------------------------------------
