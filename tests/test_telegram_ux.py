@@ -11,6 +11,7 @@ from tests.stubs import install_stubs
 
 install_stubs()
 
+import json
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -22,7 +23,10 @@ def _keyboard_labels(markup):
     labels = []
     for row in getattr(markup, "keyboard", []) or []:
         for button in row:
-            labels.append(getattr(button, "text", button))
+            if isinstance(button, dict):
+                labels.append(button.get("text"))
+            else:
+                labels.append(getattr(button, "text", button))
     return labels
 
 
@@ -95,7 +99,13 @@ class TestKeyboards(unittest.TestCase):
             ux.canonical_input("📚 Lezione", in_conversation=True),
         )
 
-    def test_keyboards_carry_labels(self):
+    def test_keyboards_carry_labels_and_serialize(self):
+        # Fake mimics pyTelegramBotAPI: row() converts buttons to
+        # plain dicts, and to_json() is json.dumps of the markup.
+        # Regression: _reply_keyboard used to overwrite
+        # markup.keyboard with raw KeyboardButton objects, so
+        # every reply keyboard raised "KeyboardButton is not
+        # JSON serializable" in production (2026-12-17).
         class FakeButton:
             def __init__(self, text):
                 self.text = text
@@ -103,18 +113,32 @@ class TestKeyboards(unittest.TestCase):
         class FakeMarkup:
             def __init__(self, **kwargs):
                 self.keyboard = []
+                self.kwargs = kwargs
 
             def row(self, *buttons):
-                self.keyboard.append(list(buttons))
+                self.keyboard.append(
+                    [{"text": b.text} for b in buttons])
+
+            def to_json(self):
+                return json.dumps({"keyboard": self.keyboard})
 
         with patch.object(ux, "KeyboardButton", FakeButton), \
                 patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup):
-            self.assertIn("📚 Lezione", _keyboard_labels(ux.home_keyboard()))
+            for markup, expected in [
+                (ux.home_keyboard(), "📚 Lezione"),
+                (ux.conversation_keyboard(), "⏹ Stop"),
+                (ux.umlaut_keyboard(), "ß"),
+            ]:
+                parsed = json.loads(markup.to_json())
+                labels = [
+                    b["text"]
+                    for row in parsed["keyboard"] for b in row
+                ]
+                self.assertIn(expected, labels)
             self.assertEqual(
                 _keyboard_labels(ux.conversation_keyboard()),
                 ["⏹ Stop", "💡 Aiuto"],
             )
-            self.assertIn("ß", _keyboard_labels(ux.umlaut_keyboard()))
 
 
 class TestActionsReactionsEffects(unittest.TestCase):

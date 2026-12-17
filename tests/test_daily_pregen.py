@@ -450,11 +450,6 @@ class BotTestCase(unittest.TestCase):
             patch.object(bot_module, "storage_service", self.storage),
             patch.object(bot_module, "gemini_service", self.gemini),
             patch.object(bot_module, "access_service", MagicMock()),
-            patch.object(bot_module, "payment_service", MagicMock()),
-            patch.object(
-                bot_module, "send_payment_request",
-                side_effect=lambda **kw: self.events.append(
-                    ("payment", kw["chat_id"]))),
             patch.object(
                 bot_module, "exit_conversation_for_daily_exercise",
                 side_effect=lambda storage, chat_id: self.events.append(
