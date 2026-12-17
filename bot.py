@@ -17,10 +17,9 @@ from prompts import Prompts
 from services import (
     GeminiService,
     create_default_access_service,
-    create_default_payment_service,
     create_default_storage,
 )
-from handlers import register_handlers, send_long_message, send_payment_request
+from handlers import register_handlers, send_long_message
 from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
 from services.telegram_webhook import (
@@ -51,11 +50,6 @@ from services.telegram_ux import (
 # tiers come from the DB; both share one connection pool.
 storage_service = create_default_storage()
 access_service = create_default_access_service(storage_service)
-# Payment goes through the PaymentService interface; by default this
-# is the fake implementation (a fake checkout link, no real money).
-# Stripe is opt-in only — see services/payment.py — because the
-# server cannot handle Stripe webhooks yet.
-payment_service = create_default_payment_service()
 gemini_service = GeminiService()
 bot = TeleBot(settings.telegram_token)
 
@@ -359,7 +353,7 @@ def send_daily_content(
     itself cannot be sent; everything after a successful
     exercise send (storing the current exercise, applying the
     Friday pending context, leaving conversation mode,
-    payment prompt, streak/last-run) is best-effort with
+    streak/last-run) is best-effort with
     logging, so a storage hiccup after delivery cannot cause
     a duplicate exercise on retry.
     """
@@ -429,17 +423,6 @@ def send_daily_content(
         # not -- and in conversation mode "ancora" is treated
         # as a conversation reply anyway).
         exit_conversation_for_daily_exercise(storage_service, chat_id)
-        # After the daily exercise, ask free chats to subscribe
-        # (EUR 5/month). Only for the automatic morning run --
-        # a manual "ancora" run does not repeat the request. A
-        # payment failure never fails the morning task: it is
-        # logged inside send_payment_request.
-        send_payment_request(
-            bot=bot,
-            chat_id=chat_id,
-            access=access_service,
-            payment=payment_service,
-        )
 
     try:
         save_last_run_date(storage_service, today_str, chat_id=chat_id)

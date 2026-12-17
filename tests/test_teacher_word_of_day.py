@@ -343,8 +343,6 @@ class TestMorningTaskOrder(unittest.TestCase):
                 patch.object(bot_module, "storage_service", storage), \
                 patch.object(bot_module, "gemini_service", gemini), \
                 patch.object(bot_module, "access_service", MagicMock()), \
-                patch.object(bot_module, "payment_service", MagicMock()), \
-                patch.object(bot_module, "send_payment_request"), \
                 patch.object(
                     bot_module, "exit_conversation_for_daily_exercise",
                 ), \

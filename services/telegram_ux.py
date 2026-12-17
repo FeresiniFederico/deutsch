@@ -212,16 +212,8 @@ def _reply_keyboard(rows, placeholder: str) -> ReplyKeyboardMarkup:
         is_persistent=True,
         input_field_placeholder=placeholder,
     )
-    button_rows = []
     for row in rows:
-        buttons = []
-        for label in row:
-            button = KeyboardButton(label)
-            button.text = label
-            buttons.append(button)
-        button_rows.append(buttons)
-        markup.row(*buttons)
-    markup.keyboard = button_rows
+        markup.row(*[KeyboardButton(label) for label in row])
     return markup
 
 

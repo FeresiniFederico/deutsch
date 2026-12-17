@@ -280,7 +280,7 @@ one row per user):
   Send order per user: word of the day (shared midnight
   pool), then the stored ready exercise, then post-send
   steps (current-exercise storage, Friday `pending_context`,
-  conversation exit, payment prompt, streak). A ready
+  conversation exit, streak). A ready
   `daily_pregenerated` row from the old 04:00 job is still
   honoured once as a transition fallback.
 - **Manual `ancora`** consumes the stored ready exercise
@@ -379,12 +379,10 @@ the feature is for paying customers and what their current plan is.
 
 ## Payments
 
-After the automatic morning exercise is sent, the bot checks the
-chat's plan with the access service and, if the chat is on the
-`free` plan, sends a request to subscribe for **€5/month**.
-Paying chats are never asked, and a payment failure never fails
-the morning exercise — it is logged and the run still completes.
-A manual `ancora` run does not repeat the request.
+No subscription request is sent after the automatic morning
+exercise (removed 2026-12-17: the fake checkout link should not
+reach users). The payment interface below remains for the future
+real payment channel.
 
 All payments go through an interface, `PaymentService`
 (`services/payment.py`), which returns a checkout (URL, €5,
