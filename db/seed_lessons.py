@@ -78,22 +78,24 @@ def apply_seed(conn, data, unpublish_missing=False):
     chapter_count = exercise_count = 0
     for chapter in chapters:
         level = chapter["level_code"]
+        # The level bind is named lvl, never level: LEVEL is
+        # an Oracle reserved word (ORA-01745 as a bind name).
         # Chapters FK to context_levels; ensure the level row
         # exists (B2+ word lists may not be seeded yet). The TBD
         # placeholder makes get_context use its built-in fallback.
         cur.execute(
             "INSERT INTO context_levels (level_code, context_text) "
-            "SELECT :level, 'TBD: word list to be authored.' "
+            "SELECT :lvl, 'TBD: word list to be authored.' "
             "FROM dual WHERE NOT EXISTS "
             "(SELECT 1 FROM context_levels "
-            "WHERE level_code = :level)",
-            {"level": level},
+            "WHERE level_code = :lvl)",
+            {"lvl": level},
         )
         cur.execute(
             "SELECT chapter_id, position, title_it, content "
             "FROM lesson_chapters "
-            "WHERE level_code = :level AND slug = :slug",
-            {"level": level, "slug": chapter["slug"]},
+            "WHERE level_code = :lvl AND slug = :slug",
+            {"lvl": level, "slug": chapter["slug"]},
         )
         row = cur.fetchone()
         changed = row is None or (
@@ -103,7 +105,7 @@ def apply_seed(conn, data, unpublish_missing=False):
         )
         cur.execute(
             "MERGE INTO lesson_chapters c USING "
-            "(SELECT :level AS level_code, :slug AS slug FROM dual) s "
+            "(SELECT :lvl AS level_code, :slug AS slug FROM dual) s "
             "ON (c.level_code = s.level_code AND c.slug = s.slug) "
             "WHEN MATCHED THEN UPDATE SET "
             "c.position = :position, c.title_it = :title_it, "
@@ -112,8 +114,8 @@ def apply_seed(conn, data, unpublish_missing=False):
             "c.updated_at = SYSTIMESTAMP "
             "WHEN NOT MATCHED THEN INSERT "
             "(level_code, slug, position, title_it, content) "
-            "VALUES (:level, :slug, :position, :title_it, :content)",
-            {"level": level, "slug": chapter["slug"],
+            "VALUES (:lvl, :slug, :position, :title_it, :content)",
+            {"lvl": level, "slug": chapter["slug"],
              "position": chapter["position"],
              "title_it": chapter["title_it"],
              "content": chapter["content"],
@@ -121,8 +123,8 @@ def apply_seed(conn, data, unpublish_missing=False):
         )
         cur.execute(
             "SELECT chapter_id FROM lesson_chapters "
-            "WHERE level_code = :level AND slug = :slug",
-            {"level": level, "slug": chapter["slug"]},
+            "WHERE level_code = :lvl AND slug = :slug",
+            {"lvl": level, "slug": chapter["slug"]},
         )
         chapter_id = int(cur.fetchone()[0])
         chapter_count += 1
@@ -172,8 +174,8 @@ def apply_seed(conn, data, unpublish_missing=False):
             if (level, slug) not in keep:
                 cur.execute(
                     "UPDATE lesson_chapters SET is_published = 0 "
-                    "WHERE level_code = :level AND slug = :slug",
-                    {"level": level, "slug": slug},
+                    "WHERE level_code = :lvl AND slug = :slug",
+                    {"lvl": level, "slug": slug},
                 )
     conn.commit()
     return chapter_count, exercise_count
