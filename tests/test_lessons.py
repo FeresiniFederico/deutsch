@@ -429,6 +429,8 @@ class _FakeCursor:
         if s.startswith("SELECT C.CHAPTER_ID"):
             self.rows = [(5, "perfekt", 10, "Perfekt", object(), 6),
                          (6, "dativo", 20, "Dativo", None, 1)]
+        elif s.startswith("SELECT EXERCISE_ID, SLUG"):
+            self.rows = self.db.get("exercise_rows", [])
         elif s.startswith("SELECT SESSION_ID, CHAT_ID"):
             self.rows = [self.db["session_row"]]
         elif "RETURNING SESSION_ID" in s:
@@ -478,6 +480,49 @@ class TestOracleLessons(unittest.TestCase):
         self.assertTrue(chapters[0]["completed"])
         self.assertFalse(chapters[1]["completed"])
         self.assertIn("ORDER BY C.POSITION", db["sql"][0])
+
+    def test_is_json_columns_arrive_decoded(self):
+        # Regression (live 2026-12-17): python-oracledb >= 2.0
+        # fetches CLOB ... IS JSON columns already decoded, so
+        # payload arrives as dict and exercise_ids as list.
+        # _text() stringified them to a Python repr and every
+        # exercise failed validation ("non è valido").
+        payload = {
+            "correct_index": 0,
+            "feedback_wrong": [
+                "",
+                "«haben» è l'ausiliare più comune, ma con i "
+                "verbi di movimento come «gehen» si usa «sein».",
+                "«war» è il Präteritum di «sein»; qui serve il "
+                "presente «bin» con il participio «gegangen».",
+                "«werde» forma il futuro; «gestern» chiede il "
+                "Perfekt.",
+            ],
+            "options": ["bin", "habe", "war", "werde"],
+        }
+        db = {"sql": [], "exercise_rows": [(
+            11, "mc-gegangen", 10, "multiple_choice",
+            "Completa: Gestern ___ ich ins Kino gegangen.",
+            payload, "«gehen» è movimento: ich bin gegangen.",
+        )], "session_row": (
+            42, 123, 5, "active", [11, 12, 13], 0, 0, None)}
+        storage = self._storage(db)
+        exercises = storage.list_lesson_exercises(5)
+        parsed = engine.parse_payload(exercises[0])
+        self.assertEqual(parsed["options"],
+                         ["bin", "habe", "war", "werde"])
+        self.assertEqual(parsed["correct_index"], 0)
+        session = storage.get_lesson_session(123, 42)
+        self.assertEqual(session["exercise_ids"], [11, 12, 13])
+
+    def test_malformed_payload_text_stays_visible_error(self):
+        db = {"sql": [], "exercise_rows": [(
+            11, "broken", 10, "multiple_choice", "Prompt?",
+            "{not json", None,
+        )]}
+        exercises = self._storage(db).list_lesson_exercises(5)
+        with self.assertRaises(engine.LessonPayloadError):
+            engine.parse_payload(exercises[0])
 
     def test_missing_table_unavailable(self):
         db = {"sql": [], "missing": True}
