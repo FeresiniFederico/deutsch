@@ -27,7 +27,6 @@ from services.telegram_ux import (
     parse_start_payload,
     react,
     send_chat_action,
-    send_lesson_card,
     send_level_picker,
     send_milestone,
     send_progress_status,
@@ -50,6 +49,12 @@ from handlers.flashcards import (
     CALLBACK_PREFIX as FLASHCARD_CALLBACK_PREFIX,
     handle_flashcard_callback,
     start_flashcards,
+)
+from handlers.lessons import (
+    CALLBACK_PREFIX as LESSON_CALLBACK_PREFIX,
+    handle_lesson_callback,
+    handle_lesson_text_answer,
+    send_lesson_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -93,6 +98,13 @@ def handle_level_change(bot, storage, chat_id, level, message_id=None):
         text = f"🎓 Sei già al livello {level}."
     else:
         storage.set_user_level(chat_id, level)
+        try:
+            storage.abandon_lesson_sessions(chat_id)
+        except Exception as e:
+            logger.warning(
+                "Abandon lesson session after level change "
+                "failed for chat %s: %s", chat_id, e,
+            )
         for clear in ("clear_next_exercise", "clear_next_text"):
             try:
                 getattr(storage, clear)(chat_id)
@@ -128,7 +140,8 @@ SUPPORTED_INPUTS = (
     ("/start", "Registrati (piano gratuito) e mostra il benvenuto"),
     ("?", "Mostra questo elenco dei comandi disponibili"),
     ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
-    ("lezione", "Lezione di grammatica con quiz deterministico"),
+    ("lezione", "Capitoli di lezione del tuo livello, con esercizi"),
+    ("lesson", "Capitoli di lezione del tuo livello, con esercizi"),
     ("progress", "Mostra il tuo stato attuale (livello, streak, piano)"),
     ("livello", "Cambia il tuo livello di tedesco (A1-C2)"),
     ("word", "Una parola tedesca a caso per il tuo livello, con etimologia ed esempi"),
@@ -791,7 +804,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             payload = parse_start_payload(text)
             if payload is not None:
                 if payload.kind == "lesson":
-                    send_lesson_card(bot, chat_id)
+                    send_lesson_list(bot, storage, chat_id)
                 elif payload.kind == "ref":
                     bot.send_message(
                         chat_id,
@@ -860,7 +873,10 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # keep conversation precedence, like "ancora" and "word".
         settings_command = command_token in (
             "/livello", "/progress", "/progresso",
-        ) or command in ("livello", "progress", "progresso")
+            "/lesson", "/lezione",
+        ) or command in (
+            "livello", "progress", "progresso", "lesson", "lezione",
+        )
         if in_conversation and not settings_command:
             label_command = canonical_input(text, in_conversation=True)
             if label_command == "hint":
@@ -910,8 +926,10 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
             return
 
-        if command in ("lezione", "lesson", "/lezione", "/lesson"):
-            send_lesson_card(bot, chat_id)
+        if command in ("lezione", "lesson") or command_token in (
+            "/lezione", "/lesson",
+        ):
+            send_lesson_list(bot, storage, chat_id)
             return
 
         # command_token strips any @botname suffix, so
@@ -991,6 +1009,12 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             handle_test_pay_command(bot, chat_id, access)
             return
 
+        # Typed lesson answer (fill-blank/conjugation/translation)
+        # when a lesson run is waiting for text; otherwise fall
+        # through to the daily-exercise correction below.
+        if handle_lesson_text_answer(bot, storage, chat_id, text):
+            return
+
         # Default fallback: Treat as a student exercise submission
         threading.Thread(
             target=handle_student_solution,
@@ -1039,7 +1063,30 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             level=_user_level(storage, chat_id),
         )
 
-    # Progress-card / lesson-card inline buttons (ux: prefix).
+    # Lesson chapter/exercise buttons (lesson: prefix).
+    @bot.callback_query_handler(
+        func=lambda call: bool(
+            getattr(call, "data", "")
+            and call.data.startswith(LESSON_CALLBACK_PREFIX)
+        )
+    )
+    def on_lesson_callback(call):
+        chat_id = call.message.chat.id
+        if access.get_tier(chat_id) is AccessTier.BLOCKED:
+            logger.warning(
+                "Blocked lesson callback from chat_id %s. Ignoring.",
+                chat_id,
+            )
+            bot.answer_callback_query(call.id)
+            return
+        if chat_id not in registered_chats:
+            ensure_registered(
+                call.message, chat_id,
+                from_user=getattr(call, "from_user", None),
+            )
+        handle_lesson_callback(bot, call, storage)
+
+    # Progress-card inline buttons (ux: prefix).
     # Same callback_query delivery as the demo quiz; no new
     # webhook update kind, so no re-registration is needed.
     @bot.callback_query_handler(
@@ -1097,7 +1144,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 message_id=getattr(call.message, "message_id", None),
             )
         elif action == "lezione":
-            send_lesson_card(bot, chat_id)
+            send_lesson_list(bot, storage, chat_id)
         elif action == "quiz":
             start_demo_quiz(bot, chat_id)
         elif action == "conversation":

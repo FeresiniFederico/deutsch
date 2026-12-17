@@ -34,10 +34,8 @@ Covered:
   alphabet (``A-Z a-z 0-9 _ -``, max 64 chars). A claim payload
   is only recognised, never redeemed here: granting a paid tier
   needs the future payment-claim flow, not a link parameter.
-- A rich lesson-card pilot (HTML with an expandable blockquote
-  and a monospace conjugation table) with a plain-text fallback
-  when the client/library rejects the markup. This is static
-  content, like the demo quiz; DB-stored lessons come later.
+- Lesson chapters live in handlers/lessons.py (DB-stored,
+  migration 0017); the progress-card Lezione button routes there.
 """
 import logging
 import re
@@ -61,7 +59,8 @@ PUBLIC_COMMANDS = (
     ("start", "Registrati e mostra il benvenuto"),
     ("help", "Mostra i comandi disponibili"),
     ("ancora", "Nuovo esercizio subito"),
-    ("lezione", "Lezione di grammatica con esercizi"),
+    ("lezione", "Capitoli di lezione con esercizi"),
+    ("lesson", "Capitoli di lezione con esercizi"),
     ("progress", "La tua scheda progressi"),
     ("livello", "Cambia il tuo livello di tedesco (A1-C2)"),
     ("word", "Una parola tedesca a caso per il tuo livello"),
@@ -593,102 +592,3 @@ def update_progress_card(bot, storage, chat_id) -> bool:
                     chat_id, e,
                 )
     return True
-
-
-# ------------------------------------------------------------- lesson pilot
-
-LESSON_TOPIC = "Perfekt: haben o sein?"
-
-_LESSON_HTML = (
-    "📚 <b>Lezione A2 — Perfekt: haben o sein?</b>\n\n"
-    "Il Perfekt si forma con <b>haben</b> o <b>sein</b> al "
-    "presente + participio passato in fondo alla frase.\n\n"
-    "<pre>"
-    "ich     habe / bin\n"
-    "du      hast / bist\n"
-    "er/sie  hat  / ist\n"
-    "wir     haben / sind\n"
-    "ihr     habt / seid\n"
-    "sie/Sie haben / sind"
-    "</pre>\n\n"
-    "Usa <b>sein</b> con i verbi di movimento e cambio di stato: "
-    "<i>gehen, kommen, fahren, aufstehen, bleiben</i>.\n"
-    "• <i>Gestern <b>bin</b> ich ins Kino gegangen.</i>\n"
-    "• <i>Wir <b>sind</b> nach Zürich gefahren.</i>\n\n"
-    "Con quasi tutti gli altri verbi usa <b>haben</b>:\n"
-    "• <i>Ich <b>habe</b> einen Kaffee getrunken.</i>\n"
-    "• <i>Sie <b>hat</b> das Buch gelesen.</i>\n\n"
-    "<blockquote expandable>⚠️ Errore tipico degli italiani: "
-    "«ich habe gegangen». In italiano dici «sono andato» — "
-    "anche in tedesco serve sein: «ich bin gegangen». "
-    "Attenzione anche a «bleiben» (restare): ich bin zu Hause "
-    "geblieben, anche se non c'è movimento.</blockquote>\n\n"
-    "Pronto a provare? Tocca <b>Quiz</b> per tre domande "
-    "deterministiche con spiegazione per ogni risposta."
-)
-
-_LESSON_PLAIN = (
-    "📚 Lezione A2 — Perfekt: haben o sein?\n\n"
-    "Il Perfekt si forma con haben o sein al presente + "
-    "participio passato in fondo alla frase.\n\n"
-    "ich habe/bin · du hast/bist · er/sie hat/ist · "
-    "wir haben/sind · ihr habt/seid · sie/Sie haben/sind\n\n"
-    "Usa sein con i verbi di movimento e cambio di stato: "
-    "gehen, kommen, fahren, aufstehen, bleiben.\n"
-    "• Gestern bin ich ins Kino gegangen.\n"
-    "• Wir sind nach Zürich gefahren.\n\n"
-    "Con quasi tutti gli altri verbi usa haben:\n"
-    "• Ich habe einen Kaffee getrunken.\n"
-    "• Sie hat das Buch gelesen.\n\n"
-    "Errore tipico: «ich habe gegangen». In italiano dici "
-    "«sono andato» — anche in tedesco serve sein: "
-    "«ich bin gegangen».\n\n"
-    "Pronto a provare? Tocca Quiz per tre domande con "
-    "spiegazione per ogni risposta."
-)
-
-
-def lesson_buttons() -> InlineKeyboardMarkup:
-    """Lesson card buttons: only Quiz (Federico, 2026-12-16).
-
-    The lesson prototype leads into the exercise series; the
-    daily-exercise entry point lives on the home keyboard and
-    progress card, not here.
-    """
-    markup = InlineKeyboardMarkup()
-    markup.row(
-        InlineKeyboardButton(
-            "🎯 Quiz", callback_data=f"{PROGRESS_CALLBACK_PREFIX}quiz",
-        ),
-    )
-    return markup
-
-
-def send_lesson_card(bot, chat_id) -> bool:
-    """Sends the static rich lesson pilot, plain-text fallback.
-
-    Rich markup (expandable blockquote, monospace table) is
-    attempted first; if Telegram or the library rejects it, the
-    same lesson goes out as plain text. The lesson is never
-    silently lost.
-    """
-    markup = lesson_buttons()
-    try:
-        bot.send_message(
-            chat_id, _LESSON_HTML, parse_mode="HTML",
-            reply_markup=markup,
-        )
-        return True
-    except Exception as e:
-        logger.warning(
-            "Rich lesson card rejected for chat %s (%s); "
-            "plain-text fallback.", chat_id, e,
-        )
-    try:
-        bot.send_message(chat_id, _LESSON_PLAIN, reply_markup=markup)
-        return True
-    except Exception as e:
-        logger.error(
-            "Lesson card send failed for chat %s: %s", chat_id, e,
-        )
-        return False

@@ -286,25 +286,6 @@ class TestProgressCard(unittest.TestCase):
         self.assertEqual(storage.pinned, {})
 
 
-class TestLessonCard(unittest.TestCase):
-    def test_rich_card_sent(self):
-        bot = MagicMock()
-        self.assertTrue(ux.send_lesson_card(bot, 1))
-        args, kwargs = bot.send_message.call_args
-        self.assertEqual(kwargs["parse_mode"], "HTML")
-        self.assertIn("blockquote expandable", args[1])
-        self.assertIn("reply_markup", kwargs)
-
-    def test_plain_fallback_when_rich_rejected(self):
-        bot = MagicMock()
-        bot.send_message.side_effect = [RuntimeError("bad html"), None]
-        self.assertTrue(ux.send_lesson_card(bot, 1))
-        self.assertEqual(bot.send_message.call_count, 2)
-        self.assertNotIn(
-            "parse_mode", bot.send_message.call_args_list[1].kwargs,
-        )
-
-
 class TestWiring(unittest.TestCase):
     def _handlers(self, storage=None):
         from handlers.telegram import register_handlers
@@ -350,13 +331,13 @@ class TestWiring(unittest.TestCase):
 
     def test_home_label_routes_to_lesson(self):
         bot, captured, _storage, _trigger = self._handlers()
-        with patch("handlers.telegram.send_lesson_card") as lesson:
+        with patch("handlers.telegram.send_lesson_list") as lesson:
             captured["message"](self._message("📚 Lezione"))
         lesson.assert_called_once()
 
     def test_lezione_and_progress_commands(self):
         bot, captured, _storage, _trigger = self._handlers()
-        with patch("handlers.telegram.send_lesson_card") as lesson, \
+        with patch("handlers.telegram.send_lesson_list") as lesson, \
                 patch("handlers.telegram.send_progress_status") as status, \
                 patch("handlers.telegram.update_progress_card") as card:
             captured["message"](self._message("/lezione"))
@@ -369,7 +350,7 @@ class TestWiring(unittest.TestCase):
 
     def test_start_deep_link_lesson_and_claim(self):
         bot, captured, _storage, _trigger = self._handlers()
-        with patch("handlers.telegram.send_lesson_card") as lesson, \
+        with patch("handlers.telegram.send_lesson_list") as lesson, \
                 patch("handlers.telegram.update_progress_card"):
             captured["message"](self._message("/start lesson_a2_perfekt"))
             captured["message"](self._message("/start claim_secret123"))

@@ -42,9 +42,17 @@ What is stored (all per chat_id):
   scheduled morning time of the send day.
 - **Webhook dedupe** (migration 0015): ``processed_updates``
   one row per Telegram update_id.
+- **Lessons** (migration 0017): chapters per CEFR level with
+  deterministic exercises, per-user chapter progress (green
+  check on a 100% run) and attempt sessions. All chapters
+  open, no unlocking; content editable in DB without deploy.
 """
 
 from abc import ABC, abstractmethod
+
+class LessonsUnavailableError(RuntimeError):
+    """Lesson tables missing (deploy ahead of migration 0017)."""
+
 
 # Status value stored while a chat is in conversation mode.
 CONVERSATION_STATUS = "CONVERSATION"
@@ -395,6 +403,70 @@ class StorageService(ABC):
                               session_id: str) -> list[dict] | None:
         """Cards of ``session_id`` owned by ``chat_id``, or None."""
         return None
+
+    # -- Lessons (migration 0017) -----------------------------------
+    # Chapters per level, deterministic exercises, progress and
+    # attempt sessions. Defaults raise LessonsUnavailableError so
+    # the handler can show a visible Italian message.
+
+    supports_lessons: bool = False
+
+    def list_lesson_chapters(self, chat_id, level: str) -> list[dict]:
+        """Published chapters of ``level`` ordered by position.
+
+        Each: {chapter_id, slug, position, title_it, completed,
+        exercise_count}. Position uses 10-step gaps (10, 20, ...)
+        so chapters can be inserted between existing ones.
+        """
+        raise LessonsUnavailableError("lessons not available")
+
+    def get_lesson_chapter(self, chapter_id) -> dict | None:
+        """One published chapter with content, or None."""
+        raise LessonsUnavailableError("lessons not available")
+
+    def list_lesson_exercises(self, chapter_id) -> list[dict]:
+        """Published exercises of a chapter, ordered by position."""
+        raise LessonsUnavailableError("lessons not available")
+
+    def start_lesson_session(self, chat_id, chapter_id,
+                             exercise_ids: list[int]) -> int:
+        """Abandons any active session, starts a new run.
+
+        Returns the new session_id; exercise_ids is the snapshot
+        of the run in order.
+        """
+        raise LessonsUnavailableError("lessons not available")
+
+    def get_lesson_session(self, chat_id, session_id) -> dict | None:
+        """Session owned by chat_id, or None."""
+        raise LessonsUnavailableError("lessons not available")
+
+    def get_active_lesson_session(self, chat_id) -> dict | None:
+        """The chat's active (unexpired) session, or None."""
+        raise LessonsUnavailableError("lessons not available")
+
+    def set_lesson_partial(self, session_id, expected_idx: int,
+                           partial: str | None) -> bool:
+        """Stores ordering partial taps; False when stale."""
+        raise LessonsUnavailableError("lessons not available")
+
+    def advance_lesson_session(self, session_id, expected_idx: int,
+                               correct_delta: int) -> bool:
+        """Conditional advance; False when already advanced."""
+        raise LessonsUnavailableError("lessons not available")
+
+    def finish_lesson_session(self, chat_id, session_id) -> dict | None:
+        """Finishes a completed run + upserts progress atomically.
+
+        Returns {correct, total, completed, attempts} or None
+        when the session was already finished/abandoned.
+        """
+        raise LessonsUnavailableError("lessons not available")
+
+    def abandon_lesson_sessions(self, chat_id) -> None:
+        """Abandons the chat's active session (level change)."""
+        return None
+
 
     # -- Context -----------------------------------------------------
 

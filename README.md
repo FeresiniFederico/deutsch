@@ -241,8 +241,7 @@ one tap. The **`text`** command follows the next-exercise
 pattern: one reading per user is stored ready in `next_text`
 (migration 0011), consumed instantly, and replenished
 asynchronously; an empty/failed slot falls back to
-synchronous generation, never an empty reply. The `lezione`
-prototype card keeps only its **Quiz** button.
+synchronous generation, never an empty reply.
 
 ## Always-ready next exercise and morning send
 
@@ -610,17 +609,32 @@ breaks the exercise, conversation or correction flow.
 - **Deep links**: `/start` payloads are validated against
   Telegram's start-parameter rules (`A-Z a-z 0-9 _ -`, max 64
   chars) and routed after registration/welcome:
-  `lesson_<slug>` opens the lesson card, `ref_<code>` thanks
+  `lesson_<slug>` opens the lesson chapter list, `ref_<code>` thanks
   the invitee, `claim_<token>` is recognised but **never
   redeemed from the link alone** (granting a paid tier needs
   the future payment-claim flow), anything invalid still
   registers the user and says the link was not valid.
-- **Lesson pilot** (`lezione` / `/lezione`): a static rich
-  grammar card (Perfekt haben/sein, monospace conjugation
-  table, expandable blockquote with the typical Italian
-  mistake) with Quiz/Esercizio inline buttons and a plain-text
-  fallback if the markup is rejected. Static content like the
-  demo quiz; DB-stored lessons/exercises are the next step.
+- **Lessons** (`/lesson`, `lesson`, `/lezione`, `lezione`):
+  chapter list for the user's CEFR level as buttons, ✅ on
+  completed chapters, all chapters open from the beginning
+  (no unlocking, free jumping between topics). A chapter opens
+  its DB-stored lesson content with an Exercises button;
+  exercises are deterministic (no AI: multiple choice, article,
+  fill-blank, conjugation, ordering, translation), corrected
+  server-side against stored answers in an attempt session
+  (`lesson_attempt_sessions`, migration
+  `db/migrations/0017_lessons.sql`). All correct in one run
+  marks the chapter ✅ (`user_chapter_progress`); otherwise a
+  redo button restarts the set. Content is editable in the DB
+  without a deploy: author `db/seeds/lessons.json` and run
+  `db/seed_lessons.py` as ADMIN (idempotent MERGE by slug;
+  `--validate-only` checks the file, `--unpublish-missing`
+  unpublishes removed content). Chapter/exercise `position`
+  uses 10-step gaps (10, 20, 30...) so new content can be
+  inserted between existing rows (15, 25...) without
+  renumbering. Deploying ahead of migration 0017 is safe:
+  `/lesson` answers with a visible "not available yet"
+  message until the migration and seed are applied.
 
 ## Demo quiz (`demoquiz`, hidden)
 
