@@ -548,7 +548,7 @@ breaks the exercise, conversation or correction flow.
   menu shows; `/logs` authorization still checks the DB role
   on every call.
 - **Reply keyboards**: a persistent home keyboard
-  (📚 Lezione · ✏️ Esercizio · 🎧 Audio · 💬 Conversazione ·
+  (📚 Lezioni · ✏️ Esercizio · 🎧 Audio · 💬 Conversazione ·
   ✨ Parola · 🃏 Flashcards · 🔥 Streak · ❓ Aiuto) after
   `/start`, help, the morning/`ancora` exercise and the end of
   a conversation, so nobody has to remember command words.
@@ -597,7 +597,7 @@ breaks the exercise, conversation or correction flow.
   regenerates at the new one), confirms in Italian and
   refreshes the progress card.
 - **Pinned progress card**: level, streak, plan and
-  next-action inline buttons (Esercizio / Lezione / Quiz /
+  next-action inline buttons (Esercizio / Lezioni / Quiz /
   Conversazione / Cambia livello), created on `/start` and refreshed after the
   morning exercise, a correction and `streak`. `/progress`
   instead sends a fresh status message every time it is asked,
@@ -611,12 +611,13 @@ breaks the exercise, conversation or correction flow.
 - **Deep links**: `/start` payloads are validated against
   Telegram's start-parameter rules (`A-Z a-z 0-9 _ -`, max 64
   chars) and routed after registration/welcome:
-  `lesson_<slug>` opens the lesson chapter list, `ref_<code>` thanks
+  `lezioni_<slug>` opens the lesson chapter list, `ref_<code>` thanks
   the invitee, `claim_<token>` is recognised but **never
   redeemed from the link alone** (granting a paid tier needs
   the future payment-claim flow), anything invalid still
   registers the user and says the link was not valid.
-- **Lessons** (`/lesson`, `lesson`, `/lezione`, `lezione`):
+- **Lessons** (`/lezioni`, plain `lezioni` — the only
+  lessons command; `/lesson` and `/lezione` no longer exist):
   chapter list for the user's CEFR level as buttons, ✅ on
   completed chapters, all chapters open from the beginning
   (no unlocking, free jumping between topics). A chapter opens
@@ -635,8 +636,32 @@ breaks the exercise, conversation or correction flow.
   uses 10-step gaps (10, 20, 30...) so new content can be
   inserted between existing rows (15, 25...) without
   renumbering. Deploying ahead of migration 0017 is safe:
-  `/lesson` answers with a visible "not available yet"
+  `/lezioni` answers with a visible "not available yet"
   message until the migration and seed are applied.
+- **Personal words** (`/parola`, plain `parola`): a button
+  wizard (Aggiungi / Modifica / Elimina / Annulla, Italian UI)
+  over the user's personal word list
+  (`users.personal_context`, still one single string of
+  `German = translation` lines, parsed with the flashcards
+  parser). Add asks the German word then the translation,
+  previews `German = translation` (Salva / Correggi /
+  Annulla) and appends the normalized line; a duplicate
+  German word (case-insensitive) offers Aggiorna traduzione /
+  Mantieni esistente instead of appending twice. Edit/delete
+  list the personal words 8 per page (prev/next), or type
+  part of a word/translation to search; edit replaces exactly
+  that line and delete removes it, preserving every other
+  line and their order. Wizard state is DB-backed, one per
+  chat (`personal_word_wizard`, migration
+  `db/migrations/0018_personal_word_wizard.sql`, 30-minute
+  expiry refreshed per step), so a step started on one
+  instance continues on the other. `annulla`, the Annulla
+  button, `/start` and the settings/status commands
+  (`/livello`, `/progress`, `/lezioni`, `/parola`, help)
+  escape the wizard; typed input is intercepted only while a
+  wizard is active. Deploying ahead of migration 0018 is
+  safe: `/parola` answers with a visible "not available yet"
+  message and nothing is intercepted.
 
 ## Demo quiz (`demoquiz`, hidden)
 

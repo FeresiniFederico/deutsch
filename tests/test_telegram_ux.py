@@ -33,7 +33,10 @@ def _keyboard_labels(markup):
 class TestCommandMenu(unittest.TestCase):
     def test_public_commands_valid_and_italian(self):
         names = [c for c, _d in ux.PUBLIC_COMMANDS]
-        self.assertIn("lezione", names)
+        self.assertIn("lezioni", names)
+        self.assertIn("parola", names)
+        self.assertNotIn("lezione", names)
+        self.assertNotIn("lesson", names)
         self.assertIn("progress", names)
         self.assertNotIn("logs", names)
         for command, description in ux.PUBLIC_COMMANDS:
@@ -96,7 +99,7 @@ class TestKeyboards(unittest.TestCase):
         )
         # Home labels are conversation replies inside the mode.
         self.assertIsNone(
-            ux.canonical_input("📚 Lezione", in_conversation=True),
+            ux.canonical_input("📚 Lezioni", in_conversation=True),
         )
 
     def test_keyboards_carry_labels_and_serialize(self):
@@ -125,7 +128,7 @@ class TestKeyboards(unittest.TestCase):
         with patch.object(ux, "KeyboardButton", FakeButton), \
                 patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup):
             for markup, expected in [
-                (ux.home_keyboard(), "📚 Lezione"),
+                (ux.home_keyboard(), "📚 Lezioni"),
                 (ux.conversation_keyboard(), "⏹ Stop"),
                 (ux.umlaut_keyboard(), "ß"),
             ]:
@@ -184,8 +187,8 @@ class TestDeepLinks(unittest.TestCase):
     def test_parse_kinds(self):
         self.assertIsNone(ux.parse_start_payload("/start"))
         self.assertEqual(
-            ux.parse_start_payload("/start lesson_a2-perfekt").kind,
-            "lesson",
+            ux.parse_start_payload("/start lezioni_a2-perfekt").kind,
+            "lezioni",
         )
         self.assertEqual(
             ux.parse_start_payload("/start ref_abc123").value, "abc123",
@@ -197,6 +200,12 @@ class TestDeepLinks(unittest.TestCase):
             ux.parse_start_payload("/start whatever").kind, "unknown",
         )
 
+    def test_old_lesson_deep_link_is_unknown(self):
+        self.assertEqual(
+            ux.parse_start_payload("/start lesson_a2-perfekt").kind,
+            "unknown",
+        )
+
     def test_parse_invalid_payloads(self):
         self.assertEqual(
             ux.parse_start_payload("/start bad.payload!").kind, "invalid",
@@ -205,7 +214,7 @@ class TestDeepLinks(unittest.TestCase):
             ux.parse_start_payload("/start " + "a" * 65).kind, "invalid",
         )
         self.assertEqual(
-            ux.parse_start_payload("/start lesson_").kind, "unknown",
+            ux.parse_start_payload("/start lezioni_").kind, "unknown",
         )
 
 
@@ -332,15 +341,15 @@ class TestWiring(unittest.TestCase):
     def test_home_label_routes_to_lesson(self):
         bot, captured, _storage, _trigger = self._handlers()
         with patch("handlers.telegram.send_lesson_list") as lesson:
-            captured["message"](self._message("📚 Lezione"))
+            captured["message"](self._message("📚 Lezioni"))
         lesson.assert_called_once()
 
-    def test_lezione_and_progress_commands(self):
+    def test_lezioni_and_progress_commands(self):
         bot, captured, _storage, _trigger = self._handlers()
         with patch("handlers.telegram.send_lesson_list") as lesson, \
                 patch("handlers.telegram.send_progress_status") as status, \
                 patch("handlers.telegram.update_progress_card") as card:
-            captured["message"](self._message("/lezione"))
+            captured["message"](self._message("/lezioni"))
             captured["message"](self._message("/progress"))
         lesson.assert_called_once()
         # /progress sends a fresh status message; it never
@@ -348,11 +357,11 @@ class TestWiring(unittest.TestCase):
         status.assert_called_once()
         card.assert_not_called()
 
-    def test_start_deep_link_lesson_and_claim(self):
+    def test_start_deep_link_lezioni_and_claim(self):
         bot, captured, _storage, _trigger = self._handlers()
         with patch("handlers.telegram.send_lesson_list") as lesson, \
                 patch("handlers.telegram.update_progress_card"):
-            captured["message"](self._message("/start lesson_a2_perfekt"))
+            captured["message"](self._message("/start lezioni_a2_perfekt"))
             captured["message"](self._message("/start claim_secret123"))
         lesson.assert_called_once()
         sent = [c.args[1] for c in bot.send_message.call_args_list]
@@ -381,7 +390,7 @@ class TestWiring(unittest.TestCase):
                 start=lambda: target(*args),
             )
             captured["message"](self._message("💡 Aiuto"))
-            captured["message"](self._message("📚 Lezione"))
+            captured["message"](self._message("📚 Lezioni"))
         hint.assert_called_once()
         reply.assert_called_once()
 

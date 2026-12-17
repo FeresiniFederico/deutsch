@@ -56,6 +56,13 @@ from handlers.lessons import (
     handle_lesson_text_answer,
     send_lesson_list,
 )
+from handlers.personal_words import (
+    CALLBACK_PREFIX as PERSONAL_WORD_CALLBACK_PREFIX,
+    clear_wizard as clear_personal_word_wizard,
+    handle_personal_word_callback,
+    handle_personal_word_text,
+    start_personal_words,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,8 +147,8 @@ SUPPORTED_INPUTS = (
     ("/start", "Registrati (piano gratuito) e mostra il benvenuto"),
     ("?", "Mostra questo elenco dei comandi disponibili"),
     ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
-    ("lezione", "Capitoli di lezione del tuo livello, con esercizi"),
-    ("lesson", "Capitoli di lezione del tuo livello, con esercizi"),
+    ("/lezioni", "Capitoli di lezione del tuo livello, con esercizi"),
+    ("/parola", "Aggiungi, modifica o elimina le tue parole personali"),
     ("progress", "Mostra il tuo stato attuale (livello, streak, piano)"),
     ("livello", "Cambia il tuo livello di tedesco (A1-C2)"),
     ("word", "Una parola tedesca a caso per il tuo livello, con etimologia ed esempi"),
@@ -769,6 +776,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # conversation in progress, and welcome with the commands.
         if command_token == "/start":
             created = ensure_registered(message, chat_id)
+            # /start escapes any personal-words wizard in progress.
+            clear_personal_word_wizard(storage, chat_id)
             try:
                 if storage.get_conversation_status(chat_id) == CONVERSATION_STATUS:
                     storage.set_conversation_status(chat_id, "")
@@ -796,17 +805,17 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                     chat_id, e,
                 )
             update_progress_card(bot, storage, chat_id)
-            # Deep-link payload (?start=lesson_... / ref_... /
+            # Deep-link payload (?start=lezioni_... / ref_... /
             # claim_...): route after the welcome so registration
             # and the home keyboard always happen first.
             payload = parse_start_payload(text)
             if payload is not None:
-                if payload.kind == "lesson":
+                if payload.kind == "lezioni":
                     send_lesson_list(bot, storage, chat_id)
                 elif payload.kind == "ref":
                     bot.send_message(
                         chat_id,
-                        "🤝 Grazie per l'invito! Tocca 📚 Lezione "
+                        "🤝 Grazie per l'invito! Tocca 📚 Lezioni "
                         "per iniziare, o ✏️ Esercizio per il "
                         "primo esercizio.",
                         reply_markup=home_keyboard(),
@@ -867,14 +876,32 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # /livello and /progress are explicit settings/status
         # commands: they escape conversation mode instead of
         # being swallowed as conversation replies (which made
-        # /livello appear to display nothing). Other plain words
-        # keep conversation precedence, like "ancora" and "word".
+        # /livello appear to display nothing). /lezioni and
+        # /parola escape the same way. Other plain words keep
+        # conversation precedence, like "ancora" and "word".
+        # The only lessons command is /lezioni (plain "lezioni"
+        # too): /lesson and /lezione fall through as ordinary
+        # text, like any other non-command.
         settings_command = command_token in (
             "/livello", "/progress", "/progresso",
-            "/lesson", "/lezione",
+            "/lezioni", "/parola",
         ) or command in (
-            "livello", "progress", "progresso", "lesson", "lezione",
+            "livello", "progress", "progresso",
+            "lezioni", "parola",
         )
+
+        # Personal-words wizard (/parola): typed input belongs
+        # to the wizard while one is active, ahead of
+        # conversation replies and lesson answers. Settings/
+        # status commands (and /help, "?") escape it and clear
+        # its state; "annulla" is handled inside the wizard.
+        # No active wizard (or migration 0018 not applied yet)
+        # falls through to the normal handling below.
+        if settings_command or text == "?" or command in (
+                "/help", "help"):
+            clear_personal_word_wizard(storage, chat_id)
+        elif handle_personal_word_text(bot, storage, chat_id, text):
+            return
         if in_conversation and not settings_command:
             label_command = canonical_input(text, in_conversation=True)
             if label_command == "hint":
@@ -924,10 +951,12 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
             return
 
-        if command in ("lezione", "lesson") or command_token in (
-            "/lezione", "/lesson",
-        ):
+        if command == "lezioni" or command_token == "/lezioni":
             send_lesson_list(bot, storage, chat_id)
+            return
+
+        if command == "parola" or command_token == "/parola":
+            start_personal_words(bot, storage, chat_id)
             return
 
         # command_token strips any @botname suffix, so
@@ -1077,6 +1106,43 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
         handle_lesson_callback(bot, call, storage)
 
+    # Personal-words wizard buttons (pw: prefix). Same
+    # callback_query delivery; state is DB-backed (0018), so a
+    # tap landing on the other instance continues the wizard.
+    @bot.callback_query_handler(
+        func=lambda call: bool(
+            getattr(call, "data", "")
+            and call.data.startswith(PERSONAL_WORD_CALLBACK_PREFIX)
+        )
+    )
+    def on_personal_word_callback(call):
+        chat_id = call.message.chat.id
+        if access.get_tier(chat_id) is AccessTier.BLOCKED:
+            logger.warning(
+                "Blocked personal-word callback from chat_id %s. "
+                "Ignoring.", chat_id,
+            )
+            bot.answer_callback_query(call.id)
+            return
+        # Only the chat owner may edit its personal words: in a
+        # private chat the tapping user id equals chat_id.
+        from_id = getattr(
+            getattr(call, "from_user", None), "id", None,
+        )
+        if isinstance(from_id, int) and from_id != chat_id:
+            logger.warning(
+                "Ignoring personal-word callback for chat %s "
+                "from user %s.", chat_id, from_id,
+            )
+            bot.answer_callback_query(call.id)
+            return
+        if chat_id not in registered_chats:
+            ensure_registered(
+                call.message, chat_id,
+                from_user=getattr(call, "from_user", None),
+            )
+        handle_personal_word_callback(bot, call, storage)
+
     # Progress-card inline buttons (ux: prefix).
     # Same callback_query delivery as the demo quiz; no new
     # webhook update kind, so no re-registration is needed.
@@ -1134,7 +1200,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 action[len("livello:"):],
                 message_id=getattr(call.message, "message_id", None),
             )
-        elif action == "lezione":
+        elif action == "lezioni":
             send_lesson_list(bot, storage, chat_id)
         elif action == "quiz":
             start_demo_quiz(bot, chat_id)

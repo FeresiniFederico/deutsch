@@ -232,6 +232,75 @@ class TestSeed(unittest.TestCase):
         data["levels"]["A2"]["chapters"][-1]["position"] = 10
         self.assertTrue(engine.validate_seed(data))
 
+    def test_seed_loader_binds_are_not_oracle_reserved(self):
+        # Regression: the level bind was named after the LEVEL
+        # reserved word, which Oracle rejects as a bind name
+        # (ORA-01745). Run every loader statement (including
+        # --unpublish-missing) against a recording fake and
+        # check placeholders against the bind dicts.
+        import importlib.util
+        import re
+
+        root = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location(
+            "seed_lessons", os.path.join(root, "db", "seed_lessons.py"))
+        loader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loader)
+        with open(os.path.join(
+                root, "db", "seeds", "lessons.json"),
+                encoding="utf-8") as fh:
+            data = json.load(fh)
+
+        calls = []
+
+        class FakeCursor:
+            def execute(self, sql, binds=None):
+                self.sql = sql
+                calls.append((sql, dict(binds or {})))
+
+            def fetchone(self):
+                if "SELECT chapter_id FROM" in self.sql:
+                    return (5,)
+                return None  # chapter not seeded yet
+
+            def fetchall(self):
+                # One published chapter absent from the seed, so
+                # the unpublish-missing update also runs.
+                return [("A2", "capitolo-rimosso")]
+
+        class FakeConn:
+            def cursor(self):
+                return FakeCursor()
+
+            def commit(self):
+                pass
+
+        chapters, exercises = loader.apply_seed(
+            FakeConn(), data, unpublish_missing=True)
+        self.assertGreater(chapters, 0)
+        self.assertGreater(exercises, 0)
+        self.assertTrue(calls)
+        # Oracle reserved words that must never be bind names.
+        reserved = {
+            "level", "user", "date", "order", "group", "table",
+            "select", "from", "where", "rowid", "rownum",
+            "sysdate", "dual", "connect", "start", "prior",
+        }
+        seen = set()
+        for sql, binds in calls:
+            placeholders = set(re.findall(
+                r":([a-z_][a-z0-9_]*)", sql))
+            seen |= placeholders
+            self.assertEqual(
+                placeholders, set(binds),
+                f"binds do not match placeholders in: {sql}")
+            self.assertFalse(
+                placeholders & reserved,
+                f"reserved bind name in: {sql}")
+        self.assertIn("lvl", seen)
+        self.assertNotIn("level", seen)
+
 
 class TestHandlerFlow(unittest.TestCase):
     def setUp(self):

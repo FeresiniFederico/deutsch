@@ -49,6 +49,7 @@ from datetime import date, datetime, timedelta, timezone
 from services.storage import (
     CONVERSATION_STATUS,
     LessonsUnavailableError,
+    PersonalWordsUnavailableError,
     MAX_CONVERSATION_HISTORY,
     StorageService,
     trim_conversation_history,
@@ -1666,6 +1667,97 @@ class OracleStorage(StorageService):
         except Exception as e:
             if not _is_missing_table(e):
                 raise
+
+    # -- Personal-words wizard (migration 0018) --------------------
+    # One wizard state row per chat (PK chat_id), JSON payload,
+    # 30-minute expiry refreshed on every step (expired rows
+    # read back flagged, so the handler can say so once). DB-backed so a
+    # step started on one instance continues on the other.
+    # Missing table (deploy ahead of 0018) raises
+    # PersonalWordsUnavailableError: /parola shows a visible
+    # Italian message and typed input is never intercepted.
+
+    supports_personal_words = True
+
+    def _wizard_guard(self, fn):
+        try:
+            return fn()
+        except Exception as e:
+            if _is_missing_table(e):
+                raise PersonalWordsUnavailableError(
+                    "personal_word_wizard table missing "
+                    "(migration 0018)"
+                ) from e
+            raise
+
+    def get_personal_context(self, chat_id) -> str:
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        row = self._query_one(
+            "SELECT personal_context FROM users "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+        return _text(row[0]) if row else ""
+
+    def set_personal_context(self, chat_id, text: str) -> None:
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        self._write(
+            "UPDATE users SET personal_context = :personal_context, "
+            "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
+            {"personal_context": text, "chat_id": cid},
+        )
+
+    def get_personal_word_wizard(self, chat_id) -> dict | None:
+        cid = self._require_chat_id(chat_id)
+        row = self._wizard_guard(lambda: self._query_one(
+            "SELECT step, payload, "
+            "CASE WHEN expires_at > SYSTIMESTAMP THEN 1 ELSE 0 END "
+            "FROM personal_word_wizard "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        ))
+        if row is None:
+            return None
+        try:
+            data = json.loads(_text(row[1]))
+        except (ValueError, TypeError):
+            logger.warning(
+                "Corrupt wizard payload for chat %s", cid)
+            return None
+        if not isinstance(data, dict):
+            return None
+        return {"step": _text(row[0]), "data": data,
+                "expired": not (len(row) > 2 and row[2])}
+
+    def set_personal_word_wizard(self, chat_id, step: str,
+                                 data: dict) -> None:
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        self._wizard_guard(lambda: self._write(
+            "MERGE INTO personal_word_wizard w "
+            "USING (SELECT :chat_id AS chat_id FROM dual) s "
+            "ON (w.chat_id = s.chat_id) "
+            "WHEN MATCHED THEN UPDATE SET step = :step, "
+            "payload = :payload, updated_at = SYSTIMESTAMP, "
+            "expires_at = SYSTIMESTAMP + INTERVAL '30' MINUTE "
+            "WHEN NOT MATCHED THEN INSERT "
+            "(chat_id, step, payload, updated_at, expires_at) "
+            "VALUES (:chat_id, :step, :payload, SYSTIMESTAMP, "
+            "SYSTIMESTAMP + INTERVAL '30' MINUTE)",
+            {"chat_id": cid, "step": step,
+             "payload": json.dumps(data, ensure_ascii=False)},
+        ))
+
+    def clear_personal_word_wizard(self, chat_id) -> bool:
+        cid = self._require_chat_id(chat_id)
+        rowcount = self._wizard_guard(lambda: self._write(
+            "DELETE FROM personal_word_wizard "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        ))
+        return rowcount > 0
 
     # -- Context --------------------------------------------------------
 
