@@ -36,7 +36,6 @@ def render_all_prompts(level):
         "audio_translation": Prompts.audio_translation(CONTEXT, level),
         "daily_exercise": Prompts.daily_exercise(CONTEXT, False, level),
         "daily_exercise_friday": Prompts.daily_exercise(CONTEXT, True, level),
-        "flashcards": Prompts.flashcards(CONTEXT, level),
         "exercise_correction": Prompts.exercise_correction(
             CONTEXT, "Ich habe ein Hund.", level),
         "correction_study_guide_html": Prompts.correction_study_guide_html(

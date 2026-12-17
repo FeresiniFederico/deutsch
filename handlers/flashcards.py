@@ -1,45 +1,41 @@
 """
 Button-driven flashcards (``flashcards`` / ``flashcard``).
 
-Replaces the old spoiler message: Telegram reveals every spoiler
-in a message on the first tap and cannot re-hide them without
-leaving the chat, so solutions could not be shown one by one.
-Now one card at a time is edited in place:
+Cards are generated deterministically from the learning
+context, which is a word list (``German = Italian`` or
+``- German \u2014 Italian`` lines, common level list plus the
+personal list): parse the lines, sample at random without
+replacement, done. No AI request, so a set is instant and
+free; the trade-off is no example sentence on the solution.
 
-- front visible, solution hidden until 👁 Mostra soluzione;
-- 🙈 Nascondi covers it again immediately;
-- ⬅️/➡️ move between cards (solution starts hidden again),
-  progress ``x/N``, 🔁 Ricomincia and 🆕 Nuove flashcards.
-
-Gemini is asked for structured JSON
-``{"cards": [{"front": ..., "back": ..., "example": ...}]}``
-(see ``Prompts.flashcards``); a legacy free-text reply (numbered
-prompts with ``<tg-spoiler>`` answers) is still parsed as a
-fallback so a model that ignores the format does not break the
-command. No spoiler tags are ever sent to Telegram.
+One card at a time is edited in place: front (Italian)
+visible, solution (German) hidden until \U0001f441 Mostra soluzione;
+\U0001f648 Nascondi covers it again; navigation, progress ``x/N``,
+\U0001f501 Ricomincia and \U0001f195 Nuove flashcards. (Spoilers were
+rejected: Telegram reveals every spoiler in a message on the
+first tap and cannot re-hide them.)
 
 The card set is a session: stored in the DB
 (``flashcard_sessions``, migration 0013) when the backend
-supports it, with an in-process cache as fallback (deploy
-ahead of the migration / DB write failure). Buttons carry only
-``fc:<session>:<index>:<revealed>:<action>`` in callback_data.
+supports it, with an in-process cache as fallback. Buttons
+carry only ``fc:<session>:<index>:<revealed>:<action>``.
 """
 import html
-import json
 import logging
+import random
 import re
 import threading
 import uuid
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from prompts.templates import Prompts
-from services.telegram_ux import send_chat_action
 
 logger = logging.getLogger(__name__)
 
 CALLBACK_PREFIX = "fc:"
 MAX_CARDS = 20
+DEFAULT_CARDS = 10
+MIN_CARDS = 5
 
 # In-process session cache: session_id -> (chat_id, cards).
 # Authoritative only when the DB store is unavailable; also
@@ -52,88 +48,63 @@ _MAX_MEMORY_SESSIONS = 200
 # -- Parsing ------------------------------------------------------
 
 _TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
-_SPOILER_RE = re.compile(
-    r"<tg-spoiler>(.*?)</tg-spoiler>", re.IGNORECASE | re.DOTALL
-)
-_NUMBERING_RE = re.compile(r"^\s*\d+\s*[.)]\s*")
+_BULLET_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+\s*[.)])\s*")
+# Separator preference: "=" first (personal list, verb principal
+# parts keep their hyphens), then em/en dash (common lists),
+# then a spaced hyphen. Unspaced hyphens inside words never split.
+_SEPARATORS = ("=", "\u2014", "\u2013", " - ")
+_MAX_ENTRY_CHARS = 120
 
 
 def _clean(text) -> str:
     if not isinstance(text, str):
         return ""
-    return _TAG_RE.sub("", text).strip()
+    text = _TAG_RE.sub("", text)
+    return text.strip().strip("*_`").strip()
 
 
-def _normalise_cards(raw_cards) -> list[dict]:
-    cards = []
-    if not isinstance(raw_cards, list):
-        return cards
-    for raw in raw_cards:
-        if not isinstance(raw, dict):
+def _split_entry(line: str) -> tuple[str, str] | None:
+    for sep in _SEPARATORS:
+        if sep in line:
+            german, italian = line.split(sep, 1)
+            german, italian = _clean(german), _clean(italian)
+            if german and italian:
+                return german, italian
+            return None
+    return None
+
+
+def parse_word_list(context: str | None) -> list[dict]:
+    """Cards from a word-list context, front=Italian, back=German.
+
+    Malformed lines (headers, prose, missing side, overlong
+    entries) are ignored. Duplicates collapse by German term,
+    later entries winning, so a personal entry overrides the
+    common list's translation of the same word. Grammar notes
+    in parentheses are kept as part of the German side.
+    """
+    entries: dict[str, dict] = {}
+    for raw in (context or "").splitlines():
+        line = _BULLET_RE.sub("", raw).strip()
+        if not line or line.endswith(":"):
             continue
-        front = _clean(raw.get("front") or raw.get("prompt") or "")
-        back = _clean(
-            raw.get("back") or raw.get("answer")
-            or raw.get("translation") or ""
-        )
-        example = _clean(raw.get("example") or "")
-        if front and back:
-            cards.append(
-                {"front": front, "back": back, "example": example}
-            )
-        if len(cards) >= MAX_CARDS:
-            break
-    return cards
+        pair = _split_entry(line)
+        if pair is None:
+            continue
+        german, italian = pair
+        if len(german) > _MAX_ENTRY_CHARS or len(italian) > _MAX_ENTRY_CHARS:
+            continue
+        entries[german.casefold()] = {
+            "front": italian, "back": german, "example": "",
+        }
+    return list(entries.values())
 
 
-def _parse_json_cards(reply: str) -> list[dict]:
-    text = reply.strip()
-    # Tolerate a markdown code fence around the JSON.
-    text = re.sub(r"^```(?:json)?\s*", "", text)
-    text = re.sub(r"\s*```$", "", text)
-    start = min(
-        (i for i in (text.find("{"), text.find("[")) if i >= 0),
-        default=-1,
-    )
-    if start < 0:
-        return []
-    try:
-        data, _ = json.JSONDecoder().raw_decode(text[start:])
-    except (ValueError, TypeError):
-        return []
-    if isinstance(data, dict):
-        data = data.get("cards") or data.get("flashcards") or []
-    return _normalise_cards(data)
-
-
-def _parse_legacy_cards(reply: str) -> list[dict]:
-    """Fallback: numbered prompt lines + <tg-spoiler> answers."""
-    cards = []
-    pending_front = ""
-    for line in reply.splitlines():
-        spoilers = _SPOILER_RE.findall(line)
-        visible = _clean(_SPOILER_RE.sub("", line))
-        visible = _NUMBERING_RE.sub("", visible).strip(" -–—:")
-        if spoilers:
-            back = _clean(" ".join(spoilers))
-            front = visible or pending_front
-            if front and back:
-                cards.append(
-                    {"front": front, "back": back, "example": ""}
-                )
-            pending_front = ""
-        elif visible:
-            pending_front = visible
-        if len(cards) >= MAX_CARDS:
-            break
-    return cards
-
-
-def parse_flashcards(reply: str | None) -> list[dict]:
-    """Cards from a Gemini reply: structured JSON, else legacy."""
-    if not reply:
-        return []
-    return _parse_json_cards(reply) or _parse_legacy_cards(reply)
+def sample_cards(cards: list[dict], count: int = DEFAULT_CARDS,
+                 rng: random.Random | None = None) -> list[dict]:
+    """Random sample without replacement, shuffled order."""
+    rng = rng or random
+    return rng.sample(cards, min(count, len(cards)))
 
 
 # -- Sessions -----------------------------------------------------
@@ -262,32 +233,25 @@ def _send_card(bot, chat_id, session_id, cards, index=0, revealed=False):
 
 # -- Command / callback handling ----------------------------------
 
-def generate_cards(storage, chat_id, gemini, level=None) -> list[dict]:
-    """One Gemini call -> parsed cards ([] when unusable)."""
-    context_text = storage.get_context(chat_id)
-    if not context_text:
+def generate_cards(storage, chat_id, count: int = DEFAULT_CARDS,
+                   rng: random.Random | None = None) -> list[dict]:
+    """Instant deterministic set from the word-list context."""
+    entries = parse_word_list(storage.get_context(chat_id))
+    if len(entries) < MIN_CARDS:
         return []
-    prompt = Prompts.flashcards(context_text, level=level)
-    return parse_flashcards(gemini.generate_content(prompt))
+    return sample_cards(entries, count=count, rng=rng)
 
 
-def start_flashcards(bot, chat_id, storage, gemini, level=None) -> None:
-    """Generates a set and sends card 1 with its buttons."""
+def start_flashcards(bot, chat_id, storage) -> None:
+    """Samples a set from the context and sends card 1."""
     try:
-        if not storage.get_context(chat_id):
-            bot.send_message(
-                chat_id,
-                "⚠️ Il contesto è vuoto, impossibile generare "
-                "le flashcards.",
-            )
-            return
-        send_chat_action(bot, chat_id, "typing")
-        cards = generate_cards(storage, chat_id, gemini, level=level)
+        cards = generate_cards(storage, chat_id)
         if not cards:
             bot.send_message(
                 chat_id,
-                "⚠️ Non sono riuscito a generare le flashcards. "
-                "Riprova tra poco con 'flashcards'.",
+                "\u26a0\ufe0f Non ci sono abbastanza parole nel contesto "
+                "per creare le flashcards (servono almeno "
+                f"{MIN_CARDS} voci 'parola = traduzione').",
             )
             return
         session_id = create_session(storage, chat_id, cards)
@@ -296,14 +260,12 @@ def start_flashcards(bot, chat_id, storage, gemini, level=None) -> None:
         logger.error("Error generating flashcards: %s", e)
         bot.send_message(
             chat_id,
-            "⚠️ Errore durante la creazione delle flashcards. "
+            "\u26a0\ufe0f Errore durante la creazione delle flashcards. "
             "Riprova tra poco.",
         )
 
 
-def handle_flashcard_callback(
-    bot, call, storage, gemini=None, level=None,
-) -> bool:
+def handle_flashcard_callback(bot, call, storage) -> bool:
     """Handles one ``fc:`` button tap. True when it was ours.
 
     Show/hide and navigation edit the card message in place, so
@@ -339,16 +301,10 @@ def handle_flashcard_callback(
         return True
 
     if action == "w":
-        # New set: generation takes seconds, run it off the
-        # callback thread; the old card stays usable meanwhile.
-        bot.answer_callback_query(call.id, text="🆕 Genero nuove flashcards…")
-        if gemini is not None:
-            threading.Thread(
-                target=start_flashcards,
-                args=(bot, chat_id, storage, gemini),
-                kwargs={"level": level},
-                daemon=True,
-            ).start()
+        # New set is instant (deterministic sampling, no AI),
+        # so generate inline on the callback thread.
+        bot.answer_callback_query(call.id, text="🆕 Nuove flashcards")
+        start_flashcards(bot, chat_id, storage)
         return True
 
     if action == "v":

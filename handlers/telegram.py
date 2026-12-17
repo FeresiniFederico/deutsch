@@ -491,18 +491,16 @@ def handle_text_command(bot: TeleBot, chat_id: int | str, storage: StorageServic
     ensure_next_text_async(bot, chat_id, storage, gemini)
 
 
-def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
+def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: StorageService) -> None:
     """Handles 'flashcards': button-driven cards, one at a time.
 
-    Structured JSON from Gemini, stored as a DB session;
-    show/hide and navigation edit the card message in place
+    Deterministic random sample from the word-list context
+    (no AI request), stored as a DB session; show/hide and
+    navigation edit the card message in place
     (handlers/flashcards.py). No spoiler tags: Telegram
     revealed them all on the first tap.
     """
-    start_flashcards(
-        bot, chat_id, storage, gemini,
-        level=_user_level(storage, chat_id),
-    )
+    start_flashcards(bot, chat_id, storage)
 
 def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageService) -> None:
     """Handles 'context': shows the current learning context."""
@@ -997,12 +995,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             return
 
         if command in ("flashcards", "flashcard", "/flashcards", "/flashcard"):
-            bot.reply_to(message, "🃏 Preparazione delle flashcards dal contesto...")
-            threading.Thread(
-                target=handle_flashcards_command,
-                args=(bot, chat_id, storage, gemini),
-                daemon=True,
-            ).start()
+            # Instant deterministic sampling: no thread, no AI.
+            handle_flashcards_command(bot, chat_id, storage)
             return
 
         if command == "test pay":
@@ -1058,10 +1052,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
             bot.answer_callback_query(call.id)
             return
-        handle_flashcard_callback(
-            bot, call, storage, gemini,
-            level=_user_level(storage, chat_id),
-        )
+        handle_flashcard_callback(bot, call, storage)
 
     # Lesson chapter/exercise buttons (lesson: prefix).
     @bot.callback_query_handler(

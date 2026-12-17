@@ -55,7 +55,6 @@ class TestTeacherSentence(unittest.TestCase):
         prompts = [
             Prompts.daily_exercise("der Hund = il cane", False, level="B1"),
             Prompts.daily_exercise("der Hund = il cane", True, level="B1"),
-            Prompts.flashcards("der Hund = il cane", level="B1"),
             Prompts.text_msg("der Hund = il cane", level="B1"),
             Prompts.audio_translation("Il cane", level="B1"),
             Prompts.exercise_correction("Frase", "Antwort", level="B1"),
