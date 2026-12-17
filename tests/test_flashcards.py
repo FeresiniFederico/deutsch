@@ -1,8 +1,8 @@
 """
 Tests for button-driven flashcards (handlers/flashcards.py):
-structured JSON parsing with legacy fallback, show/hide one
-solution at a time, navigation, session isolation, stale
-callbacks, and the Oracle session store SQL shapes.
+deterministic word-list parsing and sampling (no AI),
+show/hide one solution at a time, navigation, session
+isolation, stale callbacks, and the DB session store.
 """
 
 import os
@@ -14,12 +14,11 @@ from tests.stubs import install_stubs
 
 install_stubs()
 
-import json
+import random
 import unittest
 from unittest.mock import MagicMock
 
 from handlers import flashcards as fc
-from prompts.templates import Prompts
 
 CARDS = [
     {"front": "Mangiare", "back": "essen - aß - gegessen",
@@ -29,6 +28,20 @@ CARDS = [
      "example": ""},
 ]
 
+CONTEXT = """- der Hund — il cane
+- die Katze — il gatto
+- das Haus — la casa
+- essen - aß - gegessen = mangiare
+- gehen = andare
+- beschweren (sich) — lamentarsi
+
+Parole personali:
+der Hund = il cane (personale)
+kaputt = rotto
+riga malformata senza separatore
+= senza tedesco
+ohne Übersetzung =
+"""
 
 def _call(data, chat_id=123, message_id=7):
     call = MagicMock()
@@ -41,7 +54,7 @@ def _call(data, chat_id=123, message_id=7):
 
 def _storage(cards_by_session=None):
     storage = MagicMock()
-    storage.get_context.return_value = "der Hund = il cane"
+    storage.get_context.return_value = CONTEXT
     storage.save_flashcard_session.return_value = None
     store = cards_by_session or {}
     storage.get_flashcard_session.side_effect = (
@@ -51,38 +64,42 @@ def _storage(cards_by_session=None):
 
 
 class TestParsing(unittest.TestCase):
-    def test_structured_json(self):
-        reply = json.dumps({"cards": CARDS})
-        self.assertEqual(fc.parse_flashcards(reply), CARDS)
+    def test_parses_equals_and_dash_lines(self):
+        cards = fc.parse_word_list(CONTEXT)
+        by_back = {c["back"]: c["front"] for c in cards}
+        self.assertEqual(by_back["die Katze"], "il gatto")
+        self.assertEqual(by_back["essen - aß - gegessen"], "mangiare")
+        self.assertEqual(by_back["beschweren (sich)"], "lamentarsi")
+        self.assertEqual(by_back["kaputt"], "rotto")
 
-    def test_json_with_fence_and_prose(self):
-        reply = "Ecco:\n```json\n" + json.dumps(CARDS) + "\n```"
-        self.assertEqual(fc.parse_flashcards(reply), CARDS)
+    def test_personal_entry_overrides_common_duplicate(self):
+        cards = fc.parse_word_list(CONTEXT)
+        hund = [c for c in cards if c["back"] == "der Hund"]
+        self.assertEqual(len(hund), 1)
+        self.assertEqual(hund[0]["front"], "il cane (personale)")
 
-    def test_legacy_spoiler_fallback(self):
-        reply = (
-            "1. Mangiare\n<tg-spoiler>essen - aß - gegessen</tg-spoiler>\n\n"
-            "2. La casa\n<tg-spoiler>Das Haus</tg-spoiler>\n"
-        )
-        cards = fc.parse_flashcards(reply)
-        self.assertEqual(len(cards), 2)
-        self.assertEqual(cards[0]["front"], "Mangiare")
-        self.assertEqual(cards[0]["back"], "essen - aß - gegessen")
-        self.assertEqual(cards[1]["back"], "Das Haus")
+    def test_malformed_lines_ignored(self):
+        self.assertEqual(fc.parse_word_list(""), [])
+        self.assertEqual(fc.parse_word_list(None), [])
+        self.assertEqual(fc.parse_word_list("nessuna carta\nParole personali:"), [])
+        cards = fc.parse_word_list(CONTEXT)
+        fronts = [c["front"] for c in cards]
+        self.assertNotIn("senza tedesco", fronts)
+        self.assertTrue(all(c["example"] == "" for c in cards))
 
-    def test_garbage_and_empty(self):
-        self.assertEqual(fc.parse_flashcards(""), [])
-        self.assertEqual(fc.parse_flashcards(None), [])
-        self.assertEqual(fc.parse_flashcards("nessuna carta"), [])
+    def test_sample_without_replacement(self):
+        cards = fc.parse_word_list(CONTEXT)
+        sample = fc.sample_cards(cards, count=5, rng=random.Random(42))
+        self.assertEqual(len(sample), 5)
+        self.assertEqual(len({c["back"] for c in sample}), 5)
+        # Same seed, same sample: deterministic given the rng.
+        again = fc.sample_cards(cards, count=5, rng=random.Random(42))
+        self.assertEqual(sample, again)
+        # Count larger than the pool returns the whole pool.
         self.assertEqual(
-            fc.parse_flashcards('{"cards": [{"front": "x"}]}'), []
+            len(fc.sample_cards(cards, count=99, rng=random.Random(1))),
+            len(cards),
         )
-
-    def test_prompt_asks_json_no_spoilers(self):
-        prompt = Prompts.flashcards("der Hund = il cane", level="A2")
-        self.assertIn('"cards"', prompt)
-        self.assertIn("JSON", prompt)
-        self.assertNotIn("<tg-spoiler>", prompt)
 
 
 class TestRendering(unittest.TestCase):
@@ -173,29 +190,38 @@ class TestStart(unittest.TestCase):
     def setUp(self):
         fc._sessions.clear()
 
-    def test_start_sends_first_card_hidden(self):
+    def test_start_sends_first_card_hidden_no_ai(self):
         storage = _storage()
-        gemini = MagicMock()
-        gemini.generate_content.return_value = json.dumps(
-            {"cards": CARDS}
-        )
         bot = MagicMock()
-        fc.start_flashcards(bot, 123, storage, gemini, level="A2")
+        fc.start_flashcards(bot, 123, storage)
         text = bot.send_message.call_args[0][1]
-        self.assertIn("Flashcard 1/3", text)
-        self.assertNotIn("essen", text)
+        self.assertIn("Flashcard 1/", text)
         self.assertNotIn("tg-spoiler", text)
         markup = bot.send_message.call_args[1]["reply_markup"]
         self.assertIsNotNone(markup)
 
-    def test_start_unusable_reply_is_visible_error(self):
+    def test_start_too_few_words_is_visible_error(self):
         storage = _storage()
-        gemini = MagicMock()
-        gemini.generate_content.return_value = "boh"
+        storage.get_context.return_value = "der Hund = il cane"
         bot = MagicMock()
-        fc.start_flashcards(bot, 123, storage, gemini)
+        fc.start_flashcards(bot, 123, storage)
         self.assertIn(
-            "Non sono riuscito", bot.send_message.call_args[0][1]
+            "Non ci sono abbastanza parole",
+            bot.send_message.call_args[0][1],
+        )
+
+    def test_new_set_callback_regenerates(self):
+        storage = _storage()
+        sid = fc.create_session(storage, 123, CARDS)
+        bot = MagicMock()
+        data = fc._data(sid, 0, False, "w")
+        self.assertTrue(
+            fc.handle_flashcard_callback(bot, _call(data), storage)
+        )
+        # A fresh card message was sent for the new set.
+        bot.send_message.assert_called()
+        self.assertIn(
+            "Flashcard 1/", bot.send_message.call_args[0][1]
         )
 
     def test_db_session_survives_memory_clear(self):

@@ -66,11 +66,6 @@ class TestBotModules(unittest.TestCase):
         # context update after the marker instead of the old wording.
         self.assertIn("Context Update Requirement", friday_prompt)
 
-        flashcards_prompt = Prompts.flashcards(context=context)
-        # Structured JSON now; spoilers revealed all at once.
-        self.assertIn('"cards"', flashcards_prompt)
-        self.assertNotIn("<tg-spoiler>", flashcards_prompt)
-
         audio_prompt = Prompts.audio_translation(context=context)
         self.assertIn("Translate the Italian text contained in the context above into German", audio_prompt)
 

@@ -240,32 +240,6 @@ Immediately after this marker, output the **complete updated Learning Context** 
         return f"{base_prompt.strip()}\n\n{friday_extension.strip()}"
 
     @staticmethod
-    def flashcards(context: str, level: str | None = None) -> str:
-        """Prompt for structured-JSON flashcards.
-
-        The bot renders one card at a time with show/hide
-        buttons, so Gemini returns data, not presentation:
-        no spoiler tags, no HTML, no numbering.
-        """
-        lvl = Prompts.normalise_level(level)
-        return f"""
-{Prompts.teacher_sentence(lvl)}
-
-*** Learning Context (German {lvl} Level) ***
-{context}
-
-Task: Create 10 flashcards to review random words or verbs extracted ONLY from the context above.
-
-STRICT OUTPUT INSTRUCTIONS:
-- Return ONLY a JSON object, no introduction, no conclusion, no markdown code fence.
-- Schema: {{"cards": [{{"front": "...", "back": "...", "example": "..."}}]}}
-- "front": the visible prompt, e.g. the Italian word or expression to translate.
-- "back": the hidden solution, e.g. the German word with article, or verb with its principal parts (essen - aß - gegessen).
-- "example": one short German example sentence using the word.
-- Plain text only inside the strings: no HTML tags, no spoiler tags.
-"""
-
-    @staticmethod
     def exercise_correction(exercise_context: str, student_answer: str, level: str | None = None) -> str:
         """Prompt to correct user's German translation solutions."""
         return f"""
