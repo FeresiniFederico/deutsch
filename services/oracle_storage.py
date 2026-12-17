@@ -48,6 +48,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from services.storage import (
     CONVERSATION_STATUS,
+    LessonsUnavailableError,
     MAX_CONVERSATION_HISTORY,
     StorageService,
     trim_conversation_history,
@@ -1369,6 +1370,302 @@ class OracleStorage(StorageService):
             )
             return None
         return cards if isinstance(cards, list) and cards else None
+
+
+    # -- Lessons (migration 0017) -----------------------------------
+    # Chapters/exercises content is DB-stored (seed loader writes
+    # it as ADMIN); the bot writes sessions/progress. Missing
+    # tables (deploy ahead of 0017) raise LessonsUnavailableError
+    # so the handler shows a visible Italian message.
+
+    supports_lessons = True
+
+    def _lesson_guard(self, fn):
+        try:
+            return fn()
+        except Exception as e:
+            if _is_missing_table(e):
+                raise LessonsUnavailableError(
+                    "lesson tables missing (migration 0017)"
+                ) from e
+            raise
+
+    def list_lesson_chapters(self, chat_id, level: str) -> list[dict]:
+        cid = self._require_chat_id(chat_id)
+        rows = self._lesson_guard(lambda: self._query_all(
+            "SELECT c.chapter_id, c.slug, c.position, c.title_it, "
+            "p.completed_at, "
+            "(SELECT COUNT(*) FROM lesson_exercises e "
+            " WHERE e.chapter_id = c.chapter_id "
+            " AND e.is_published = 1) "
+            "FROM lesson_chapters c "
+            "LEFT JOIN user_chapter_progress p "
+            "ON p.chapter_id = c.chapter_id AND p.chat_id = :chat_id "
+            "WHERE c.level_code = :level_code AND c.is_published = 1 "
+            "ORDER BY c.position, c.slug",
+            {"chat_id": cid, "level_code": str(level).upper()},
+        ))
+        return [{
+            "chapter_id": int(r[0]), "slug": _text(r[1]),
+            "position": int(r[2]), "title_it": _text(r[3]),
+            "completed": r[4] is not None,
+            "exercise_count": int(r[5] or 0),
+        } for r in rows]
+
+    def get_lesson_chapter(self, chapter_id) -> dict | None:
+        row = self._lesson_guard(lambda: self._query_one(
+            "SELECT chapter_id, level_code, slug, position, "
+            "title_it, content, content_version, "
+            "(SELECT COUNT(*) FROM lesson_exercises e "
+            " WHERE e.chapter_id = lesson_chapters.chapter_id "
+            " AND e.is_published = 1) "
+            "FROM lesson_chapters "
+            "WHERE chapter_id = :chapter_id AND is_published = 1",
+            {"chapter_id": int(chapter_id)},
+        ))
+        if row is None:
+            return None
+        return {
+            "chapter_id": int(row[0]), "level_code": _text(row[1]),
+            "slug": _text(row[2]), "position": int(row[3]),
+            "title_it": _text(row[4]), "content": _text(row[5]),
+            "content_version": int(row[6] or 1),
+            "exercise_count": int(row[7] or 0),
+        }
+
+    def list_lesson_exercises(self, chapter_id) -> list[dict]:
+        rows = self._lesson_guard(lambda: self._query_all(
+            "SELECT exercise_id, slug, position, exercise_type, "
+            "prompt, payload, explanation_it "
+            "FROM lesson_exercises "
+            "WHERE chapter_id = :chapter_id AND is_published = 1 "
+            "ORDER BY position, slug",
+            {"chapter_id": int(chapter_id)},
+        ))
+        return [{
+            "exercise_id": int(r[0]), "slug": _text(r[1]),
+            "position": int(r[2]), "exercise_type": _text(r[3]),
+            "prompt": _text(r[4]), "payload": _text(r[5]),
+            "explanation_it": _text(r[6]),
+        } for r in rows]
+
+    def _lesson_transaction(self, work):
+        pool = self._get_pool()
+        conn = pool.acquire()
+        try:
+            cur = conn.cursor()
+            try:
+                result = work(cur)
+                conn.commit()
+                return result
+            except Exception as e:
+                conn.rollback()
+                if _is_missing_table(e):
+                    raise LessonsUnavailableError(
+                        "lesson tables missing (migration 0017)"
+                    ) from e
+                raise
+            finally:
+                cur.close()
+        finally:
+            pool.release(conn)
+
+    def start_lesson_session(self, chat_id, chapter_id,
+                             exercise_ids: list[int]) -> int:
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+
+        def work(cur):
+            cur.execute(
+                "UPDATE lesson_attempt_sessions "
+                "SET state = 'abandoned' "
+                "WHERE chat_id = :chat_id AND state = 'active'",
+                {"chat_id": cid},
+            )
+            cur.execute(
+                "DELETE FROM lesson_attempt_sessions "
+                "WHERE state IN ('finished','abandoned','expired') "
+                "AND expires_at < SYSTIMESTAMP",
+            )
+            out = cur.var(int)
+            cur.execute(
+                "INSERT INTO lesson_attempt_sessions "
+                "(chat_id, chapter_id, state, exercise_ids, "
+                "current_idx, correct_count) VALUES "
+                "(:chat_id, :chapter_id, 'active', :exercise_ids, "
+                "0, 0) RETURNING session_id INTO :session_id",
+                {"chat_id": cid, "chapter_id": int(chapter_id),
+                 "exercise_ids": json.dumps(
+                     [int(i) for i in exercise_ids]),
+                 "session_id": out},
+            )
+            value = out.getvalue()
+            return int(value[0] if isinstance(value, list) else value)
+
+        return self._lesson_transaction(work)
+
+    @staticmethod
+    def _session_row(row) -> dict | None:
+        if row is None:
+            return None
+        try:
+            ids = json.loads(_text(row[4]))
+        except (ValueError, TypeError):
+            ids = []
+        return {
+            "session_id": int(row[0]), "chat_id": int(row[1]),
+            "chapter_id": int(row[2]), "state": _text(row[3]),
+            "exercise_ids": [int(i) for i in ids] if isinstance(
+                ids, list) else [],
+            "current_idx": int(row[5] or 0),
+            "correct_count": int(row[6] or 0),
+            "partial_answer": _text(row[7]) or None,
+        }
+
+    _SESSION_COLS = (
+        "session_id, chat_id, chapter_id, state, exercise_ids, "
+        "current_idx, correct_count, partial_answer"
+    )
+
+    def get_lesson_session(self, chat_id, session_id) -> dict | None:
+        cid = self._require_chat_id(chat_id)
+        row = self._lesson_guard(lambda: self._query_one(
+            f"SELECT {self._SESSION_COLS} "
+            "FROM lesson_attempt_sessions "
+            "WHERE session_id = :session_id AND chat_id = :chat_id",
+            {"session_id": int(session_id), "chat_id": cid},
+        ))
+        return self._session_row(row)
+
+    def get_active_lesson_session(self, chat_id) -> dict | None:
+        cid = self._require_chat_id(chat_id)
+        row = self._lesson_guard(lambda: self._query_one(
+            f"SELECT {self._SESSION_COLS} "
+            "FROM lesson_attempt_sessions "
+            "WHERE chat_id = :chat_id AND state = 'active' "
+            "AND expires_at > SYSTIMESTAMP",
+            {"chat_id": cid},
+        ))
+        return self._session_row(row)
+
+    def set_lesson_partial(self, session_id, expected_idx: int,
+                           partial: str | None) -> bool:
+        rowcount = self._lesson_guard(lambda: self._write(
+            "UPDATE lesson_attempt_sessions "
+            "SET partial_answer = :partial "
+            "WHERE session_id = :session_id AND state = 'active' "
+            "AND current_idx = :expected_idx",
+            {"session_id": int(session_id), "partial": partial,
+             "expected_idx": int(expected_idx)},
+        ))
+        return rowcount > 0
+
+    def advance_lesson_session(self, session_id, expected_idx: int,
+                               correct_delta: int) -> bool:
+        rowcount = self._lesson_guard(lambda: self._write(
+            "UPDATE lesson_attempt_sessions "
+            "SET current_idx = current_idx + 1, "
+            "correct_count = correct_count + :delta, "
+            "partial_answer = NULL "
+            "WHERE session_id = :session_id AND state = 'active' "
+            "AND current_idx = :expected_idx",
+            {"session_id": int(session_id),
+             "delta": int(correct_delta),
+             "expected_idx": int(expected_idx)},
+        ))
+        return rowcount > 0
+
+    def finish_lesson_session(self, chat_id, session_id) -> dict | None:
+        cid = self._require_chat_id(chat_id)
+
+        def work(cur):
+            cur.execute(
+                f"SELECT {self._SESSION_COLS} "
+                "FROM lesson_attempt_sessions "
+                "WHERE session_id = :session_id "
+                "AND chat_id = :chat_id AND state = 'active' "
+                "FOR UPDATE",
+                {"session_id": int(session_id), "chat_id": cid},
+            )
+            session = self._session_row(cur.fetchone())
+            if session is None:
+                return None
+            total = len(session["exercise_ids"])
+            if session["current_idx"] < total:
+                return None
+            correct = session["correct_count"]
+            completed = total > 0 and correct == total
+            cur.execute(
+                "UPDATE lesson_attempt_sessions "
+                "SET state = 'finished' WHERE session_id = :session_id",
+                {"session_id": int(session_id)},
+            )
+            cur.execute(
+                "SELECT content_version FROM lesson_chapters "
+                "WHERE chapter_id = :chapter_id",
+                {"chapter_id": session["chapter_id"]},
+            )
+            row = cur.fetchone()
+            version = int(row[0]) if row else 1
+            cur.execute(
+                "MERGE INTO user_chapter_progress p USING "
+                "(SELECT :chat_id AS chat_id, "
+                ":chapter_id AS chapter_id FROM dual) s "
+                "ON (p.chat_id = s.chat_id "
+                "AND p.chapter_id = s.chapter_id) "
+                "WHEN MATCHED THEN UPDATE SET "
+                "p.attempts = p.attempts + 1, "
+                "p.best_correct = GREATEST(p.best_correct, :correct), "
+                "p.best_total = CASE WHEN :correct >= p.best_correct "
+                "THEN :total ELSE p.best_total END, "
+                "p.completed_at = COALESCE(p.completed_at, "
+                "CASE WHEN :completed = 1 THEN SYSTIMESTAMP END), "
+                "p.completed_version = COALESCE(p.completed_version, "
+                "CASE WHEN :completed = 1 THEN :version END), "
+                "p.last_attempt_at = SYSTIMESTAMP "
+                "WHEN NOT MATCHED THEN INSERT "
+                "(chat_id, chapter_id, completed_at, "
+                "completed_version, attempts, best_correct, "
+                "best_total, last_attempt_at) VALUES "
+                "(:chat_id, :chapter_id, "
+                "CASE WHEN :completed = 1 THEN SYSTIMESTAMP END, "
+                "CASE WHEN :completed = 1 THEN :version END, "
+                "1, :correct, :total, SYSTIMESTAMP)",
+                {"chat_id": cid,
+                 "chapter_id": session["chapter_id"],
+                 "correct": correct, "total": total,
+                 "completed": 1 if completed else 0,
+                 "version": version},
+            )
+            cur.execute(
+                "SELECT attempts, completed_at "
+                "FROM user_chapter_progress "
+                "WHERE chat_id = :chat_id "
+                "AND chapter_id = :chapter_id",
+                {"chat_id": cid,
+                 "chapter_id": session["chapter_id"]},
+            )
+            row = cur.fetchone()
+            return {
+                "correct": correct, "total": total,
+                "completed": bool(row and row[1] is not None),
+                "attempts": int(row[0]) if row else 1,
+            }
+
+        return self._lesson_transaction(work)
+
+    def abandon_lesson_sessions(self, chat_id) -> None:
+        cid = self._require_chat_id(chat_id)
+        try:
+            self._write(
+                "UPDATE lesson_attempt_sessions "
+                "SET state = 'abandoned' "
+                "WHERE chat_id = :chat_id AND state = 'active'",
+                {"chat_id": cid},
+            )
+        except Exception as e:
+            if not _is_missing_table(e):
+                raise
 
     # -- Context --------------------------------------------------------
 

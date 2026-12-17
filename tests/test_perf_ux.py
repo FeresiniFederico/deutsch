@@ -16,7 +16,6 @@ import unittest
 
 from prompts.templates import Prompts
 from services.exercise_text import clean_exercise_text
-from services.telegram_ux import lesson_buttons
 from services.word_of_day import (
     ensure_word_pool,
     generate_word_pool,
@@ -224,14 +223,6 @@ class TestAncoraButtonAndLesson(unittest.TestCase):
         self.assertIn("Ancora", btn.call_args.args[0])
         self.assertEqual(btn.call_args.kwargs["callback_data"],
                          "ux:ancora")
-
-    def test_lesson_only_quiz_button(self):
-        with patch("services.telegram_ux.InlineKeyboardButton") as btn:
-            lesson_buttons()
-        btn.assert_called_once()
-        self.assertIn("Quiz", btn.call_args.args[0])
-        self.assertEqual(btn.call_args.kwargs["callback_data"],
-                         "ux:quiz")
 
 
 class TestExerciseOnlyText(unittest.TestCase):

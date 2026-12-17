@@ -1,0 +1,436 @@
+"""Tests for lesson chapters + deterministic exercises (0017).
+
+Engine (services/lessons.py), handler flow with an in-memory
+storage double (handlers/lessons.py), Oracle SQL shapes, seed
+validation incl. gap-position insertion.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
+import unittest
+from unittest.mock import MagicMock
+
+from handlers import lessons as lh
+from services import lessons as engine
+from services.oracle_storage import OracleStorage
+from services.storage import LessonsUnavailableError
+
+
+def _exercise(eid, etype, payload, prompt="Prompt?", position=10):
+    return {
+        "exercise_id": eid, "slug": f"ex{eid}", "position": position,
+        "exercise_type": etype, "prompt": prompt,
+        "payload": payload, "explanation_it": "Spiegazione.",
+    }
+
+
+CHAPTER = {
+    "chapter_id": 5, "level_code": "A2", "slug": "perfekt",
+    "position": 10, "title_it": "Perfekt", "content": "Contenuto",
+    "content_version": 1, "exercise_count": 3,
+}
+EXERCISES = [
+    _exercise(1, "multiple_choice",
+              {"options": ["bin", "habe"], "correct_index": 0}),
+    _exercise(2, "fill_blank", {"accepted": ["sind"]}, position=20),
+    _exercise(3, "ordering",
+              {"tokens": ["Ich", "gehe", "heute"]}, position=30),
+]
+
+
+class FakeLessonStorage:
+    """In-memory lesson storage mirroring Oracle semantics."""
+
+    def __init__(self, chapters=None, exercises=None, level="A2"):
+        self.level = level
+        self.chapters = chapters if chapters is not None else [
+            {**CHAPTER, "completed": True},
+            {**CHAPTER, "chapter_id": 6, "slug": "dativo",
+             "position": 25, "title_it": "Dativo inserito",
+             "completed": False},
+            {**CHAPTER, "chapter_id": 7, "slug": "modali",
+             "position": 30, "title_it": "Modali",
+             "completed": False},
+        ]
+        self.exercises = exercises if exercises is not None else [
+            dict(e) for e in EXERCISES]
+        self.sessions = {}
+        self.progress = {}
+        self.next_session = 100
+
+    def get_user_level(self, chat_id):
+        return self.level
+
+    def list_lesson_chapters(self, chat_id, level):
+        return sorted(
+            [c for c in self.chapters if c["level_code"] == level],
+            key=lambda c: (c["position"], c["slug"]))
+
+    def get_lesson_chapter(self, chapter_id):
+        for chapter in self.chapters:
+            if chapter["chapter_id"] == chapter_id:
+                return chapter
+        return None
+
+    def list_lesson_exercises(self, chapter_id):
+        return sorted(self.exercises, key=lambda e: e["position"])
+
+    def start_lesson_session(self, chat_id, chapter_id, ids):
+        for session in self.sessions.values():
+            if session["chat_id"] == chat_id and \
+                    session["state"] == "active":
+                session["state"] = "abandoned"
+        self.next_session += 1
+        sid = self.next_session
+        self.sessions[sid] = {
+            "session_id": sid, "chat_id": chat_id,
+            "chapter_id": chapter_id, "state": "active",
+            "exercise_ids": list(ids), "current_idx": 0,
+            "correct_count": 0, "partial_answer": None,
+        }
+        return sid
+
+    def get_lesson_session(self, chat_id, session_id):
+        session = self.sessions.get(session_id)
+        if session and session["chat_id"] == chat_id:
+            return dict(session)
+        return None
+
+    def get_active_lesson_session(self, chat_id):
+        for session in self.sessions.values():
+            if session["chat_id"] == chat_id and \
+                    session["state"] == "active":
+                return dict(session)
+        return None
+
+    def set_lesson_partial(self, session_id, expected_idx, partial):
+        session = self.sessions[session_id]
+        if session["state"] != "active" or \
+                session["current_idx"] != expected_idx:
+            return False
+        session["partial_answer"] = partial
+        return True
+
+    def advance_lesson_session(self, session_id, expected_idx, delta):
+        session = self.sessions[session_id]
+        if session["state"] != "active" or \
+                session["current_idx"] != expected_idx:
+            return False
+        session["current_idx"] += 1
+        session["correct_count"] += delta
+        session["partial_answer"] = None
+        return True
+
+    def finish_lesson_session(self, chat_id, session_id):
+        session = self.sessions.get(session_id)
+        if not session or session["state"] != "active" or \
+                session["current_idx"] < len(session["exercise_ids"]):
+            return None
+        session["state"] = "finished"
+        total = len(session["exercise_ids"])
+        correct = session["correct_count"]
+        progress = self.progress.setdefault(
+            (chat_id, session["chapter_id"]),
+            {"attempts": 0, "completed": False})
+        progress["attempts"] += 1
+        if correct == total:
+            progress["completed"] = True
+        return {"correct": correct, "total": total,
+                "completed": progress["completed"],
+                "attempts": progress["attempts"]}
+
+    def abandon_lesson_sessions(self, chat_id):
+        for session in self.sessions.values():
+            if session["chat_id"] == chat_id:
+                session["state"] = "abandoned"
+
+
+def _call(data, chat_id=123):
+    call = MagicMock()
+    call.id = "cb1"
+    call.data = data
+    call.message.chat.id = chat_id
+    call.message.message_id = 7
+    return call
+
+
+def _sent_texts(bot):
+    texts = []
+    for call in bot.send_message.call_args_list:
+        texts.append(call.args[1])
+    for call in bot.edit_message_text.call_args_list:
+        texts.append(call.args[0])
+    return texts
+
+
+class TestEngine(unittest.TestCase):
+    def test_normalize_umlaut_and_punctuation(self):
+        self.assertEqual(
+            engine.normalize_text("  Ich gehe ins Kino. "),
+            "ich gehe ins kino")
+        self.assertTrue(engine.check_text(
+            {"accepted": ["schön"]}, "schoen"))
+        self.assertTrue(engine.check_text(
+            {"accepted": ["groß"]}, "GROSS"))
+        self.assertFalse(engine.check_text(
+            {"accepted": ["bin"]}, "habe"))
+
+    def test_all_types_check(self):
+        self.assertTrue(engine.check_choice(
+            {"options": ["a", "b"], "correct_index": 1}, 0, [1, 0]))
+        self.assertTrue(engine.check_ordering(
+            {"tokens": ["Ich", "gehe"]}, [0, 1]))
+        self.assertFalse(engine.check_ordering(
+            {"tokens": ["Ich", "gehe"]}, [1, 0]))
+
+    def test_shuffle_deterministic_per_session(self):
+        self.assertEqual(
+            engine.shuffled_indices(1, 2, 6),
+            engine.shuffled_indices(1, 2, 6))
+        self.assertEqual(
+            sorted(engine.shuffled_indices(9, 2, 6)), list(range(6)))
+
+    def test_payload_validation(self):
+        with self.assertRaises(engine.LessonPayloadError):
+            engine.parse_payload(
+                {"exercise_type": "multiple_choice",
+                 "payload": {"options": ["a"], "correct_index": 0}})
+        with self.assertRaises(engine.LessonPayloadError):
+            engine.parse_payload(
+                {"exercise_type": "nope", "payload": {}})
+        payload = engine.parse_payload(
+            {"exercise_type": "article",
+             "payload": {"correct_index": 2}})
+        self.assertEqual(payload["options"], ["der", "die", "das"])
+
+
+class TestSeed(unittest.TestCase):
+    def test_seed_file_valid_and_gap_insert(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(engine.validate_seed(data), [])
+        # Insert a chapter at position 15 between 10 and 20.
+        data["levels"]["A2"]["chapters"].append({
+            "slug": "inserito", "position": 15,
+            "title_it": "Inserito", "content": "x",
+            "exercises": [],
+        })
+        self.assertEqual(engine.validate_seed(data), [])
+        # Duplicate position is rejected.
+        data["levels"]["A2"]["chapters"][-1]["position"] = 10
+        self.assertTrue(engine.validate_seed(data))
+
+
+class TestHandlerFlow(unittest.TestCase):
+    def setUp(self):
+        self.bot = MagicMock()
+        self.storage = FakeLessonStorage()
+
+    def test_list_green_check_and_gap_order(self):
+        self.assertTrue(lh.send_lesson_list(
+            self.bot, self.storage, 123))
+        rows = lh.chapter_list_rows(
+            self.storage.list_lesson_chapters(123, "A2"))
+        labels = [row[0][0] for row in rows]
+        self.assertTrue(labels[0].startswith("✅"))
+        # Inserted chapter at position 25 sorts between 10 and 30.
+        self.assertIn("Dativo inserito", labels[1])
+        self.assertIn("Modali", labels[2])
+
+    def test_unavailable_visible(self):
+        storage = MagicMock()
+        storage.get_user_level.return_value = "A2"
+        storage.list_lesson_chapters.side_effect = \
+            LessonsUnavailableError()
+        self.assertFalse(lh.send_lesson_list(self.bot, storage, 123))
+        self.assertIn("non sono ancora disponibili",
+                      _sent_texts(self.bot)[0])
+
+    def _run_to_end(self, answers):
+        """answers: list of ('choice', correct_bool) / text / order."""
+        lh.handle_lesson_callback(
+            self.bot, _call("lesson:start:5"), self.storage)
+        session = self.storage.get_active_lesson_session(123)
+        sid = session["session_id"]
+        # Q1 multiple choice: find display index of correct/wrong.
+        order = engine.shuffled_indices(sid, 1, 2)
+        correct_display = order.index(0)
+        display = correct_display if answers[0] else 1 - correct_display
+        lh.handle_lesson_callback(
+            self.bot, _call(f"lesson:ans:{sid}:1:{display}"),
+            self.storage)
+        lh.handle_lesson_callback(
+            self.bot, _call(f"lesson:next:{sid}"), self.storage)
+        # Q2 fill blank typed.
+        self.assertTrue(lh.handle_lesson_text_answer(
+            self.bot, self.storage, 123,
+            "sind" if answers[1] else "sein"))
+        lh.handle_lesson_callback(
+            self.bot, _call(f"lesson:next:{sid}"), self.storage)
+        # Q3 ordering taps.
+        taps = [0, 1, 2] if answers[2] else [1, 0, 2]
+        for token in taps:
+            lh.handle_lesson_callback(
+                self.bot, _call(f"lesson:tok:{sid}:3:{token}"),
+                self.storage)
+        lh.handle_lesson_callback(
+            self.bot, _call(f"lesson:ord:{sid}:3:submit"),
+            self.storage)
+        lh.handle_lesson_callback(
+            self.bot, _call(f"lesson:next:{sid}"), self.storage)
+        return sid
+
+    def test_all_correct_completes(self):
+        self._run_to_end([True, True, True])
+        self.assertTrue(
+            self.storage.progress[(123, 5)]["completed"])
+        self.assertTrue(any(
+            "Capitolo completato" in t for t in _sent_texts(self.bot)))
+
+    def test_wrong_offers_redo_and_restarts(self):
+        self._run_to_end([True, False, True])
+        self.assertFalse(
+            self.storage.progress[(123, 5)]["completed"])
+        self.assertTrue(any(
+            "tutti corretti" in t for t in _sent_texts(self.bot)))
+        # Redo starts a fresh session from zero.
+        lh.handle_lesson_callback(
+            self.bot, _call("lesson:redo:5"), self.storage)
+        session = self.storage.get_active_lesson_session(123)
+        self.assertEqual(session["current_idx"], 0)
+        self.assertEqual(session["correct_count"], 0)
+
+    def test_stale_callback_toast(self):
+        lh.handle_lesson_callback(
+            self.bot, _call("lesson:ans:999:1:0"), self.storage)
+        self.bot.answer_callback_query.assert_called()
+        self.assertIn("Sessione scaduta",
+                      self.bot.answer_callback_query.call_args.kwargs
+                      .get("text", ""))
+
+    def test_chapter_view_has_exercises_button(self):
+        lh.open_chapter(self.bot, self.storage, 123, 5)
+        markup = self.bot.send_message.call_args.kwargs["reply_markup"]
+        self.assertIsNotNone(markup)
+
+
+class _FakeCursor:
+    def __init__(self, db):
+        self.db = db
+        self.rows = []
+        self.rowcount = 0
+
+    def close(self):
+        pass
+
+    def var(self, _type):
+        outer = self
+
+        class Var:
+            def getvalue(self):
+                return [outer.db["new_session_id"]]
+        return Var()
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def execute(self, sql, params=None):
+        p = params or {}
+        s = " ".join(sql.upper().split())
+        self.db["sql"].append(s)
+        self.rows = []
+        self.rowcount = 1
+        if self.db.get("missing"):
+            raise RuntimeError("ORA-00942: table or view does not exist")
+        if s.startswith("SELECT C.CHAPTER_ID"):
+            self.rows = [(5, "perfekt", 10, "Perfekt", object(), 6),
+                         (6, "dativo", 20, "Dativo", None, 1)]
+        elif s.startswith("SELECT SESSION_ID, CHAT_ID"):
+            self.rows = [self.db["session_row"]]
+        elif "RETURNING SESSION_ID" in s:
+            self.db["new_session_id"] = 42
+        elif s.startswith("SELECT CONTENT_VERSION"):
+            self.rows = [(3,)]
+        elif s.startswith("SELECT ATTEMPTS, COMPLETED_AT"):
+            self.rows = [(1, object())]
+        elif s.startswith("UPDATE LESSON_ATTEMPT_SESSIONS SET CURRENT_IDX"):
+            self.rowcount = self.db.get("advance_rowcount", 1)
+
+
+class _FakeConn:
+    def __init__(self, db):
+        self.db = db
+
+    def cursor(self):
+        return _FakeCursor(self.db)
+
+    def commit(self):
+        self.db["commits"] = self.db.get("commits", 0) + 1
+
+    def rollback(self):
+        pass
+
+
+class _FakePool:
+    def __init__(self, db):
+        self.db = db
+
+    def acquire(self):
+        return _FakeConn(self.db)
+
+    def release(self, conn):
+        pass
+
+
+class TestOracleLessons(unittest.TestCase):
+    def _storage(self, db):
+        return OracleStorage(
+            user="u", password="p", dsn="d",
+            pool_factory=lambda: _FakePool(db))
+
+    def test_list_chapters_completed_flag(self):
+        db = {"sql": []}
+        chapters = self._storage(db).list_lesson_chapters(123, "a2")
+        self.assertTrue(chapters[0]["completed"])
+        self.assertFalse(chapters[1]["completed"])
+        self.assertIn("ORDER BY C.POSITION", db["sql"][0])
+
+    def test_missing_table_unavailable(self):
+        db = {"sql": [], "missing": True}
+        with self.assertRaises(LessonsUnavailableError):
+            self._storage(db).list_lesson_chapters(123, "A2")
+
+    def test_start_and_advance_and_finish(self):
+        db = {"sql": [], "session_row": (
+            42, 123, 5, "active", "[1,2]", 2, 2, None)}
+        storage = self._storage(db)
+        # ensure_user inside start would query users; stub it.
+        storage.ensure_user = lambda cid: False
+        self.assertEqual(
+            storage.start_lesson_session(123, 5, [1, 2]), 42)
+        self.assertTrue(storage.advance_lesson_session(42, 1, 1))
+        result = storage.finish_lesson_session(123, 42)
+        self.assertEqual(result["correct"], 2)
+        self.assertTrue(result["completed"])
+        joined = " ".join(db["sql"])
+        self.assertIn("MERGE INTO USER_CHAPTER_PROGRESS", joined)
+        self.assertIn("CURRENT_IDX = :EXPECTED_IDX", joined)
+
+
+if __name__ == "__main__":
+    unittest.main()
