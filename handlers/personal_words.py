@@ -309,8 +309,8 @@ def _prompt_screen(step: str, data: dict):
         return (
             f"✏️ <b>{_esc(data.get('target_german', ''))}</b> = "
             f"{_esc(data.get('target_italian', ''))}\n\n"
-            "Scrivi la nuova traduzione (la parte a destra "
-            "dell'uguale), oppure mantienila uguale.",
+            "Scrivi la nuova traduzione in italiano, oppure "
+            "mantienila uguale.",
             [[("Mantieni uguale", _cb("keep_right"))],
              [("← Risultati", _cb("back_results")),
               ("❌ Annulla", _cb("cancel"))]],
@@ -319,8 +319,8 @@ def _prompt_screen(step: str, data: dict):
         return (
             f"✏️ <b>{_esc(data.get('target_german', ''))}</b> = "
             f"{_esc(data.get('new_translation', ''))}\n\n"
-            "Ora scrivi la nuova parola tedesca (la parte a "
-            "sinistra dell'uguale), oppure mantienila uguale.",
+            "Ora scrivi la nuova parola in tedesco, oppure "
+            "mantienila uguale.",
             [[("Mantieni uguale", _cb("keep_left"))],
              _CANCEL_ROW],
         )

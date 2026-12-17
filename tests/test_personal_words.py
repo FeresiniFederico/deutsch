@@ -403,9 +403,9 @@ class TestEditDeleteWizard(WizardTestCase):
         self.open_search("Modifica")
         self.type_text("katz")
         self.tap("die Katze")
-        self.assertIn("destra", self.last_text())
+        self.assertIn("traduzione in italiano", self.last_text())
         self.type_text("la gatta")
-        self.assertIn("sinistra", self.last_text())
+        self.assertIn("parola in tedesco", self.last_text())
         self.type_text("die Mieze")
         self.assertIn("Tutto ok", self.last_text())
         self.assertIn("die Katze = il gatto", self.last_text())
@@ -423,7 +423,7 @@ class TestEditDeleteWizard(WizardTestCase):
         self.type_text("hund")
         self.tap("der Hund")
         self.tap("Mantieni uguale")
-        self.assertIn("sinistra", self.last_text())
+        self.assertIn("parola in tedesco", self.last_text())
         self.type_text("der Welpe")
         self.assertEqual(
             self.storage.get_personal_context(123),
