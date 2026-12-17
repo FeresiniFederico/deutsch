@@ -597,9 +597,10 @@ breaks the exercise, conversation or correction flow.
   refreshes the progress card.
 - **Pinned progress card**: level, streak, plan and
   next-action inline buttons (Esercizio / Lezione / Quiz /
-  Conversazione / Cambia livello), created on `/start`, refreshed after the
-  morning exercise, a correction and `streak`, and on demand
-  with `/progress`. Oracle persists the card's message id in
+  Conversazione / Cambia livello), created on `/start` and refreshed after the
+  morning exercise, a correction and `streak`. `/progress`
+  instead sends a fresh status message every time it is asked,
+  without pinning or editing the pinned card. Oracle persists the card's message id in
   `users.pinned_progress_message_id` (migration
   `db/migrations/0009_pinned_progress.sql`, idempotent; apply
   as `ADMIN` before deploying — deploying first just sends

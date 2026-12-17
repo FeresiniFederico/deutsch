@@ -461,6 +461,23 @@ def send_level_picker(bot, storage, chat_id) -> bool:
         logger.warning(
             "Level picker send failed for chat %s: %s", chat_id, e,
         )
+    # Never fail silently: plain-text fallback without HTML or
+    # inline markup, so the user at least sees the levels and
+    # can retry. A picker that displays nothing is the bug
+    # this guards against.
+    try:
+        bot.send_message(
+            chat_id,
+            f"🎓 Il tuo livello attuale è {current}. "
+            "Livelli disponibili: " + ", ".join(CEFR_LEVELS) +
+            ". Riprova con /livello tra qualche istante.",
+        )
+        return True
+    except Exception as e:
+        logger.warning(
+            "Level picker fallback send failed for chat %s: %s",
+            chat_id, e,
+        )
         return False
 
 
@@ -479,6 +496,29 @@ def _progress_card_text(storage, chat_id) -> str:
         tier = "free"
     return format_progress_card(level, int(streak or 0),
                                 int(max_streak or 0), tier)
+
+
+def send_progress_status(bot, storage, chat_id) -> bool:
+    """Sends a fresh status message, every time it is asked.
+
+    This is the /progress command path: always a new message
+    with the current level/streak/plan and the action buttons.
+    It never pins, never edits the pinned card, and never
+    touches the stored pinned message id — the pinned card
+    keeps its own lifecycle via update_progress_card (morning
+    send, /start, streak, level change).
+    """
+    try:
+        bot.send_message(
+            chat_id, _progress_card_text(storage, chat_id),
+            parse_mode="HTML", reply_markup=progress_card_buttons(),
+        )
+        return True
+    except Exception as e:
+        logger.warning(
+            "Progress status send failed for chat %s: %s", chat_id, e,
+        )
+        return False
 
 
 def update_progress_card(bot, storage, chat_id) -> bool:
