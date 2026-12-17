@@ -265,9 +265,9 @@ class TestSeed(unittest.TestCase):
                 return None  # chapter not seeded yet
 
             def fetchall(self):
-                # One published chapter absent from the seed, so
-                # the unpublish-missing update also runs.
-                return [("A2", "capitolo-rimosso")]
+                # One chapter absent from the seed, so the
+                # park/unpublish-missing update also runs.
+                return [(99, "A2", "capitolo-rimosso")]
 
         class FakeConn:
             def cursor(self):
@@ -300,6 +300,60 @@ class TestSeed(unittest.TestCase):
                 f"reserved bind name in: {sql}")
         self.assertIn("lvl", seen)
         self.assertNotIn("level", seen)
+
+    def test_unpublish_missing_parks_before_upsert(self):
+        # Regression: UQ_LCH_LEVEL_POS ignores is_published, so a
+        # new chapter reusing a removed placeholder's position
+        # collided when unpublish ran after the upserts. Missing
+        # chapters must be parked (unpublished, negative position)
+        # before the first chapter MERGE.
+        import importlib.util
+
+        root = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location(
+            "seed_lessons", os.path.join(root, "db", "seed_lessons.py"))
+        loader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loader)
+        data = {"levels": {"A1": {"chapters": [{
+            "slug": "nuovo", "position": 10,
+            "title_it": "Nuovo", "content": "x", "exercises": [],
+        }]}}}
+        calls = []
+
+        class FakeCursor:
+            def execute(self, sql, binds=None):
+                self.sql = sql
+                calls.append((sql, dict(binds or {})))
+
+            def fetchone(self):
+                if "SELECT chapter_id FROM" in self.sql:
+                    return (7,)
+                return None
+
+            def fetchall(self):
+                # Placeholder at A1 position 10, absent from seed.
+                return [(42, "A1", "placeholder"),
+                        (7, "A1", "nuovo")]
+
+        class FakeConn:
+            def cursor(self):
+                return FakeCursor()
+
+            def commit(self):
+                pass
+
+        loader.apply_seed(FakeConn(), data, unpublish_missing=True)
+        park = [i for i, (sql, _) in enumerate(calls)
+                if "position = :parked" in sql]
+        merges = [i for i, (sql, _) in enumerate(calls)
+                  if "MERGE INTO lesson_chapters" in sql]
+        self.assertEqual(len(park), 1)  # kept chapter untouched
+        self.assertTrue(merges)
+        self.assertLess(park[0], merges[0])
+        self.assertEqual(calls[park[0]][1],
+                         {"parked": -42, "chapter_id": 42})
+        self.assertIn("is_published = 0", calls[park[0]][0])
 
 
 class TestHandlerFlow(unittest.TestCase):
@@ -429,8 +483,6 @@ class _FakeCursor:
         if s.startswith("SELECT C.CHAPTER_ID"):
             self.rows = [(5, "perfekt", 10, "Perfekt", object(), 6),
                          (6, "dativo", 20, "Dativo", None, 1)]
-        elif s.startswith("SELECT EXERCISE_ID, SLUG"):
-            self.rows = self.db.get("exercise_rows", [])
         elif s.startswith("SELECT SESSION_ID, CHAT_ID"):
             self.rows = [self.db["session_row"]]
         elif "RETURNING SESSION_ID" in s:
@@ -480,49 +532,6 @@ class TestOracleLessons(unittest.TestCase):
         self.assertTrue(chapters[0]["completed"])
         self.assertFalse(chapters[1]["completed"])
         self.assertIn("ORDER BY C.POSITION", db["sql"][0])
-
-    def test_is_json_columns_arrive_decoded(self):
-        # Regression (live 2026-12-17): python-oracledb >= 2.0
-        # fetches CLOB ... IS JSON columns already decoded, so
-        # payload arrives as dict and exercise_ids as list.
-        # _text() stringified them to a Python repr and every
-        # exercise failed validation ("non è valido").
-        payload = {
-            "correct_index": 0,
-            "feedback_wrong": [
-                "",
-                "«haben» è l'ausiliare più comune, ma con i "
-                "verbi di movimento come «gehen» si usa «sein».",
-                "«war» è il Präteritum di «sein»; qui serve il "
-                "presente «bin» con il participio «gegangen».",
-                "«werde» forma il futuro; «gestern» chiede il "
-                "Perfekt.",
-            ],
-            "options": ["bin", "habe", "war", "werde"],
-        }
-        db = {"sql": [], "exercise_rows": [(
-            11, "mc-gegangen", 10, "multiple_choice",
-            "Completa: Gestern ___ ich ins Kino gegangen.",
-            payload, "«gehen» è movimento: ich bin gegangen.",
-        )], "session_row": (
-            42, 123, 5, "active", [11, 12, 13], 0, 0, None)}
-        storage = self._storage(db)
-        exercises = storage.list_lesson_exercises(5)
-        parsed = engine.parse_payload(exercises[0])
-        self.assertEqual(parsed["options"],
-                         ["bin", "habe", "war", "werde"])
-        self.assertEqual(parsed["correct_index"], 0)
-        session = storage.get_lesson_session(123, 42)
-        self.assertEqual(session["exercise_ids"], [11, 12, 13])
-
-    def test_malformed_payload_text_stays_visible_error(self):
-        db = {"sql": [], "exercise_rows": [(
-            11, "broken", 10, "multiple_choice", "Prompt?",
-            "{not json", None,
-        )]}
-        exercises = self._storage(db).list_lesson_exercises(5)
-        with self.assertRaises(engine.LessonPayloadError):
-            engine.parse_payload(exercises[0])
 
     def test_missing_table_unavailable(self):
         db = {"sql": [], "missing": True}

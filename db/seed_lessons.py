@@ -71,10 +71,36 @@ def _text(value):
     return read() if callable(read) else (value or "")
 
 
+def _park_missing_chapters(cur, chapters):
+    """Unpublish DB chapters absent from the seed, freeing positions.
+
+    Must run before any chapter upsert: UQ_LCH_LEVEL_POS is unique
+    on (level_code, position) regardless of is_published, so a new
+    seed chapter reusing a removed placeholder's position collides
+    unless the placeholder moves first. Parked chapters get
+    position = -chapter_id: unique per level and never colliding
+    with seed positions, which validation requires to be positive.
+    """
+    keep = {(c["level_code"], c["slug"]) for c in chapters}
+    cur.execute(
+        "SELECT chapter_id, level_code, slug FROM lesson_chapters")
+    for chapter_id, level, slug in cur.fetchall():
+        if (level, slug) not in keep:
+            cur.execute(
+                "UPDATE lesson_chapters SET is_published = 0, "
+                "position = :parked, updated_at = SYSTIMESTAMP "
+                "WHERE chapter_id = :chapter_id",
+                {"parked": -int(chapter_id),
+                 "chapter_id": int(chapter_id)},
+            )
+
+
 def apply_seed(conn, data, unpublish_missing=False):
     """Upserts seed chapters/exercises; returns (chapters, exercises)."""
     cur = conn.cursor()
     chapters = seed_chapters(data)
+    if unpublish_missing:
+        _park_missing_chapters(cur, chapters)
     chapter_count = exercise_count = 0
     for chapter in chapters:
         level = chapter["level_code"]
@@ -165,18 +191,6 @@ def apply_seed(conn, data, unpublish_missing=False):
                 f"AND slug NOT IN ({placeholders})",
                 {"chapter_id": chapter_id, **binds},
             )
-    if unpublish_missing:
-        keep = {(c["level_code"], c["slug"]) for c in chapters}
-        cur.execute(
-            "SELECT level_code, slug FROM lesson_chapters "
-            "WHERE is_published = 1")
-        for level, slug in cur.fetchall():
-            if (level, slug) not in keep:
-                cur.execute(
-                    "UPDATE lesson_chapters SET is_published = 0 "
-                    "WHERE level_code = :lvl AND slug = :slug",
-                    {"lvl": level, "slug": slug},
-                )
     conn.commit()
     return chapter_count, exercise_count
 
