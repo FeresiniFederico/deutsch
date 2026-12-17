@@ -648,10 +648,15 @@ breaks the exercise, conversation or correction flow.
   Annulla) and appends the normalized line; a duplicate
   German word (case-insensitive) offers Aggiorna traduzione /
   Mantieni esistente instead of appending twice. Edit/delete
-  list the personal words 8 per page (prev/next), or type
-  part of a word/translation to search; edit replaces exactly
-  that line and delete removes it, preserving every other
-  line and their order. Wizard state is DB-backed, one per
+  are search-first: type a word (or part of it), the
+  `(.*)query(.*)` case-insensitive matches (query escaped,
+  matched literally; max 20, refine if more) come back as
+  buttons. Delete removes the chosen line directly with a
+  confirmation message. Edit asks first for the right side
+  of `=` (translation), then the left side (German), each
+  with a Mantieni uguale button, then applies the change
+  and reports old → new, preserving every other line and
+  their order. Wizard state is DB-backed, one per
   chat (`personal_word_wizard`, migration
   `db/migrations/0018_personal_word_wizard.sql`, 30-minute
   expiry refreshed per step), so a step started on one

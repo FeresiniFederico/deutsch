@@ -5,6 +5,11 @@ list (``users.personal_context``, one single string of
 ``German = translation`` lines; no row per word). Italian UI,
 inline buttons, typed answers for the word/translation/search
 steps, ``annulla`` (or the Annulla button) escapes at any step.
+Edit/delete are search-first (no paginated list to scroll):
+type part of a word, the ``(.*)query(.*)`` matches come back
+as buttons; delete removes the chosen line directly, edit
+asks first for the right side of ``=`` (translation), then
+the left side (German), each with a keep-equal button.
 
 State is DB-backed, one active wizard per chat
 (``personal_word_wizard``, migration 0018), so a step started
@@ -31,7 +36,7 @@ from services.storage import PersonalWordsUnavailableError
 logger = logging.getLogger(__name__)
 
 CALLBACK_PREFIX = "pw:"
-PAGE_SIZE = 8
+MAX_MATCHES = 20
 MAX_GERMAN_CHARS = 80
 MAX_TRANSLATION_CHARS = 120
 MAX_SEARCH_CHARS = 80
@@ -46,10 +51,11 @@ CANCELLED_TEXT = "❌ Operazione annullata. Nessuna parola modificata."
 STEPS = frozenset({
     "menu",
     "add_word", "add_translation", "add_preview", "add_duplicate",
-    "edit_list", "edit_translation", "edit_preview",
-    "delete_list", "delete_confirm",
+    "edit_search", "edit_results", "edit_right", "edit_left",
+    "delete_search", "delete_results",
 })
-_LIST_STEPS = ("edit_list", "delete_list")
+_SEARCH_STEPS = ("edit_search", "delete_search")
+_RESULTS_STEPS = ("edit_results", "delete_results")
 
 # Characters the flashcards parser would strip or split on, so
 # they can never round-trip in a saved line.
@@ -209,14 +215,23 @@ def replace_duplicate_line(personal, german, new_line):
     )
 
 
-def filter_entries(entries: list[dict], query: str) -> list[dict]:
-    needle = (query or "").strip().casefold()
+def search_entries(entries: list[dict], query: str) -> list[dict]:
+    """Entries whose ``German = translation`` line matches
+    ``(.*)query(.*)``, case-insensitive.
+
+    The typed query is escaped, so it is matched literally:
+    typing ``der.*`` searches for those characters, it does
+    not become a regex the user controls.
+    """
+    needle = " ".join((query or "").split())
     if not needle:
-        return list(entries)
+        return []
+    pattern = re.compile(
+        r"(.*)" + re.escape(needle) + r"(.*)",
+        re.IGNORECASE | re.DOTALL)
     return [
         e for e in entries
-        if needle in e["german"].casefold()
-        or needle in e["italian"].casefold()
+        if pattern.match(format_line(e["german"], e["italian"]))
     ]
 
 
@@ -278,26 +293,45 @@ def _prompt_screen(step: str, data: dict):
             "Scrivi <i>annulla</i> per uscire.",
             [_MENU_ROW],
         )
-    if step == "edit_translation":
+    if step in _SEARCH_STEPS:
+        mode = "edit" if step == "edit_search" else "delete"
+        verb = "modificare" if mode == "edit" else "eliminare"
+        icon = "✏️" if mode == "edit" else "🗑"
+        return (
+            f"{icon} <b>Quale parola vuoi {verb}?</b>\n\n"
+            "Scrivi la parola, o anche solo una parte: cerco "
+            "tra le tue parole personali e ti mostro i "
+            "risultati come pulsanti.\n"
+            "Scrivi <i>annulla</i> per uscire.",
+            [_MENU_ROW],
+        )
+    if step == "edit_right":
         return (
             f"✏️ <b>{_esc(data.get('target_german', ''))}</b> = "
             f"{_esc(data.get('target_italian', ''))}\n\n"
-            "Scrivi la nuova traduzione in italiano.\n"
-            "Scrivi <i>annulla</i> per uscire.",
-            [[("← Indietro", _cb("back")), ("❌ Annulla", _cb("cancel"))]],
+            "Scrivi la nuova traduzione (la parte a destra "
+            "dell'uguale), oppure mantienila uguale.",
+            [[("Mantieni uguale", _cb("keep_right"))],
+             [("← Risultati", _cb("back_results")),
+              ("❌ Annulla", _cb("cancel"))]],
+        )
+    if step == "edit_left":
+        return (
+            f"✏️ <b>{_esc(data.get('target_german', ''))}</b> = "
+            f"{_esc(data.get('new_translation', ''))}\n\n"
+            "Ora scrivi la nuova parola tedesca (la parte a "
+            "sinistra dell'uguale), oppure mantienila uguale.",
+            [[("Mantieni uguale", _cb("keep_left"))],
+             _CANCEL_ROW],
         )
     raise ValueError(f"no prompt for step {step!r}")
 
 
 def _preview_screen(step: str, data: dict):
-    if step == "add_preview":
-        german, translation = data["german"], data["translation"]
-        head = "Controlla la nuova parola:"
-    else:  # edit_preview
-        german = data["target_german"]
-        translation = data["translation"]
-        head = "Controlla la modifica:"
-    text = f"{head}\n\n<b>{_esc(format_line(german, translation))}</b>"
+    german, translation = data["german"], data["translation"]
+    text = (
+        "Controlla la nuova parola:\n\n"
+        f"<b>{_esc(format_line(german, translation))}</b>")
     rows = [[
         ("✅ Salva", _cb("save")),
         ("✏️ Correggi", _cb("fix")),
@@ -321,93 +355,57 @@ def _duplicate_screen(data: dict):
     return text, rows
 
 
-def _delete_confirm_screen(data: dict):
-    text = (
-        "🗑 Eliminare questa parola personale?\n\n"
-        f"<b>{_esc(format_line(data['target_german'], data['target_italian']))}</b>"
-    )
-    rows = [[
-        ("🗑 Elimina", _cb("delete_do")),
-        ("← Indietro", _cb("back")),
-        ("❌ Annulla", _cb("cancel")),
-    ]]
-    return text, rows
+def _results_token(mode: str, query: str,
+                   matches: list[dict]) -> str:
+    """Short fingerprint of the rendered matches.
 
-
-def _list_token(mode: str, query: str, page: int,
-                filtered: list[dict]) -> str:
-    """Short fingerprint of the rendered list.
-
-    Selection/page buttons carry it, so a button from an older
-    list message (before a search or a change to the blob)
-    cannot silently select a different word than the one shown.
+    Selection buttons carry it, so a button from an older
+    results message cannot silently select a different word
+    than the one shown.
     """
     material = "|".join(
-        [mode, query, str(page)]
-        + [f"{e['german']}={e['italian']}" for e in filtered]
+        [mode, query]
+        + [f"{m['german']}={m['italian']}" for m in matches]
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:12]
 
 
-def _list_screen(storage, chat_id, step: str, data: dict):
-    """(text, rows, page) for an edit/delete list step."""
-    mode = "edit" if step == "edit_list" else "delete"
+def _results_screen(step: str, data: dict):
+    mode = "edit" if step == "edit_results" else "delete"
     query = str(data.get("query") or "")
-    entries = personal_entries(storage.get_personal_context(chat_id))
-    filtered = filter_entries(entries, query)
-    pages = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = min(max(0, int(data.get("page") or 0)), pages - 1)
-    token = _list_token(mode, query, page, filtered)
+    matches = data.get("matches") or []
+    token = _results_token(mode, query, matches)
     verb = "modificare" if mode == "edit" else "eliminare"
     icon = "✏️" if mode == "edit" else "🗑"
-    lines = [f"{icon} <b>Scegli la parola da {verb}</b>", ""]
-    if query:
-        lines.append(f"Ricerca: <i>{_esc(query)}</i> — {len(filtered)} risultati.")
-    else:
-        lines.append(f"{len(filtered)} parole personali.")
-    if pages > 1:
-        lines.append(f"Pagina {page + 1}/{pages}.")
-    lines.append(
-        "\nTocca una parola, oppure scrivi parte della parola "
-        "o della traduzione per cercarla. "
-        "Scrivi <i>annulla</i> per uscire."
+    text = (
+        f"{icon} <b>Risultati per «{_esc(query)}»</b> — "
+        f"{len(matches)} parole.\n\n"
+        f"Tocca la parola da {verb}, oppure scrivi un'altra "
+        "ricerca. Scrivi <i>annulla</i> per uscire."
     )
-    if not filtered:
-        lines.append("\nNessuna parola corrisponde alla ricerca.")
     rows = []
-    start = page * PAGE_SIZE
-    for ordinal, entry in enumerate(
-            filtered[start:start + PAGE_SIZE], start=start):
+    for ordinal, entry in enumerate(matches):
         label = format_line(entry["german"], entry["italian"])
         if len(label) > 48:
             label = label[:47] + "…"
         rows.append([(label, _cb(f"sel:{ordinal}:{token}"))])
-    nav = []
-    if page > 0:
-        nav.append(("⬅️ Indietro", _cb(f"page:{page - 1}:{token}")))
-    if page + 1 < pages:
-        nav.append(("Avanti ➡️", _cb(f"page:{page + 1}:{token}")))
-    if nav:
-        rows.append(nav)
-    if query:
-        rows.append([("Mostra tutte", _cb("all"))])
+    rows.append([("🔍 Nuova ricerca", _cb("search_again"))])
     rows.append(_MENU_ROW)
-    return "\n".join(lines), rows, page
+    return text, rows
 
 
 def _render(bot, storage, chat_id, step, data, message_id=None):
     if step == "menu":
         text, rows = _menu_screen()
-    elif step in ("add_word", "add_translation", "edit_translation"):
+    elif step in ("add_word", "add_translation") + _SEARCH_STEPS \
+            + ("edit_right", "edit_left"):
         text, rows = _prompt_screen(step, data)
-    elif step in ("add_preview", "edit_preview"):
+    elif step == "add_preview":
         text, rows = _preview_screen(step, data)
     elif step == "add_duplicate":
         text, rows = _duplicate_screen(data)
-    elif step == "delete_confirm":
-        text, rows = _delete_confirm_screen(data)
-    elif step in _LIST_STEPS:
-        text, rows, _page = _list_screen(storage, chat_id, step, data)
+    elif step in _RESULTS_STEPS:
+        text, rows = _results_screen(step, data)
     else:
         raise ValueError(f"unknown wizard step {step!r}")
     _send(bot, chat_id, text, rows, message_id)
@@ -529,17 +527,52 @@ def _empty_list_screen(bot, storage, chat_id, message_id=None):
     )
 
 
-def _open_list(bot, storage, chat_id, mode, message_id=None,
-               page=0, query=""):
+def _open_search(bot, storage, chat_id, mode, message_id=None):
     entries = personal_entries(storage.get_personal_context(chat_id))
     if not entries:
         _empty_list_screen(bot, storage, chat_id, message_id)
         return
-    step = f"{mode}_list"
-    data = {"page": page, "query": query}
+    step = f"{mode}_search"
+    _set_state(storage, chat_id, step, {})
+    _render(bot, storage, chat_id, step, {}, message_id)
+
+
+def _run_search(bot, storage, chat_id, mode, query,
+                message_id=None):
+    """Searches personal entries; matches become buttons.
+
+    No match / too many matches stay on the search step with a
+    visible message asking to refine. Matches (capped at
+    MAX_MATCHES) are stored in the DB wizard payload, so the
+    selection tap can land on either instance.
+    """
+    entries = personal_entries(storage.get_personal_context(chat_id))
+    matches = search_entries(entries, query)
+    search_step = f"{mode}_search"
+    if not matches:
+        _set_state(storage, chat_id, search_step, {})
+        _send(
+            bot, chat_id,
+            f"🔍 Nessuna parola personale contiene "
+            f"«{_esc(query)}».\n\n"
+            "Prova con un'altra parola o una parte più corta, "
+            "oppure scrivi <i>annulla</i> per uscire.",
+            [_MENU_ROW], message_id)
+        return
+    if len(matches) > MAX_MATCHES:
+        _set_state(storage, chat_id, search_step, {})
+        _send(
+            bot, chat_id,
+            f"🔍 «{_esc(query)}» corrisponde a {len(matches)} "
+            "parole: troppe da mostrare come pulsanti.\n\n"
+            "Scrivi una parte più precisa della parola per "
+            "restringere la ricerca, oppure <i>annulla</i>.",
+            [_MENU_ROW], message_id)
+        return
+    step = f"{mode}_results"
+    data = {"query": query, "matches": matches}
     _set_state(storage, chat_id, step, data)
-    _render(bot, storage, chat_id, step, data,
-            message_id)
+    _render(bot, storage, chat_id, step, data, message_id)
 
 
 # -- Typed input ------------------------------------------------------
@@ -609,31 +642,44 @@ def handle_personal_word_text(bot, storage, chat_id, text) -> bool:
                 _render(bot, storage, chat_id, "add_preview",
                         new_data)
             return True
-        if step == "edit_translation":
+        if step == "edit_right":
             translation, error = validate_entry(
                 text, kind="translation")
             if error:
                 _send(bot, chat_id,
                       f"⚠️ {error}\n\nScrivi la nuova traduzione, "
-                      "oppure <i>annulla</i> per uscire.",
-                      [[("← Indietro", _cb("back")),
-                        ("❌ Annulla", _cb("cancel"))]])
+                      "mantienila uguale con il pulsante, oppure "
+                      "<i>annulla</i> per uscire.",
+                      [[("Mantieni uguale", _cb("keep_right"))],
+                       _CANCEL_ROW])
                 return True
-            new_data = dict(data, translation=translation)
-            _set_state(storage, chat_id, "edit_preview", new_data)
-            _render(bot, storage, chat_id, "edit_preview",
-                    new_data)
+            new_data = dict(data, new_translation=translation)
+            _set_state(storage, chat_id, "edit_left", new_data)
+            _render(bot, storage, chat_id, "edit_left", new_data)
             return True
-        if step in _LIST_STEPS:
-            query = " ".join((text or "").split())
-            if "\n" in (text or "") or len(query) > MAX_SEARCH_CHARS:
+        if step == "edit_left":
+            german, error = validate_entry(text, kind="german")
+            if error:
                 _send(bot, chat_id,
-                      "⚠️ Ricerca troppo lunga: scrivi solo parte "
-                      "della parola, oppure <i>annulla</i>.",
+                      f"⚠️ {error}\n\nScrivi la nuova parola "
+                      "tedesca, mantienila uguale con il "
+                      "pulsante, oppure <i>annulla</i>.",
+                      [[("Mantieni uguale", _cb("keep_left"))],
+                       _CANCEL_ROW])
+                return True
+            _apply_edit(bot, storage, chat_id, data, german)
+            return True
+        if step in _SEARCH_STEPS + _RESULTS_STEPS:
+            query = " ".join((text or "").split())
+            if "\n" in (text or "") or len(query) > MAX_SEARCH_CHARS \
+                    or not query:
+                _send(bot, chat_id,
+                      "⚠️ Scrivi solo la parola da cercare (o una "
+                      "parte), oppure <i>annulla</i>.",
                       [_MENU_ROW])
                 return True
-            mode = "edit" if step == "edit_list" else "delete"
-            _open_list(bot, storage, chat_id, mode, query=query)
+            mode = "edit" if step.startswith("edit") else "delete"
+            _run_search(bot, storage, chat_id, mode, query)
             return True
         # Button-only steps: remind instead of treating the
         # text as an exercise solution.
@@ -686,6 +732,37 @@ def _save_new_blob(bot, storage, chat_id, new_blob, success_text,
     _send(bot, chat_id, success_text, None, message_id)
 
 
+def _apply_edit(bot, storage, chat_id, data, new_german,
+                message_id=None):
+    """Applies the finished edit (both sides decided)."""
+    new_translation = data.get("new_translation", "")
+    old_line = format_line(
+        data.get("target_german", ""), data.get("target_italian", ""))
+    if not _line_is_parseable(new_german, new_translation):
+        _send(bot, chat_id,
+              "⚠️ La parola modificata non è valida. "
+              "Ricomincia con /parola.", None, message_id)
+        clear_wizard(storage, chat_id)
+        return
+    personal = storage.get_personal_context(chat_id)
+    new_blob = replace_personal_line(
+        personal, data.get("line_index"),
+        data.get("original_line", ""),
+        format_line(new_german, new_translation))
+    if new_blob is None:
+        clear_wizard(storage, chat_id)
+        _send(bot, chat_id,
+              "⚠️ La parola non è più nella lista. "
+              "Ricomincia con /parola.", None, message_id)
+        return
+    _save_new_blob(
+        bot, storage, chat_id, new_blob,
+        f"✅ Tutto ok, parola modificata:\n"
+        f"<b>{_esc(old_line)}</b> → "
+        f"<b>{_esc(format_line(new_german, new_translation))}</b>",
+        message_id)
+
+
 def handle_personal_word_callback(bot, call, storage) -> bool:
     """Handles one ``pw:`` tap. True when it was ours."""
     data_raw = getattr(call, "data", "") or ""
@@ -720,31 +797,40 @@ def handle_personal_word_callback(bot, call, storage) -> bool:
             return True
         if step == "menu" and action in ("edit", "delete"):
             _toast(bot, call)
-            _open_list(bot, storage, chat_id, action, message_id)
+            _open_search(bot, storage, chat_id, action, message_id)
             return True
-        if action == "back" and step in (
-                "edit_translation", "delete_confirm"):
-            mode = "edit" if step == "edit_translation" else "delete"
+        if action == "search_again" and step in _RESULTS_STEPS:
+            mode = "edit" if step == "edit_results" else "delete"
             _toast(bot, call)
-            _open_list(
-                bot, storage, chat_id, mode, message_id,
-                page=int(data.get("page") or 0),
-                query=str(data.get("query") or ""),
-            )
+            _open_search(bot, storage, chat_id, mode, message_id)
+            return True
+        if action == "back_results" and step == "edit_right":
+            kept = {k: data[k] for k in ("query", "matches")
+                    if k in data}
+            _set_state(storage, chat_id, "edit_results", kept)
+            _toast(bot, call)
+            _render(bot, storage, chat_id, "edit_results",
+                    kept, message_id)
+            return True
+        if action == "keep_right" and step == "edit_right":
+            new_data = dict(
+                data, new_translation=data.get("target_italian", ""))
+            _set_state(storage, chat_id, "edit_left", new_data)
+            _toast(bot, call)
+            _render(bot, storage, chat_id, "edit_left",
+                    new_data, message_id)
+            return True
+        if action == "keep_left" and step == "edit_left":
+            _toast(bot, call)
+            _apply_edit(
+                bot, storage, chat_id, data,
+                data.get("target_german", ""), message_id)
             return True
         if action == "fix" and step == "add_preview":
             _set_state(storage, chat_id, "add_word", {})
             _toast(bot, call)
             _render(bot, storage, chat_id, "add_word", {},
                     message_id)
-            return True
-        if action == "fix" and step == "edit_preview":
-            kept = {k: v for k, v in data.items()
-                    if k != "translation"}
-            _set_state(storage, chat_id, "edit_translation", kept)
-            _toast(bot, call)
-            _render(bot, storage, chat_id, "edit_translation",
-                    kept, message_id)
             return True
         if action == "save" and step == "add_preview":
             german, translation = data["german"], data["translation"]
@@ -807,99 +893,52 @@ def handle_personal_word_callback(bot, call, storage) -> bool:
                 f"<b>{_esc(format_line(german, translation))}</b>",
                 message_id)
             return True
-        if action == "save" and step == "edit_preview":
-            german = data["target_german"]
-            translation = data["translation"]
-            if not _line_is_parseable(german, translation):
-                _toast(bot, call, "Traduzione non valida.")
-                return True
-            personal = storage.get_personal_context(chat_id)
-            new_blob = replace_personal_line(
-                personal, data.get("line_index"),
-                data.get("original_line", ""),
-                format_line(german, translation))
-            if new_blob is None:
-                clear_wizard(storage, chat_id)
-                _toast(bot, call)
-                _send(bot, chat_id,
-                      "⚠️ La parola non è più nella lista. "
-                      "Ricomincia con /parola.", None, message_id)
-                return True
-            _toast(bot, call)
-            _save_new_blob(
-                bot, storage, chat_id, new_blob,
-                f"✅ Modificata: "
-                f"<b>{_esc(format_line(german, translation))}</b>",
-                message_id)
-            return True
-        if action == "delete_do" and step == "delete_confirm":
-            personal = storage.get_personal_context(chat_id)
-            new_blob = remove_personal_line(
-                personal, data.get("line_index"),
-                data.get("original_line", ""))
-            if new_blob is None:
-                clear_wizard(storage, chat_id)
-                _toast(bot, call)
-                _send(bot, chat_id,
-                      "⚠️ La parola non è più nella lista. "
-                      "Ricomincia con /parola.", None, message_id)
-                return True
-            _toast(bot, call)
-            _save_new_blob(
-                bot, storage, chat_id, new_blob,
-                f"🗑 Eliminata: <b>{_esc(format_line(data['target_german'], data['target_italian']))}</b>",
-                message_id)
-            return True
-        if step in _LIST_STEPS:
-            mode = "edit" if step == "edit_list" else "delete"
+        if step in _RESULTS_STEPS:
+            mode = "edit" if step == "edit_results" else "delete"
             query = str(data.get("query") or "")
-            entries = personal_entries(
-                storage.get_personal_context(chat_id))
-            filtered = filter_entries(entries, query)
-            page = int(data.get("page") or 0)
-            token = _list_token(mode, query, page, filtered)
-            if action == "all":
-                _toast(bot, call)
-                _open_list(bot, storage, chat_id, mode, message_id)
-                return True
+            matches = data.get("matches") or []
+            token = _results_token(mode, query, matches)
             parts = action.split(":")
-            if len(parts) == 3 and parts[0] in ("page", "sel") \
+            if len(parts) == 3 and parts[0] == "sel" \
                     and parts[2] == token:
                 number = int(parts[1])
+                if not 0 <= number < len(matches):
+                    _toast(bot, call, STALE_TEXT)
+                    return True
+                entry = matches[number]
                 _toast(bot, call)
-                if parts[0] == "page":
-                    _open_list(
-                        bot, storage, chat_id, mode, message_id,
-                        page=number, query=query)
+                if mode == "delete":
+                    # Direct delete, no extra confirmation.
+                    personal = storage.get_personal_context(chat_id)
+                    new_blob = remove_personal_line(
+                        personal, entry.get("line_index"),
+                        entry.get("line", ""))
+                    if new_blob is None:
+                        clear_wizard(storage, chat_id)
+                        _send(bot, chat_id,
+                              "⚠️ La parola non è più nella "
+                              "lista. Ricomincia con /parola.",
+                              None, message_id)
+                        return True
+                    _save_new_blob(
+                        bot, storage, chat_id, new_blob,
+                        f"🗑 Eliminata: <b>{_esc(format_line(entry['german'], entry['italian']))}</b>",
+                        message_id)
                     return True
-                if not 0 <= number < len(filtered):
-                    _send(bot, chat_id, STALE_TEXT, None, message_id)
-                    return True
-                entry = filtered[number]
                 target = {
+                    "query": query, "matches": matches,
                     "target_german": entry["german"],
                     "target_italian": entry["italian"],
                     "line_index": entry["line_index"],
                     "original_line": entry["line"],
-                    "page": page, "query": query,
                 }
-                if mode == "edit":
-                    _set_state(
-                        storage, chat_id, "edit_translation", target)
-                    _render(bot, storage, chat_id,
-                            "edit_translation",
-                            target, message_id)
-                else:
-                    _set_state(
-                        storage, chat_id, "delete_confirm", target)
-                    _render(bot, storage, chat_id,
-                            "delete_confirm",
-                            target, message_id)
+                _set_state(storage, chat_id, "edit_right", target)
+                _render(bot, storage, chat_id, "edit_right",
+                        target, message_id)
                 return True
-            # Stale list button: re-render the current list.
+            # Stale results button: re-render current results.
             _toast(bot, call, STALE_TEXT)
-            _render(bot, storage, chat_id, step,
-                    data, message_id)
+            _render(bot, storage, chat_id, step, data, message_id)
             return True
     except PersonalWordsUnavailableError:
         _toast(bot, call)
