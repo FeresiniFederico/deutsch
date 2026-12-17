@@ -108,3 +108,108 @@ jobs:
             sudo systemctl restart geminibot
             exit 1
           EOF
+
+  deploy-clone:
+    needs: deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup SSH Key
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_KEY }}
+
+      - name: Add remote to known_hosts
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H ${{ secrets.SSH_HOST_2 }} >> ~/.ssh/known_hosts
+
+      - name: Backup current bot on server
+        run: |
+          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST_2 }} 'bash -s' << 'EOF'
+            set -e
+            cd /home/ubuntu/bot-gemini
+            rm -rf backup_rollback
+            mkdir -p backup_rollback
+
+            for item in bot.py config.py state.py requirements.txt services prompts handlers; do
+              if [ -e "$item" ]; then
+                cp -r "$item" backup_rollback/
+              fi
+            done
+
+            echo "📦 Backup salvato in backup_rollback/"
+          EOF
+
+      - name: Upload new code via SCP
+        run: |
+          scp -r bot.py config.py state.py requirements.txt services prompts handlers ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST_2 }}:/home/ubuntu/bot-gemini/
+
+      - name: Install Python dependencies in systemd venv
+        run: |
+          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST_2 }} 'bash -s' << 'EOF'
+            set -e
+            cd /home/ubuntu/bot-gemini
+
+            if [ ! -x "/home/ubuntu/bot-gemini/venv/bin/python" ]; then
+              python3 -m venv /home/ubuntu/bot-gemini/venv
+            fi
+
+            /home/ubuntu/bot-gemini/venv/bin/pip install --upgrade pip --quiet
+            /home/ubuntu/bot-gemini/venv/bin/pip install -r requirements.txt --quiet
+            echo "📦 Dipendenze Python aggiornate in /home/ubuntu/bot-gemini/venv."
+          EOF
+
+      - name: Test stability and handle Rollback if needed
+        run: |
+          ssh -T ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST_2 }} 'bash -s' << 'EOF'
+            set -e
+            cd /home/ubuntu/bot-gemini
+
+            echo "🔄 Riavvio del servizio con il nuovo bot..."
+            sudo systemctl restart geminibot
+
+            sleep 3
+            HEALTHY=0
+            if systemctl is-active --quiet geminibot; then
+              MAIN_PID=$(systemctl show -p MainPID --value geminibot)
+              sleep 10
+              NEW_PID=$(systemctl show -p MainPID --value geminibot)
+              if systemctl is-active --quiet geminibot && [ "$MAIN_PID" = "$NEW_PID" ] && [ "$MAIN_PID" != "0" ]; then
+                HEALTHY=1
+              fi
+            fi
+
+            if [ "$HEALTHY" -eq 1 ]; then
+              echo "✅ Il servizio è attivo e stabile (PID: $MAIN_PID)!"
+              exit 0
+            fi
+
+            echo "❌ ERRORE: Il nuovo bot è crashato o si è riavviato!"
+            echo "--- Ultimi log di errore ---"
+            sudo journalctl -u geminibot -n 60 --no-pager || true
+
+            echo "🔄 Avvio procedura di ROLLBACK..."
+            if [ -d backup_rollback ]; then
+              for item in bot.py config.py state.py requirements.txt services prompts handlers; do
+                rm -rf "$item"
+                if [ -e "backup_rollback/$item" ]; then
+                  cp -r "backup_rollback/$item" .
+                fi
+              done
+
+              if [ -f "requirements.txt" ]; then
+                /home/ubuntu/bot-gemini/venv/bin/pip install -r requirements.txt --quiet || true
+              fi
+              echo "🔙 Versione precedente ripristinata."
+            else
+              echo "⚠️ Nessun backup trovato per il rollback!"
+            fi
+
+            echo "🔄 Riavvio del servizio con la versione precedente..."
+            sudo systemctl restart geminibot
+            exit 1
+          EOF
