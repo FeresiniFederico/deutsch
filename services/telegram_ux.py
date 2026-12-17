@@ -63,6 +63,7 @@ PUBLIC_COMMANDS = (
     ("ancora", "Nuovo esercizio subito"),
     ("lezione", "Lezione di grammatica con esercizi"),
     ("progress", "La tua scheda progressi"),
+    ("livello", "Cambia il tuo livello di tedesco (A1-C2)"),
     ("word", "Una parola tedesca a caso per il tuo livello"),
     ("audio", "Audio dell'esercizio del giorno"),
     ("text", "Testo di lettura dal contesto attuale"),
@@ -396,7 +397,71 @@ def progress_card_buttons() -> InlineKeyboardMarkup:
             callback_data=f"{PROGRESS_CALLBACK_PREFIX}conversation",
         ),
     )
+    markup.row(
+        InlineKeyboardButton(
+            "🎓 Cambia livello",
+            callback_data=f"{PROGRESS_CALLBACK_PREFIX}livello",
+        ),
+    )
     return markup
+
+
+# ------------------------------------------------------------- level picker
+
+CEFR_LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2")
+
+
+def format_level_picker(current: str) -> str:
+    return (
+        "🎓 <b>Il tuo livello di tedesco</b>\n\n"
+        f"Livello attuale: <b>{current}</b>\n\n"
+        "Tocca un livello per cambiarlo. Esercizi, testi e "
+        "conversazione si adatteranno al nuovo livello."
+    )
+
+
+def level_picker_buttons(current: str) -> InlineKeyboardMarkup:
+    """CEFR levels, three per row, current marked with ✅."""
+    markup = InlineKeyboardMarkup()
+    buttons = [
+        InlineKeyboardButton(
+            f"✅ {level}" if level == current else level,
+            callback_data=(
+                f"{PROGRESS_CALLBACK_PREFIX}livello:{level}"
+            ),
+        )
+        for level in CEFR_LEVELS
+    ]
+    for i in range(0, len(buttons), 3):
+        markup.row(*buttons[i:i + 3])
+    return markup
+
+
+def send_level_picker(bot, storage, chat_id) -> bool:
+    """Sends the level picker as its own message.
+
+    Separate from the pinned progress card so choosing a level
+    never overwrites the card; the card is refreshed after a
+    change instead.
+    """
+    try:
+        current = (storage.get_user_level(chat_id) or "A1").upper()
+    except Exception:
+        current = "A1"
+    if current not in CEFR_LEVELS:
+        current = "A1"
+    try:
+        bot.send_message(
+            chat_id, format_level_picker(current),
+            parse_mode="HTML",
+            reply_markup=level_picker_buttons(current),
+        )
+        return True
+    except Exception as e:
+        logger.warning(
+            "Level picker send failed for chat %s: %s", chat_id, e,
+        )
+        return False
 
 
 def _progress_card_text(storage, chat_id) -> str:

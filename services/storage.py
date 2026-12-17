@@ -126,6 +126,14 @@ class StorageService(ABC):
         """
         return "A1"
 
+    def set_user_level(self, chat_id, level: str) -> None:
+        """Stores the CEFR level chosen by the user.
+
+        ``level`` must already be validated against the CEFR
+        whitelist by the caller. Default: no-op.
+        """
+        return None
+
     # -- Word of the day ---------------------------------------------
     # Non-abstract defaults: backends without storage for it
     # simply never remember yesterday's word.

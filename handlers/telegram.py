@@ -20,6 +20,7 @@ from handlers.conversation import (
     stop_conversation,
 )
 from services.telegram_ux import (
+    CEFR_LEVELS,
     PROGRESS_CALLBACK_PREFIX,
     canonical_input,
     home_keyboard,
@@ -27,6 +28,7 @@ from services.telegram_ux import (
     react,
     send_chat_action,
     send_lesson_card,
+    send_level_picker,
     send_milestone,
     setup_admin_commands,
     update_progress_card,
@@ -67,6 +69,57 @@ def _user_level(storage: StorageService, chat_id) -> str | None:
         )
         return None
 
+
+def handle_level_change(bot, storage, chat_id, level, message_id=None):
+    """Applies a level picked from the inline picker.
+
+    Validates against the CEFR whitelist, stores the new
+    ``users.level_code``, clears the ready next exercise/text
+    (they were generated at the old level; the next request
+    regenerates synchronously at the new level and async
+    replenishment resumes from there), confirms in Italian by
+    editing the picker message when possible, and refreshes
+    the pinned progress card. Returns True when applied.
+    """
+    level = str(level or "").strip().upper()
+    if level not in CEFR_LEVELS:
+        logger.warning(
+            "Ignoring invalid level %r from chat %s", level, chat_id,
+        )
+        return False
+    current = (_user_level(storage, chat_id) or "A1").upper()
+    if level == current:
+        text = f"🎓 Sei già al livello {level}."
+    else:
+        storage.set_user_level(chat_id, level)
+        for clear in ("clear_next_exercise", "clear_next_text"):
+            try:
+                getattr(storage, clear)(chat_id)
+            except Exception as e:
+                logger.warning(
+                    "%s after level change failed for chat %s: %s",
+                    clear, chat_id, e,
+                )
+        text = (
+            f"✅ Livello aggiornato: {current} → {level}.\n"
+            "I prossimi esercizi, testi e conversazioni saranno "
+            f"adattati al livello {level}."
+        )
+    edited = False
+    if message_id:
+        try:
+            bot.edit_message_text(text, chat_id, message_id)
+            edited = True
+        except Exception as e:
+            logger.info(
+                "Level confirmation edit failed for chat %s (%s); "
+                "sending fresh.", chat_id, e,
+            )
+    if not edited:
+        bot.send_message(chat_id, text, reply_markup=home_keyboard())
+    update_progress_card(bot, storage, chat_id)
+    return True
+
 # Inputs recognised by on_text_message, as (input, description) pairs.
 # The "?" help reply is built from this list, so keep it in sync with
 # the dispatch branches in register_handlers below.
@@ -76,6 +129,7 @@ SUPPORTED_INPUTS = (
     ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
     ("lezione", "Lezione di grammatica con quiz deterministico"),
     ("progress", "Mostra e aggiorna la scheda progressi fissata"),
+    ("livello", "Cambia il tuo livello di tedesco (A1-C2)"),
     ("word", "Una parola tedesca a caso per il tuo livello, con etimologia ed esempi"),
     ("audio", "Genera l'audio dell'esercizio del giorno"),
     ("context", "Mostra il contesto attuale di apprendimento"),
@@ -855,6 +909,10 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             update_progress_card(bot, storage, chat_id)
             return
 
+        if command in ("livello", "/livello"):
+            send_level_picker(bot, storage, chat_id)
+            return
+
         if command in ("ancora", "/ancora"):
             send_chat_action(bot, chat_id, "typing")
             bot.reply_to(message, "🔄 Comando 'ancora' ricevuto. Avvio manuale del task mattutino...")
@@ -1004,6 +1062,25 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 target=trigger_morning_task_fn,
                 args=(chat_id, False), daemon=True,
             ).start()
+        elif action == "livello":
+            send_level_picker(bot, storage, chat_id)
+        elif action.startswith("livello:"):
+            # Only the chat owner may change its level: in a
+            # private chat the tapping user id equals chat_id.
+            from_id = getattr(
+                getattr(call, "from_user", None), "id", None,
+            )
+            if from_id is not None and from_id != chat_id:
+                logger.warning(
+                    "Ignoring level change for chat %s from "
+                    "user %s.", chat_id, from_id,
+                )
+                return
+            handle_level_change(
+                bot, storage, chat_id,
+                action[len("livello:"):],
+                message_id=getattr(call.message, "message_id", None),
+            )
         elif action == "lezione":
             send_lesson_card(bot, chat_id)
         elif action == "quiz":

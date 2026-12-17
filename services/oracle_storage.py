@@ -637,6 +637,21 @@ class OracleStorage(StorageService):
         self.ensure_user(cid)
         return self._level_for(cid) or "A1"
 
+    def set_user_level(self, chat_id, level: str) -> None:
+        """Updates ``users.level_code`` for the chat.
+
+        Caller validates ``level`` against the CEFR whitelist;
+        stored uppercase so prompt framing and context lookup
+        match exactly.
+        """
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        self._write(
+            "UPDATE users SET level_code = :level_code, "
+            "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
+            {"chat_id": cid, "level_code": str(level).strip().upper()},
+        )
+
     # -- Word of the day ------------------------------------------------
 
     def get_last_word_of_day(self, chat_id=None) -> tuple[str, str] | None:
