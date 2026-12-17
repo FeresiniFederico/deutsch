@@ -184,6 +184,38 @@ def _text(value) -> str:
     return str(value)
 
 
+def _json_value(value):
+    """Normalises a DB JSON value to the parsed Python object.
+
+    python-oracledb >= 2.0 fetches CLOB/VARCHAR2 columns carrying
+    an ``IS JSON`` check constraint (lesson_exercises.payload,
+    lesson_attempt_sessions.exercise_ids, migration 0017) already
+    decoded as dict/list. Stringifying that with _text() produces
+    a Python repr (single quotes), which json.loads then rejects
+    -- the live "esercizio non è valido" bug. Plain CLOB JSON
+    without the constraint (flashcard_sessions.cards_json) still
+    arrives as str/LOB and is parsed here. Raises ValueError on
+    malformed JSON text, like json.loads.
+    """
+    if isinstance(value, (dict, list)):
+        return value
+    return json.loads(_text(value))
+
+
+def _payload_value(value):
+    """Exercise payload as dict when decodable, else raw text.
+
+    Malformed stored JSON is returned unparsed so the lesson
+    engine's parse_payload raises LessonPayloadError and the
+    handler shows its visible Italian message, instead of a raw
+    ValueError escaping storage.
+    """
+    try:
+        return _json_value(value)
+    except ValueError:
+        return _text(value)
+
+
 def _is_unique_violation(exc: Exception) -> bool:
     """True for ORA-00001 (unique constraint violated).
 
@@ -1362,7 +1394,7 @@ class OracleStorage(StorageService):
         if row is None:
             return None
         try:
-            cards = json.loads(_text(row[0]))
+            cards = _json_value(row[0])
         except (ValueError, TypeError):
             logger.warning(
                 "Corrupt cards_json for flashcard session %s",
@@ -1445,7 +1477,7 @@ class OracleStorage(StorageService):
         return [{
             "exercise_id": int(r[0]), "slug": _text(r[1]),
             "position": int(r[2]), "exercise_type": _text(r[3]),
-            "prompt": _text(r[4]), "payload": _text(r[5]),
+            "prompt": _text(r[4]), "payload": _payload_value(r[5]),
             "explanation_it": _text(r[6]),
         } for r in rows]
 
@@ -1509,7 +1541,7 @@ class OracleStorage(StorageService):
         if row is None:
             return None
         try:
-            ids = json.loads(_text(row[4]))
+            ids = _json_value(row[4])
         except (ValueError, TypeError):
             ids = []
         return {
