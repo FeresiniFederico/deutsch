@@ -305,8 +305,10 @@ class TestSeed(unittest.TestCase):
         # Regression: UQ_LCH_LEVEL_POS ignores is_published, so a
         # new chapter reusing a removed placeholder's position
         # collided when unpublish ran after the upserts. Missing
-        # chapters must be parked (unpublished, negative position)
-        # before the first chapter MERGE.
+        # chapters must be parked (unpublished, position moved to
+        # 100000 + chapter_id) before the first chapter MERGE.
+        # The parked position must stay > 0: ck_lch_position
+        # CHECK (position > 0) rejects a negative park value.
         import importlib.util
 
         root = os.path.dirname(os.path.dirname(
@@ -352,7 +354,8 @@ class TestSeed(unittest.TestCase):
         self.assertTrue(merges)
         self.assertLess(park[0], merges[0])
         self.assertEqual(calls[park[0]][1],
-                         {"parked": -42, "chapter_id": 42})
+                         {"parked": 100042, "chapter_id": 42})
+        self.assertGreater(calls[park[0]][1]["parked"], 0)
         self.assertIn("is_published = 0", calls[park[0]][0])
 
 
