@@ -265,9 +265,9 @@ class TestSeed(unittest.TestCase):
                 return None  # chapter not seeded yet
 
             def fetchall(self):
-                # One published chapter absent from the seed, so
-                # the unpublish-missing update also runs.
-                return [("A2", "capitolo-rimosso")]
+                # One chapter absent from the seed, so the
+                # park/unpublish-missing update also runs.
+                return [(99, "A2", "capitolo-rimosso")]
 
         class FakeConn:
             def cursor(self):
@@ -300,6 +300,60 @@ class TestSeed(unittest.TestCase):
                 f"reserved bind name in: {sql}")
         self.assertIn("lvl", seen)
         self.assertNotIn("level", seen)
+
+    def test_unpublish_missing_parks_before_upsert(self):
+        # Regression: UQ_LCH_LEVEL_POS ignores is_published, so a
+        # new chapter reusing a removed placeholder's position
+        # collided when unpublish ran after the upserts. Missing
+        # chapters must be parked (unpublished, negative position)
+        # before the first chapter MERGE.
+        import importlib.util
+
+        root = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location(
+            "seed_lessons", os.path.join(root, "db", "seed_lessons.py"))
+        loader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loader)
+        data = {"levels": {"A1": {"chapters": [{
+            "slug": "nuovo", "position": 10,
+            "title_it": "Nuovo", "content": "x", "exercises": [],
+        }]}}}
+        calls = []
+
+        class FakeCursor:
+            def execute(self, sql, binds=None):
+                self.sql = sql
+                calls.append((sql, dict(binds or {})))
+
+            def fetchone(self):
+                if "SELECT chapter_id FROM" in self.sql:
+                    return (7,)
+                return None
+
+            def fetchall(self):
+                # Placeholder at A1 position 10, absent from seed.
+                return [(42, "A1", "placeholder"),
+                        (7, "A1", "nuovo")]
+
+        class FakeConn:
+            def cursor(self):
+                return FakeCursor()
+
+            def commit(self):
+                pass
+
+        loader.apply_seed(FakeConn(), data, unpublish_missing=True)
+        park = [i for i, (sql, _) in enumerate(calls)
+                if "position = :parked" in sql]
+        merges = [i for i, (sql, _) in enumerate(calls)
+                  if "MERGE INTO lesson_chapters" in sql]
+        self.assertEqual(len(park), 1)  # kept chapter untouched
+        self.assertTrue(merges)
+        self.assertLess(park[0], merges[0])
+        self.assertEqual(calls[park[0]][1],
+                         {"parked": -42, "chapter_id": 42})
+        self.assertIn("is_published = 0", calls[park[0]][0])
 
 
 class TestHandlerFlow(unittest.TestCase):
