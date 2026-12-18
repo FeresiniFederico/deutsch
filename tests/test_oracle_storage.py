@@ -461,7 +461,7 @@ class TestWordListContext(unittest.TestCase):
                          "- gut — bene")
         self.assertEqual(db.contexts["A2"], common_before)
 
-    def test_context_command_sends_merged_blob_in_chunks(self):
+    def test_context_command_opens_rich_browser(self):
         from handlers.telegram import handle_context_command
 
         storage, db = make_storage()
@@ -471,12 +471,14 @@ class TestWordListContext(unittest.TestCase):
             f"- Wort{i} — parola numero {i}" for i in range(250))
         bot = FakeBot()
         handle_context_command(bot, 9, storage)
-        # send_long_message splits at 4000 chars; nothing lost.
-        self.assertGreater(len(bot.sent), 1)
-        joined = "".join(text for _chat, text in bot.sent)
-        self.assertIn("Parole A2:", joined)
-        self.assertIn("Parole personali:", joined)
-        self.assertIn("- Wort249", joined)
+        # One browsing page, not the merged blob in chunks:
+        # header counts both lists, rows are parsed.
+        self.assertEqual(len(bot.sent), 1)
+        _chat, text = bot.sent[0]
+        self.assertIn("Il tuo contesto · A2", text)
+        self.assertIn("250 personali", text)
+        self.assertIn("<blockquote expandable>", text)
+        self.assertNotIn("Wort249", text)
 
 
 class TestBackendSelection(unittest.TestCase):

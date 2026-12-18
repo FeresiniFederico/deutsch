@@ -56,6 +56,12 @@ from handlers.lessons import (
     handle_lesson_text_answer,
     send_lesson_list,
 )
+from handlers.context_browser import (
+    CALLBACK_PREFIX as CONTEXT_CALLBACK_PREFIX,
+    handle_context_callback,
+    handle_context_search_text,
+    send_context,
+)
 from handlers.personal_words import (
     CALLBACK_PREFIX as PERSONAL_WORD_CALLBACK_PREFIX,
     clear_wizard as clear_personal_word_wizard,
@@ -510,16 +516,14 @@ def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: Storage
     start_flashcards(bot, chat_id, storage)
 
 def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageService) -> None:
-    """Handles 'context': shows the current learning context."""
-    try:
-        context_text = storage.get_context(chat_id)
-        if not context_text:
-            bot.send_message(chat_id, "⚠️ Il contesto è attualmente vuoto.")
-        else:
-            send_long_message(chat_id=chat_id, bot=bot, text=f"📚 **Contesto attuale:**\n\n{context_text}")
-    except Exception as e:
-        logger.error("Error fetching context: %s", e)
-        bot.send_message(chat_id, f"⚠️ Errore nel recupero del contesto: {e}")
+    """Handles 'context': rich browser over the word lists.
+
+    Tabs Livello/Personali, parsed rows in an expandable
+    blockquote, pagination and regex search
+    (handlers/context_browser.py) instead of dumping both
+    DB blobs as one copy-paste message.
+    """
+    send_context(bot, storage, chat_id)
 
 
 def handle_word_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
@@ -884,10 +888,10 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # text, like any other non-command.
         settings_command = command_token in (
             "/livello", "/progress", "/progresso",
-            "/lezioni", "/parola",
+            "/lezioni", "/parola", "/context",
         ) or command in (
             "livello", "progress", "progresso",
-            "lezioni", "parola",
+            "lezioni", "parola", "context",
         )
 
         # Personal-words wizard (/parola): typed input belongs
@@ -900,6 +904,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if settings_command or text == "?" or command in (
                 "/help", "help"):
             clear_personal_word_wizard(storage, chat_id)
+        elif handle_context_search_text(bot, storage, chat_id, text):
+            return
         elif handle_personal_word_text(bot, storage, chat_id, text):
             return
         if in_conversation and not settings_command:
@@ -1000,7 +1006,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             ).start()
             return
 
-        if command in ("context", "/context"):
+        if command == "context" or command_token == "/context":
             handle_context_command(bot, chat_id, storage)
             return
 
@@ -1142,6 +1148,26 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 from_user=getattr(call, "from_user", None),
             )
         handle_personal_word_callback(bot, call, storage)
+
+    # Context browser buttons (ctx: prefix): tabs, pagination,
+    # search. Tab/page in callback data, search state in DB.
+    @bot.callback_query_handler(
+        func=lambda call: bool(
+            getattr(call, "data", "")
+            and call.data.startswith(CONTEXT_CALLBACK_PREFIX)
+        )
+    )
+    def on_context_callback(call):
+        chat_id = call.message.chat.id
+        if access.get_tier(chat_id) is AccessTier.BLOCKED:
+            bot.answer_callback_query(call.id)
+            return
+        if chat_id not in registered_chats:
+            ensure_registered(
+                call.message, chat_id,
+                from_user=getattr(call, "from_user", None),
+            )
+        handle_context_callback(bot, call, storage)
 
     # Progress-card inline buttons (ux: prefix).
     # Same callback_query delivery as the demo quiz; no new
