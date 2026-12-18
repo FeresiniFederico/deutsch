@@ -150,6 +150,22 @@ class TestWebsiteStartup(unittest.TestCase):
         self.assertGreater(len(body), 10_000)
         self.assertIn(b"Deutsch", body)
 
+    def test_landing_opens_simple_and_covers_latest_features(self):
+        text = INDEX_PATH.read_text(encoding="utf-8")
+        self.assertIn("Inizia ad imparare il tedesco", text)
+        self.assertIn("Cominciamo", text)
+        for feature in ("/lezioni", "ancora", "conversation", "flashcards",
+                        "/parola", "/context", "/livello", "/progress",
+                        "audio", "word", "streak"):
+            self.assertIn(feature, text)
+        # No Marco journey, no internal/legacy commands on the site.
+        self.assertNotIn("Marco", text)
+        self.assertNotIn("test pay", text)
+        self.assertNotIn("/logs", text)
+        # Self-contained: no external requests.
+        self.assertNotIn("http://", text)
+        self.assertNotIn("https://", text)
+
 
 if __name__ == "__main__":
     unittest.main()
