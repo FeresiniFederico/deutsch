@@ -8,8 +8,9 @@ the lines and renders one page at a time:
 
 - header with parsed counts for both lists;
 - inline tabs Livello <level> / Personali;
-- rows ``<b>German</b> — Italian`` inside an expandable
-  blockquote (Telegram HTML), 15 per page;
+- rows as a two-column monospace table (Telegram has no
+  native tables: aligned ``<pre>`` block, German | Italian,
+  long entries wrapped/truncated), 15 per page;
 - ◀ ▶ pagination editing the same browsing message;
 - 🔍 Cerca: type a word, regex substring match (query is
   re.escape'd, i.e. ``(.*)query(.*)`` literally) over both
@@ -175,6 +176,47 @@ def _markup(rows) -> InlineKeyboardMarkup:
     return markup
 
 
+
+TABLE_WIDTH = 42
+GERMAN_MAX = 20
+
+
+def _truncate(text: str, width: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= width else text[:width - 1].rstrip() + "…"
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    words = " ".join(str(text).split()).split(" ")
+    lines, cur = [], ""
+    for word in words:
+        word = _truncate(word, width)
+        if cur and len(cur) + 1 + len(word) > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = f"{cur} {word}".strip()
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
+
+def _table(entries: list[dict]) -> str:
+    """Two-column aligned table in a <pre> block (escaped)."""
+    width_g = min(GERMAN_MAX, max(
+        [len("Tedesco")] + [len(e["german"]) for e in entries]))
+    width_i = TABLE_WIDTH - width_g - 3
+    rows = [f"{'Tedesco':<{width_g}} | Italiano",
+            f"{'-' * width_g}-+-{'-' * width_i}"]
+    for e in entries:
+        german = _truncate(e["german"], width_g)
+        italian_lines = _wrap(e["italian"], width_i)
+        rows.append(f"{german:<{width_g}} | {italian_lines[0]}")
+        for extra in italian_lines[1:]:
+            rows.append(f"{'':<{width_g}} | {extra}")
+    return "<pre>" + _esc("\n".join(rows)) + "</pre>"
+
+
 def render_context(data: dict, tab: str = "level", page: int = 0,
                    query: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
     """(HTML text, inline keyboard) for one browsing page."""
@@ -211,22 +253,14 @@ def render_context(data: dict, tab: str = "level", page: int = 0,
         else:
             lines.append("Il contesto è attualmente vuoto.")
     else:
-        rows = []
-        raw_heading_done = False
-        for kind, item in chunk:
-            if kind == "entry":
-                rows.append(
-                    f"<b>{_esc(item['german'])}</b> — "
-                    f"{_esc(item['italian'])}"
-                )
-            else:
-                if not raw_heading_done:
-                    rows.append("⚠️ <i>Righe non riconosciute:</i>")
-                    raw_heading_done = True
-                rows.append(_esc(item))
-        lines.append(
-            "<blockquote expandable>" + "\n".join(rows) + "</blockquote>"
-        )
+        page_entries = [item for kind, item in chunk if kind == "entry"]
+        page_raw = [item for kind, item in chunk if kind == "raw"]
+        if page_entries:
+            lines.append(_table(page_entries))
+        if page_raw:
+            lines.append("⚠️ <i>Righe non riconosciute:</i>")
+            lines.append("<pre>" + _esc("\n".join(
+                _truncate(r, TABLE_WIDTH) for r in page_raw)) + "</pre>")
     markup = _markup(context_buttons(data, tab, page, pages, query))
     return "\n".join(lines), markup
 
