@@ -97,6 +97,11 @@ class TestKeyboards(unittest.TestCase):
         self.assertEqual(
             ux.canonical_input("⏹ Stop", in_conversation=True), "stop",
         )
+        self.assertEqual(
+            ux.canonical_input(
+                "⏹ Chiudi conversazione", in_conversation=True),
+            "stop",
+        )
         # Home labels are conversation replies inside the mode.
         self.assertIsNone(
             ux.canonical_input("📚 Lezioni", in_conversation=True),
@@ -129,7 +134,7 @@ class TestKeyboards(unittest.TestCase):
                 patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup):
             for markup, expected in [
                 (ux.home_keyboard(), "📚 Lezioni"),
-                (ux.conversation_keyboard(), "⏹ Stop"),
+                (ux.conversation_keyboard(), "⏹ Chiudi conversazione"),
                 (ux.umlaut_keyboard(), "ß"),
             ]:
                 parsed = json.loads(markup.to_json())
@@ -140,7 +145,7 @@ class TestKeyboards(unittest.TestCase):
                 self.assertIn(expected, labels)
             self.assertEqual(
                 _keyboard_labels(ux.conversation_keyboard()),
-                ["⏹ Stop", "💡 Aiuto"],
+                ["⏹ Chiudi conversazione", "💡 Aiuto"],
             )
 
 

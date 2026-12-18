@@ -181,7 +181,7 @@ HOME_BUTTONS = (
 )
 
 CONVERSATION_BUTTONS = (
-    ("⏹ Stop", "stop"),
+    ("⏹ Chiudi conversazione", "stop"),
     ("💡 Aiuto", "hint"),
 )
 
@@ -189,6 +189,9 @@ CONVERSATION_BUTTONS = (
 # conversation only Stop/Hint are commands; every other label is
 # a conversation reply, exactly like the command words today.
 _LABEL_TO_COMMAND = {label: command for label, command in HOME_BUTTONS}
+_LABEL_TO_COMMAND["⏹ Chiudi conversazione"] = "stop"
+# Old label still recognised so a keyboard rendered before the
+# rename keeps working after deploy.
 _LABEL_TO_COMMAND["⏹ Stop"] = "stop"
 
 
@@ -201,6 +204,8 @@ def canonical_input(text: str, *, in_conversation: bool = False) -> str | None:
     """
     label = (text or "").strip()
     if in_conversation:
+        if label == "⏹ Stop":
+            return "stop"
         for button_label, command in CONVERSATION_BUTTONS:
             if label == button_label:
                 return command
@@ -227,9 +232,15 @@ def home_keyboard() -> ReplyKeyboardMarkup:
 
 
 def conversation_keyboard() -> ReplyKeyboardMarkup:
-    """Stop / Hint while a conversation is running."""
+    """Fixed close button while a conversation is running.
+
+    Persistent + resized (see _reply_keyboard) and re-sent with
+    every bot message in conversation mode, so the close button
+    stays fixed below the keyboard for the whole conversation.
+    Close gets its own full-width row; Aiuto sits below it.
+    """
     return _reply_keyboard(
-        [[label for label, _command in CONVERSATION_BUTTONS]],
+        [[CONVERSATION_BUTTONS[0][0]], [CONVERSATION_BUTTONS[1][0]]],
         "Rispondi in tedesco…",
     )
 

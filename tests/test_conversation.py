@@ -107,6 +107,8 @@ class TestStartStop(unittest.TestCase):
         self.assertIn("<tg-spoiler>", caption)
         self.assertIn("Guten Morgen! Was darf es sein?", caption)
         self.assertIn("Buongiorno! Cosa desidera?", caption)
+        for call in (bot.send_message.call_args, bot.send_audio.call_args):
+            self.assertIsNotNone(call.kwargs["reply_markup"])
         self.assertEqual([m["role"] for m in storage.history], ["scenario", "assistant"])
         self.assertIn("Lena", storage.history[0]["text"])
 
@@ -140,12 +142,48 @@ class TestStartStop(unittest.TestCase):
         bot = MagicMock()
         storage = FakeStorage(status=CONVERSATION_STATUS, history=[{"role": "user", "text": "x"}])
         self.assertTrue(stop_conversation(bot, 123, storage))
+        self.assertIsNotNone(bot.send_message.call_args.kwargs["reply_markup"])
         self.assertEqual(storage.status, "")
         self.assertEqual(storage.history, [])
 
         bot2, storage2 = MagicMock(), FakeStorage()
         self.assertFalse(stop_conversation(bot2, 123, storage2))
         self.assertIn("Nessuna conversazione attiva", bot2.send_message.call_args[0][1])
+
+
+class TestConversationKeyboardPinned(unittest.TestCase):
+    """Home keyboard is replaced for the whole conversation.
+
+    Every bot message in conversation mode re-sends the
+    conversation keyboard (⏹ Chiudi conversazione / 💡 Aiuto);
+    stopping restores the 8-button home keyboard. Labels and
+    serialization are covered in test_telegram_ux.
+    """
+
+    @patch("handlers.conversation.create_audio_buffer", return_value=MagicMock())
+    @patch("handlers.conversation.conversation_keyboard", return_value="CONV_KB")
+    @patch("handlers.conversation.home_keyboard", return_value="HOME_KB")
+    def test_keyboard_swaps_in_and_out(self, _home, _conv, _tts):
+        bot, storage = MagicMock(), FakeStorage()
+        start_conversation(bot, 123, storage, gemini_returning(START_JSON))
+        self.assertEqual(
+            bot.send_message.call_args.kwargs["reply_markup"], "CONV_KB")
+        self.assertEqual(
+            bot.send_audio.call_args.kwargs["reply_markup"], "CONV_KB")
+
+        bot.reset_mock()
+        handle_conversation_reply(
+            bot, 123, "Ich möchte ein Kaffee", storage,
+            gemini_returning(REPLY_JSON))
+        self.assertEqual(
+            bot.send_message.call_args.kwargs["reply_markup"], "CONV_KB")
+        self.assertEqual(
+            bot.send_audio.call_args.kwargs["reply_markup"], "CONV_KB")
+
+        bot.reset_mock()
+        self.assertTrue(stop_conversation(bot, 123, storage))
+        self.assertEqual(
+            bot.send_message.call_args.kwargs["reply_markup"], "HOME_KB")
 
 
 class TestReply(unittest.TestCase):
@@ -164,6 +202,8 @@ class TestReply(unittest.TestCase):
 
         correction = bot.send_message.call_args[0][1]
         self.assertIn("Ich möchte einen Kaffee", correction)
+        for call in (bot.send_message.call_args, bot.send_audio.call_args):
+            self.assertIsNotNone(call.kwargs["reply_markup"])
         bot.send_audio.assert_called_once()
         caption = bot.send_audio.call_args.kwargs["caption"]
         self.assertIn("Mit Milch oder ohne?", caption)
@@ -190,7 +230,9 @@ class TestReply(unittest.TestCase):
         bot = MagicMock()
         storage = FakeStorage(status=CONVERSATION_STATUS, history=[])
         handle_conversation_reply(bot, 123, "Hallo", storage, gemini_returning("Bravo!"))
-        bot.send_message.assert_called_once_with(123, "Bravo!")
+        bot.send_message.assert_called_once()
+        self.assertEqual(bot.send_message.call_args[0], (123, "Bravo!"))
+        self.assertIsNotNone(bot.send_message.call_args.kwargs["reply_markup"])
         bot.send_audio.assert_not_called()
         self.assertEqual(storage.history, [{"role": "user", "text": "Hallo"}])
 
