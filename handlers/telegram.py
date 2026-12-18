@@ -30,6 +30,7 @@ from services.telegram_ux import (
     send_level_picker,
     send_milestone,
     send_progress_status,
+    send_welcome,
     setup_admin_commands,
     update_progress_card,
 )
@@ -182,22 +183,6 @@ def format_supported_inputs() -> str:
         "conversazione (scrivi 'stop' per uscire)."
     )
     return "\n".join(lines)
-
-
-def format_welcome(created: bool) -> str:
-    """Welcome message for /start (new vs returning user)."""
-    greeting = (
-        "👋 Benvenuto! Ti ho registrato con il piano gratuito."
-        if created else
-        "👋 Bentornato! Il tuo account è già attivo."
-    )
-    return (
-        f"{greeting}\n\n"
-        "🇩🇪 Sono il tuo bot per imparare il tedesco: ogni mattina "
-        "ricevi un esercizio, puoi rispondere e ti correggo, e "
-        "puoi fare conversazione con una persona finta.\n\n"
-        + format_supported_inputs()
-    )
 
 
 def handle_help_command(bot: TeleBot, chat_id: int | str) -> None:
@@ -791,9 +776,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                     "Could not reset conversation on /start for %s: %s",
                     chat_id, e,
                 )
-            bot.reply_to(
-                message, format_welcome(created),
-                reply_markup=home_keyboard(),
+            send_welcome(
+                bot, storage, chat_id, created, message=message,
             )
             # Admins get the /logs command-menu scope for this
             # chat (display only; role is re-checked per call).
