@@ -266,6 +266,9 @@ class TestDeepLinks(unittest.TestCase):
         self.assertEqual(
             ux.parse_start_payload("/start whatever").kind, "unknown",
         )
+        self.assertEqual(
+            ux.parse_start_payload("/start website").kind, "website",
+        )
 
     def test_old_lesson_deep_link_is_unknown(self):
         self.assertEqual(
@@ -433,6 +436,18 @@ class TestWiring(unittest.TestCase):
         lesson.assert_called_once()
         sent = [c.args[1] for c in bot.send_message.call_args_list]
         self.assertTrue(any("attivazione" in t for t in sent))
+
+    def test_start_website_deep_link_starts_first_exercise(self):
+        bot, captured, _storage, trigger = self._handlers()
+        with patch("handlers.telegram.update_progress_card"), \
+                patch("handlers.telegram.threading.Thread") as thread:
+            thread.side_effect = lambda target, args, daemon: MagicMock(
+                start=lambda: target(*args),
+            )
+            captured["message"](self._message("/start website"))
+        trigger.assert_called_once()
+        sent = [c.args[1] for c in bot.send_message.call_args_list]
+        self.assertTrue(any("primo esercizio" in t for t in sent))
 
     def test_start_invalid_deep_link_still_welcomes(self):
         bot, captured, _storage, _trigger = self._handlers()
