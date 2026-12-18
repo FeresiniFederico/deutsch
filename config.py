@@ -317,6 +317,26 @@ class Settings:
     stripe_success_url: str = os.getenv("STRIPE_SUCCESS_URL", "")
     stripe_cancel_url: str = os.getenv("STRIPE_CANCEL_URL", "")
 
+    # Website payments (services/web_payments.py): Telegram Login
+    # (OIDC) + Stripe Checkout on the website only -- the bot
+    # never mentions payment. All empty by default = endpoints
+    # answer 503 and nothing is charged (fail closed). Setup
+    # steps are in README.md ("Website payments").
+    website_base_url: str = os.getenv("WEBSITE_BASE_URL", "").strip()
+    session_secret: str = os.getenv("SESSION_SECRET", "")
+    telegram_oidc_client_id: str = os.getenv(
+        "TELEGRAM_OIDC_CLIENT_ID", "").strip()
+    telegram_oidc_client_secret: str = os.getenv(
+        "TELEGRAM_OIDC_CLIENT_SECRET", "")
+    stripe_secret_key: str = (
+        os.getenv("STRIPE_SECRET_KEY", "") or stripe_api_key)
+    stripe_webhook_secret: str = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+    # Optional pre-created Stripe prices; empty = inline CHF
+    # 7.99 / 14.99 monthly price_data at checkout time.
+    stripe_price_low_id: str = os.getenv("STRIPE_PRICE_LOW_ID", "").strip()
+    stripe_price_high_id: str = os.getenv(
+        "STRIPE_PRICE_HIGH_ID", "").strip()
+
     # Landing-page website + Telegram webhook endpoint
     # (services/website.py), served by the bot process itself.
     # The server always runs: it carries POST /telegram/webhook,

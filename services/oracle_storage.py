@@ -464,6 +464,137 @@ class OracleStorage(StorageService):
                 cid, e,
             )
 
+    def apply_subscription_event(
+        self, *, provider, event_id, event_type, chat_id=None,
+        plan=None, status="active", tier=None,
+        external_subscription_id=None, provider_customer_id=None,
+        amount_minor=None, currency=None, period_end=None,
+        payload=None,
+    ) -> str:
+        """One Stripe webhook event -> DB, atomically.
+
+        payment_events(provider, external_id) is unique (migration
+        0002), so a redelivered event inserts nothing and returns
+        "duplicate" without touching tier twice. The user is
+        resolved from chat_id (checkout metadata) or, for
+        renewals/cancels, from the stored subscription/customer
+        id. Tier/plan/period-end mirror onto users for the
+        one-PK-read access check. Raises on DB errors (incl.
+        migration 0019 not applied yet) so the webhook answers
+        500 and Stripe retries instead of losing the payment.
+        """
+        pool = self._get_pool()
+        conn = pool.acquire()
+        try:
+            cur = conn.cursor()
+            try:
+                cid = chat_id
+                if cid is None and (external_subscription_id
+                                    or provider_customer_id):
+                    cur.execute(
+                        "SELECT chat_id FROM subscriptions WHERE "
+                        "provider = :provider AND ("
+                        "external_id = :sub_id OR "
+                        "provider_customer_id = :cust_id) "
+                        "FETCH FIRST 1 ROW ONLY",
+                        {"provider": provider,
+                         "sub_id": external_subscription_id,
+                         "cust_id": provider_customer_id})
+                    row = cur.fetchone()
+                    cid = int(row[0]) if row else None
+                if cid is None:
+                    logger.warning(
+                        "Payment event %s (%s) has no resolvable user; "
+                        "recorded without tier change.",
+                        event_id, event_type)
+                else:
+                    cur.execute(
+                        "INSERT INTO users (chat_id, tier, status, "
+                        "role_code) SELECT :chat_id, 'free', 'idle', "
+                        "'user' FROM dual WHERE NOT EXISTS "
+                        "(SELECT 1 FROM users WHERE chat_id = :chat_id)",
+                        {"chat_id": cid})
+                try:
+                    cur.execute(
+                        "INSERT INTO payment_events (chat_id, provider, "
+                        "event_type, external_id, amount_minor, currency, "
+                        "paid_at, status, payload) VALUES (:chat_id, "
+                        ":provider, :event_type, :external_id, "
+                        ":amount_minor, :currency, SYSTIMESTAMP, "
+                        ":status, :payload)",
+                        {"chat_id": cid, "provider": provider,
+                         "event_type": event_type,
+                         "external_id": event_id,
+                         "amount_minor": amount_minor,
+                         "currency": currency,
+                         "status": ("succeeded" if tier == "paying"
+                                    else "pending"),
+                         "payload": json.dumps(payload or {})})
+                except Exception as exc:
+                    if "ORA-00001" in str(exc):
+                        conn.rollback()
+                        return "duplicate"
+                    raise
+                if cid is not None and external_subscription_id:
+                    cur.execute(
+                        "MERGE INTO subscriptions s USING (SELECT "
+                        ":chat_id chat_id, :provider provider, "
+                        ":external_id external_id FROM dual) src "
+                        "ON (s.provider = src.provider AND "
+                        "s.external_id = src.external_id) "
+                        "WHEN MATCHED THEN UPDATE SET "
+                        "s.status = :status, s.plan_code = "
+                        "COALESCE(:plan, s.plan_code), "
+                        "s.provider_customer_id = COALESCE("
+                        ":cust_id, s.provider_customer_id), "
+                        "s.amount_minor = COALESCE(:amount_minor, "
+                        "s.amount_minor), s.currency = COALESCE("
+                        ":currency, s.currency), "
+                        "s.current_period_end = COALESCE(:period_end, "
+                        "s.current_period_end), s.next_charge_at = "
+                        "COALESCE(:period_end, s.next_charge_at), "
+                        "s.last_payment_at = CASE WHEN :tier = 'paying' "
+                        "THEN SYSTIMESTAMP ELSE s.last_payment_at END, "
+                        "s.cancelled_at = CASE WHEN :status = 'cancelled' "
+                        "THEN SYSTIMESTAMP ELSE s.cancelled_at END, "
+                        "s.updated_at = SYSTIMESTAMP "
+                        "WHEN NOT MATCHED THEN INSERT (chat_id, provider, "
+                        "status, external_id, provider_customer_id, "
+                        "plan_code, amount_minor, currency, "
+                        "current_period_end, next_charge_at, "
+                        "last_payment_at) VALUES (src.chat_id, "
+                        "src.provider, :status, src.external_id, "
+                        ":cust_id, :plan, :amount_minor, :currency, "
+                        ":period_end, :period_end, CASE WHEN "
+                        ":tier = 'paying' THEN SYSTIMESTAMP END)",
+                        {"chat_id": cid, "provider": provider,
+                         "external_id": external_subscription_id,
+                         "status": status, "plan": plan,
+                         "cust_id": provider_customer_id,
+                         "amount_minor": amount_minor,
+                         "currency": currency,
+                         "period_end": period_end, "tier": tier})
+                if cid is not None and tier is not None:
+                    cur.execute(
+                        "UPDATE users SET tier = :tier, plan_code = "
+                        "CASE WHEN :tier = 'paying' THEN "
+                        "COALESCE(:plan, plan_code) ELSE 'free' END, "
+                        "tier_expires_at = CASE WHEN :tier = 'paying' "
+                        "THEN COALESCE(:period_end, tier_expires_at) "
+                        "ELSE NULL END, updated_at = SYSTIMESTAMP "
+                        "WHERE chat_id = :chat_id AND tier <> 'blocked'",
+                        {"tier": tier, "plan": plan,
+                         "period_end": period_end, "chat_id": cid})
+                conn.commit()
+                return "applied"
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                cur.close()
+        finally:
+            pool.release(conn)
+
     def get_user_tier(self, chat_id) -> str:
         """Tier for ``chat_id``: free/paying/blocked.
 

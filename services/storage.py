@@ -99,6 +99,18 @@ class StorageService(ABC):
         """Returns "free" / "paying" / "blocked" for ``chat_id``."""
         return "free"
 
+    def apply_subscription_event(self, **event) -> str:
+        """Applies one provider payment event atomically.
+
+        Dedupes on (provider, event_id), upserts the subscription
+        row and mirrors tier/plan/period-end onto ``users``.
+        Returns "applied" or "duplicate". Default: unsupported
+        (website payments need the Oracle backend; the webhook
+        then fails visibly and Stripe retries).
+        """
+        raise NotImplementedError(
+            "apply_subscription_event needs the Oracle backend")
+
     def get_user_role_value(self, chat_id) -> int:
         """Numeric DB role value for ``chat_id``.
 

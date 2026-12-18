@@ -22,6 +22,7 @@ from services import (
 from handlers import register_handlers, send_long_message
 from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
+from services.web_payments import WebPayments, WebPaymentsConfig
 from services.telegram_webhook import (
     DatabaseDuplicateGuard,
     TelegramWebhook,
@@ -1024,9 +1025,15 @@ def main() -> None:
     # never crashes the bot: the scheduler keeps running and
     # Telegram retries deliveries until the port problem is
     # fixed and the bot restarted.
+    # Website payments (Telegram Login + Stripe) mount on the
+    # same server; unconfigured = 503 endpoints, fail closed.
+    # The bot itself never mentions payment.
+    web_payments = WebPayments(
+        WebPaymentsConfig.from_settings(settings), storage_service)
     website_server = start_website_server(
         port=settings.website_port,
         webhook=webhook,
+        payments=web_payments,
     )
     if website_server is None:
         logger.critical(
