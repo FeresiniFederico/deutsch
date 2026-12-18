@@ -540,7 +540,7 @@ def progress_card_buttons() -> InlineKeyboardMarkup:
     )
     markup.row(
         InlineKeyboardButton(
-            "🎯 Quiz", callback_data=f"{PROGRESS_CALLBACK_PREFIX}quiz",
+            "📖 Contesto", callback_data=f"{PROGRESS_CALLBACK_PREFIX}context",
         ),
         InlineKeyboardButton(
             "💬 Conversazione",

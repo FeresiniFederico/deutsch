@@ -465,17 +465,44 @@ class TestWiring(unittest.TestCase):
         bot, captured, _storage, trigger = self._handlers()
         ux_handlers = [
             fn for func, fn in captured["callbacks"]
-            if func(MagicMock(data="ux:quiz"))
+            if func(MagicMock(data="ux:context"))
         ]
         self.assertEqual(len(ux_handlers), 1)
         call = MagicMock()
         call.id = "cb"
-        call.data = "ux:quiz"
+        call.data = "ux:context"
         call.message.chat.id = 123
-        with patch("handlers.telegram.start_demo_quiz") as quiz:
+        with patch("handlers.telegram.send_context") as context:
             ux_handlers[0](call)
-        quiz.assert_called_once()
+        context.assert_called_once()
         bot.answer_callback_query.assert_called_once()
+
+
+    def test_progress_buttons_have_context_not_quiz(self):
+        from services import telegram_ux as ux
+
+        class FakeButton:
+            def __init__(self, text, callback_data=None):
+                self.text = text
+                self.callback_data = callback_data
+
+        class FakeMarkup:
+            def __init__(self):
+                self.keyboard = []
+
+            def row(self, *buttons):
+                self.keyboard.append(list(buttons))
+
+        with patch.object(ux, "InlineKeyboardButton", FakeButton), \
+                patch.object(ux, "InlineKeyboardMarkup", FakeMarkup):
+            markup = ux.progress_card_buttons()
+        buttons = [b for row in markup.keyboard for b in row]
+        labels = [b.text for b in buttons]
+        callbacks = [b.callback_data for b in buttons]
+        self.assertIn("📖 Contesto", labels)
+        self.assertIn("ux:context", callbacks)
+        self.assertNotIn("🎯 Quiz", labels)
+        self.assertNotIn("ux:quiz", callbacks)
 
 
 class TestConversationHint(unittest.TestCase):
