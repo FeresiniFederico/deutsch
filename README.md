@@ -603,7 +603,7 @@ breaks the exercise, conversation or correction flow.
   regenerates at the new one), confirms in Italian and
   refreshes the progress card.
 - **Pinned progress card**: level, streak, plan and
-  next-action inline buttons (Esercizio / Lezioni / Quiz /
+  next-action inline buttons (Esercizio / Lezioni / Contesto /
   Conversazione / Cambia livello), created on `/start` and refreshed after the
   morning exercise, a correction and `streak`. `/progress`
   instead sends a fresh status message every time it is asked,

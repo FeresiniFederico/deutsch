@@ -1212,8 +1212,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
         elif action == "lezioni":
             send_lesson_list(bot, storage, chat_id)
-        elif action == "quiz":
-            start_demo_quiz(bot, chat_id)
+        elif action == "context":
+            send_context(bot, storage, chat_id)
         elif action == "conversation":
             send_chat_action(bot, chat_id, "typing")
             threading.Thread(
