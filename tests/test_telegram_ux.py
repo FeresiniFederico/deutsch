@@ -184,7 +184,7 @@ class TestWelcome(unittest.TestCase):
             ]
             callbacks = [b.get("callback_data") for b in buttons]
             self.assertIn("ux:lezioni", callbacks)
-            self.assertIn("ux:ancora", callbacks)
+            self.assertIn("ux:traduzione", callbacks)
             self.assertIn("ux:conversation", callbacks)
             self.assertIn("ux:livello", callbacks)
             self.assertIn(

@@ -310,16 +310,16 @@ class TestRouting(unittest.TestCase):
             handler(self._message("  Conversation "))
         start.assert_called_once()
 
-    def test_any_message_in_mode_is_a_reply_even_ancora(self):
+    def test_any_message_in_mode_is_a_reply_even_traduzione(self):
         storage = FakeStorage(status=CONVERSATION_STATUS)
         _bot, handler = self._handler(storage)
         with self._run_threads_inline(), patch(
             "handlers.telegram.handle_conversation_reply"
         ) as reply:
-            handler(self._message("ancora"))
+            handler(self._message("traduzione"))
             handler(self._message("Ich möchte einen Kaffee"))
         self.assertEqual(reply.call_count, 2)
-        self.assertEqual(reply.call_args_list[0][0][2], "ancora")
+        self.assertEqual(reply.call_args_list[0][0][2], "traduzione")
 
     def test_stop_in_mode_ends_it_and_commands_work_outside(self):
         storage = FakeStorage(status=CONVERSATION_STATUS, history=[{"role": "user", "text": "x"}])

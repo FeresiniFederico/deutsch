@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 PUBLIC_COMMANDS = (
     ("start", "Registrati e mostra il benvenuto"),
     ("help", "Mostra i comandi disponibili"),
-    ("ancora", "Nuovo esercizio subito"),
+    ("traduzione", "Nuovo esercizio di traduzione subito"),
     ("lezioni", "Capitoli di lezione con esercizi"),
     ("parola", "Aggiungi, modifica o elimina le tue parole personali"),
     ("progress", "La tua scheda progressi"),
@@ -172,7 +172,7 @@ def setup_admin_commands(bot, chat_id) -> bool:
 
 HOME_BUTTONS = (
     ("📚 Lezioni", "lezioni"),
-    ("✏️ Esercizio", "ancora"),
+    ("✏️ Traduzione", "traduzione"),
     ("🎧 Audio", "audio"),
     ("💬 Conversazione", "conversation"),
     ("✨ Parola", "word"),
@@ -423,7 +423,7 @@ def format_welcome(created: bool, level: str = "A1",
         f"{level_line}\n\n"
         f"🌐 Scopri di più sul sito: {WEBSITE_URL}\n\n"
         "Tocca un pulsante per iniziare, oppure scrivi "
-        "<b>ancora</b> per un esercizio subito. "
+        "<b>traduzione</b> per un esercizio subito. "
         "Con <b>?</b> vedi tutti i comandi."
     )
 
@@ -437,8 +437,8 @@ def welcome_buttons(created: bool) -> InlineKeyboardMarkup:
             callback_data=f"{PROGRESS_CALLBACK_PREFIX}lezioni",
         ),
         InlineKeyboardButton(
-            "✏️ Esercizio",
-            callback_data=f"{PROGRESS_CALLBACK_PREFIX}ancora",
+            "✏️ Traduzione",
+            callback_data=f"{PROGRESS_CALLBACK_PREFIX}traduzione",
         ),
     )
     markup.row(
@@ -535,7 +535,7 @@ def progress_card_buttons() -> InlineKeyboardMarkup:
     markup = InlineKeyboardMarkup()
     markup.row(
         InlineKeyboardButton(
-            "✏️ Esercizio", callback_data=f"{PROGRESS_CALLBACK_PREFIX}ancora",
+            "✏️ Traduzione", callback_data=f"{PROGRESS_CALLBACK_PREFIX}traduzione",
         ),
         InlineKeyboardButton(
             "📚 Lezioni", callback_data=f"{PROGRESS_CALLBACK_PREFIX}lezioni",

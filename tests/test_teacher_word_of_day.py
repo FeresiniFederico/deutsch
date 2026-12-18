@@ -364,7 +364,7 @@ class TestMorningTaskOrder(unittest.TestCase):
             for p in prompts
         ))
 
-    def test_manual_ancora_no_word_of_day(self):
+    def test_manual_traduzione_no_word_of_day(self):
         sent, gemini = self._run_task(is_auto=False)
         # exercise + home-keyboard prompt + progress card
         self.assertEqual(len(sent), 3)

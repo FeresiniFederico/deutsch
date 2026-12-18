@@ -21,7 +21,7 @@ request never fails silently just because the midnight job did not run.
   ``send_word_message``; ``send_word_of_day`` remains the
   generate-and-send-in-one helper. Failure policy: it must
   never block the exercise — any failure is logged and
-  skipped. Manual "ancora" does not send it.
+  skipped. Manual "traduzione" does not send it.
 - Manual: the ``word`` / ``/word`` command calls
   ``send_manual_word``; it can be repeated, each time teaching
   another word. Failure returns False so the handler can reply

@@ -120,7 +120,7 @@ class TestTestPayCommand(unittest.TestCase):
 
 class TestAccessGuard(unittest.TestCase):
     def test_blocked_chat_gets_no_feature(self):
-        bot, trigger = dispatch("ancora", FixedTierAccess(AccessTier.BLOCKED))
+        bot, trigger = dispatch("traduzione", FixedTierAccess(AccessTier.BLOCKED))
         time.sleep(0.2)
         trigger.assert_not_called()
         self.assertEqual(len(bot.replies), 1)
@@ -133,9 +133,9 @@ class TestAccessGuard(unittest.TestCase):
         self.assertIn("Non sei autorizzato", bot.replies[0])
 
     def test_free_chat_can_use_current_features(self):
-        bot, trigger = dispatch("ancora", FixedTierAccess(AccessTier.FREE))
+        bot, trigger = dispatch("traduzione", FixedTierAccess(AccessTier.FREE))
         time.sleep(0.3)
-        self.assertTrue(any("ancora" in r for r in bot.replies))
+        self.assertTrue(any("traduzione" in r for r in bot.replies))
         trigger.assert_called_once()
 
     def test_paying_chat_also_passes_the_guard(self):

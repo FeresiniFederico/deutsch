@@ -48,7 +48,7 @@ string** — there is no row per word:
 - **Personal word list**: `users.personal_context` (CLOB) holds
   one word-list string per user (empty/`NULL` for a new user).
   It is merged in full at prompt time — no cap — appended after
-  the common list under `Parole personali:`. The daily/`ancora`
+  the common list under `Parole personali:`. The daily/`traduzione`
   exercise, conversation mode, `text`, `flashcards` and the
   `context` command all use this same merged string. The
   `context` command renders it as a rich browser (tabs
@@ -57,7 +57,7 @@ string** — there is no row per word:
 - If the common list for a level is empty, missing, or still a
   `TBD:` placeholder, the bot logs a warning and falls back to
   a short built-in default word list for that level, so
-  `get_context` never returns empty and `ancora` never fails
+  `get_context` never returns empty and `traduzione` never fails
   silently. The Friday summary update appends to the user's
   personal blob, never to the shared level list.
 - The legacy `user_words` table (one row per word) is
@@ -177,7 +177,7 @@ a missing file is ignored.
    shows `Loaded Oracle configuration from OCI Vault: ...` and
    `Storage backend: Oracle Autonomous Database.` with no
    critical missing-config line; in Telegram send `/start`
-   (registered as `free`, welcome message), `ancora` (exercise
+   (registered as `free`, welcome message), `traduzione` (exercise
    flow), and `conversation` then `stop` (per-user conversation
    state).
 7. Rollback from a bad deploy is redeploying the previous
@@ -195,7 +195,7 @@ once the bot is verified on the new one.
 
 ## Teacher framing and word of the day
 
-Every AI prompt that uses the learning context (daily/`ancora`
+Every AI prompt that uses the learning context (daily/`traduzione`
 exercise, conversation, `text`, `flashcards`, `audio`,
 correction) is framed at prompt-assembly time with a teacher
 sentence naming the user's level from the DB
@@ -218,7 +218,7 @@ day therefore costs one batch call total instead of two
 Gemini calls per user per word; the tradeoff is that users
 share the same 20 words (in different order/position). The
 message carries Italian translation, etymology, derivations
-and examples. Manual `ancora` does not send a word. If the
+and examples. Manual `traduzione` does not send a word. If the
 pool is missing/stale (midnight job failed, deploy ahead of
 the migration), the ask ensures the pool
 first and otherwise falls back to the old single-word
@@ -238,8 +238,8 @@ title, header or introduction — and
 `services/exercise_text.py` deterministically strips any
 header/intro lines that still slip through.
 
-**Ancora button + always-ready text.** After a correction,
-an inline **✏️ Ancora** button offers the next exercise in
+**Traduzione button + always-ready text.** After a correction,
+an inline **✏️ Traduzione** button offers the next exercise in
 one tap. The **`text`** command follows the next-exercise
 pattern: one reading per user is stored ready in `next_text`
 (migration 0011), consumed instantly, and replenished
@@ -285,7 +285,7 @@ one row per user):
   conversation exit, streak). A ready
   `daily_pregenerated` row from the old 04:00 job is still
   honoured once as a transition fallback.
-- **Manual `ancora`** consumes the stored ready exercise
+- **Manual `traduzione`** consumes the stored ready exercise
   instantly too (no word of the day).
 - **Fallback:** when the slot is empty/`failed` (new user,
   async generation failed), the exercise is generated
@@ -343,7 +343,7 @@ first, tap to reveal if needed.
 
 While in conversation mode, every message is a reply in the
 conversation (including words that are commands outside the
-mode, such as `ancora`); only `conversation` (restart with a
+mode, such as `traduzione`); only `conversation` (restart with a
 new scenario) and `stop` (end the mode) are treated as
 commands. Each reply gets a German-teacher correction in
 Italian, then the fake person's next sentence as audio with
@@ -352,7 +352,7 @@ per user through the storage service so Gemini can stay in
 character.
 
 The mode ends on `stop` or when the automatic daily exercise
-is sent; a manual `ancora` run does not end it. Status and
+is sent; a manual `traduzione` run does not end it. Status and
 history are cleared on exit, so each conversation starts
 clean.
 
@@ -553,7 +553,7 @@ breaks the exercise, conversation or correction flow.
 - **Reply keyboards**: a persistent home keyboard
   (📚 Lezioni · ✏️ Esercizio · 🎧 Audio · 💬 Conversazione ·
   ✨ Parola · 🃏 Flashcards · 🔥 Streak · ❓ Aiuto) after
-  `/start`, help, the morning/`ancora` exercise and the end of
+  `/start`, help, the morning/`traduzione` exercise and the end of
   a conversation, so nobody has to remember command words.
   During a conversation the home keyboard is replaced by
   ⏹ Chiudi conversazione / 💡 Aiuto, re-sent with every bot

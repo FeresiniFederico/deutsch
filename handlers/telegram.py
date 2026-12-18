@@ -153,7 +153,7 @@ def handle_level_change(bot, storage, chat_id, level, message_id=None):
 SUPPORTED_INPUTS = (
     ("/start", "Registrati (piano gratuito) e mostra il benvenuto"),
     ("?", "Mostra questo elenco dei comandi disponibili"),
-    ("ancora", "Avvia manualmente un nuovo esercizio (task mattutino)"),
+    ("traduzione", "Avvia manualmente un nuovo esercizio di traduzione"),
     ("/lezioni", "Capitoli di lezione del tuo livello, con esercizi"),
     ("/parola", "Aggiungi, modifica o elimina le tue parole personali"),
     ("progress", "Mostra il tuo stato attuale (livello, streak, piano)"),
@@ -594,14 +594,13 @@ def handle_student_solution(
                 )
         update_progress_card(bot, storage, chat_id)
 
-        # One-tap next exercise: the Ancora inline button right
-        # under the correction (callback ux:ancora, already
-        # wired to the ancora flow). Best-effort.
+        # One-tap next exercise: the Traduzione inline button
+        # right under the correction (callback ux:traduzione).
         try:
             markup = InlineKeyboardMarkup()
             markup.row(InlineKeyboardButton(
-                "✏️ Ancora — nuovo esercizio",
-                callback_data=f"{PROGRESS_CALLBACK_PREFIX}ancora",
+                "✏️ Traduzione — nuovo esercizio",
+                callback_data=f"{PROGRESS_CALLBACK_PREFIX}traduzione",
             ))
             bot.send_message(
                 chat_id,
@@ -610,7 +609,7 @@ def handle_student_solution(
             )
         except Exception as e:
             logger.warning(
-                "Ancora button send failed for chat %s: %s",
+                "Traduzione button send failed for chat %s: %s",
                 chat_id, e,
             )
 
@@ -860,7 +859,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # Conversation mode takes precedence over the normal
         # commands: "conversation" (re)starts it, "stop" ends it,
         # and any other message — including words that are commands
-        # outside the mode, like "ancora" — is a reply in the
+        # outside the mode, like "traduzione" — is a reply in the
         # conversation. The daily exercise also ends the mode
         # (see bot.run_morning_task). Reply-keyboard labels follow
         # the same rule: inside a conversation only Stop/Hint are
@@ -880,7 +879,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # being swallowed as conversation replies (which made
         # /livello appear to display nothing). /lezioni and
         # /parola escape the same way. Other plain words keep
-        # conversation precedence, like "ancora" and "word".
+        # conversation precedence, like "traduzione" and "word".
         # The only lessons command is /lezioni (plain "lezioni"
         # too): /lesson and /lezione fall through as ordinary
         # text, like any other non-command.
@@ -977,9 +976,9 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             send_level_picker(bot, storage, chat_id)
             return
 
-        if command in ("ancora", "/ancora"):
+        if command in ("traduzione", "/traduzione", "ancora", "/ancora"):  # ancora: legacy alias, not advertised
             send_chat_action(bot, chat_id, "typing")
-            bot.reply_to(message, "🔄 Comando 'ancora' ricevuto. Avvio manuale del task mattutino...")
+            bot.reply_to(message, "🔄 Comando 'traduzione' ricevuto. Avvio un nuovo esercizio...")
             threading.Thread(target=trigger_morning_task_fn,args=(chat_id,False), daemon=True).start()
             return
 
@@ -1194,7 +1193,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 call.message, chat_id,
                 from_user=getattr(call, "from_user", None),
             )
-        if action == "ancora":
+        if action in ("traduzione", "ancora"):  # ancora: legacy callback from old buttons
             send_chat_action(bot, chat_id, "typing")
             bot.send_message(
                 chat_id,

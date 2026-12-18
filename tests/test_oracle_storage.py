@@ -556,7 +556,7 @@ class TestStartCommand(unittest.TestCase):
         self.assertEqual(db.users[555]["tier"], "free")
         self.assertEqual(db.users[555]["username"], "anna")
         self.assertTrue(any("Benvenuto" in r for r in bot.replies))
-        self.assertTrue(any("ancora" in r for r in bot.replies))
+        self.assertTrue(any("traduzione" in r for r in bot.replies))
 
     def test_start_existing_user_idempotent(self):
         storage, db = make_storage()

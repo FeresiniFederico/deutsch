@@ -37,7 +37,8 @@ class TestHelpCommand(unittest.TestCase):
         mock_bot.send_message.assert_called_once()
         args = mock_bot.send_message.call_args
         self.assertEqual(args[0][0], 12345)
-        self.assertIn("ancora", args[0][1])
+        self.assertIn("traduzione", args[0][1])
+        self.assertNotIn("ancora", args[0][1])
         self.assertIn("flashcards", args[0][1])
 
 
