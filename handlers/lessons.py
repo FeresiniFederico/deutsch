@@ -2,7 +2,9 @@
 
 Flow: /lezioni lists the chapters of the user's CEFR level as
 buttons (✅ on completed); tapping one opens the lesson content
-with an Exercises button; a run is a server-side attempt session
+with an Exercises button; exercises start in a separate message
+below so the lesson stays visible while answering; a run is a
+server-side attempt session
 over the chapter's stored exercises, corrected deterministically
 (no AI). All correct -> green check; otherwise a redo button
 restarts the set. All chapters are open from the beginning: no
@@ -294,13 +296,8 @@ def _feedback(bot, chat_id, session, exercise, correct,
     label = "Vedi il risultato 🏁" if done else "Avanti ➡️"
     markup = _markup([[(
         label, f"{CALLBACK_PREFIX}next:{session['session_id']}")]])
-    if message_id:
-        try:
-            bot.edit_message_text(
-                text, chat_id, message_id, reply_markup=markup)
-            return
-        except Exception:
-            pass
+    # Always a new message: the answered exercise above stays
+    # untouched so the whole run is reviewable scrolling up.
     bot.send_message(chat_id, text, reply_markup=markup)
 
 
@@ -328,13 +325,7 @@ def _show_result(bot, storage, chat_id, session, message_id=None):
             [("← Capitoli", f"{CALLBACK_PREFIX}list")],
         ]
     markup = _markup(rows)
-    if message_id:
-        try:
-            bot.edit_message_text(
-                text, chat_id, message_id, reply_markup=markup)
-            return True
-        except Exception:
-            pass
+    # New message: feedback history above stays reviewable.
     bot.send_message(chat_id, text, reply_markup=markup)
     return True
 
@@ -405,8 +396,10 @@ def handle_lesson_callback(bot, call, storage) -> bool:
             chapter_id = int(parts[1])
             if action == "ch":
                 return open_chapter(bot, storage, chat_id, chapter_id)
-            return start_run(
-                bot, storage, chat_id, chapter_id, message_id)
+            # Never edit the message carrying the button: the
+            # lesson (start) and the result summary (redo) stay
+            # visible, exercises run in new messages below.
+            return start_run(bot, storage, chat_id, chapter_id)
         if action in ("ans", "tok", "ord", "next"):
             session_id = int(parts[1])
             session = storage.get_lesson_session(chat_id, session_id)
@@ -417,9 +410,9 @@ def handle_lesson_callback(bot, call, storage) -> bool:
                 storage, session["chapter_id"])
             if action == "next":
                 toast()
+                # New message below; feedback stays permanent.
                 return _render_exercise(
-                    bot, storage, chat_id, session, exercises,
-                    message_id)
+                    bot, storage, chat_id, session, exercises)
             exercise = _current(session, exercises)
             if exercise is None or exercise["exercise_id"] != int(parts[2]):
                 toast(STALE_TEXT)
