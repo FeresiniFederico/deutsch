@@ -20,6 +20,13 @@ a{color:inherit}
 .price h2{font-size:clamp(1.7rem,5vw,2.4rem)}
 .price .amount{font-size:clamp(2.6rem,7vw,4rem);font-weight:800;color:var(--navy);margin:.6rem 0}
 .price p{color:var(--muted);max-width:58ch;margin:.5rem auto}
+.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:1.2rem;margin:2rem 0;text-align:left}
+.plan{border:1px solid var(--line);border-radius:18px;padding:1.6rem;background:#fff}
+.plan h3{font-size:1.15rem}.plan .amount{font-size:2rem;margin:.4rem 0}.plan .amount span{font-size:.95rem;color:var(--muted)}
+.plan ul{list-style:none;margin:.8rem 0}.plan li{padding:.3rem 0 .3rem 1.5rem;position:relative;color:var(--muted)}
+.plan li::before{content:"✓";position:absolute;left:0;color:var(--green);font-weight:800}
+.btn.small{font-size:1rem;padding:.75rem 1.6rem;margin-top:1rem;border:none;cursor:pointer;font-family:inherit}
+@media(max-width:820px){.plans{grid-template-columns:1fr}}
 .flag{display:flex;width:72px;height:8px;border-radius:4px;overflow:hidden;margin-bottom:1.6rem}
 .flag span{flex:1}.flag .b{background:#111}.flag .r{background:var(--red)}.flag .y{background:var(--gold)}
 .hero h1{font-size:clamp(2.4rem,6vw,4.2rem);line-height:1.08;font-weight:800;letter-spacing:-.02em;max-width:15ch}
@@ -316,12 +323,60 @@ wichtig       | importante</div>
     </div></div>
   </section>
 
-  <section class="price">
-    <div class="kicker">Prezzo</div>
+  <section class="price" id="prezzi">
+    <div class="kicker">Prezzi</div>
     <h2>Quanto costa?</h2>
-    <div class="amount">0 €</div>
-    <p>In questa fase il bot è gratuito e non chiediamo nessuna carta. Non abbiamo ancora deciso se e come introdurre un piano a pagamento: se succederà, il prezzo sarà scritto qui in modo chiaro prima di qualsiasi addebito.</p>
+    <div class="plans">
+      <div class="plan">
+        <h3>Gratis</h3><div class="amount">0 CHF</div>
+        <ul><li>Esercizio ogni mattina</li><li>Parola del giorno</li><li>Lezioni A1 con esercizi</li><li>Flashcards e parole personali</li></ul>
+        <a class="btn small" href="https://t.me/deutsch_oci_bot?start=website">Inizia gratis</a>
+      </div>
+      <div class="plan">
+        <h3>Base</h3><div class="amount">7.99 CHF<span>/mese</span></div>
+        <ul><li>Tutto il piano Gratis</li><li>Esercizi di traduzione illimitati</li><li>Lezioni A2 e B1</li><li>Conversazione inclusa ogni mese</li></ul>
+        <button class="btn small pay" data-plan="low">Scegli Base</button>
+      </div>
+      <div class="plan">
+        <h3>Premium</h3><div class="amount">14.99 CHF<span>/mese</span></div>
+        <ul><li>Tutto il piano Base</li><li>Conversazione senza limiti pratici</li><li>Tutti i livelli disponibili</li><li>Preparazione agli esami</li></ul>
+        <button class="btn small pay" data-plan="high">Scegli Premium</button>
+      </div>
+    </div>
+    <p id="pay-status">Per abbonarti accedi con Telegram: il pagamento avviene qui sul sito tramite Stripe e il piano si attiva sul tuo account Telegram. Disdici quando vuoi.</p>
+    <p><a id="login-link" href="/auth/telegram/login">Accedi con Telegram</a> <a id="logout-link" href="/auth/logout" hidden>Esci</a></p>
   </section>
+<script>
+(function(){
+  var status=document.getElementById('pay-status');
+  var login=document.getElementById('login-link');
+  var logout=document.getElementById('logout-link');
+  var me=null;
+  function refresh(){
+    fetch('/api/me').then(function(r){return r.json()}).then(function(d){
+      me=d;
+      if(d.logged_in){login.hidden=true;logout.hidden=false;
+        status.textContent='Accesso effettuato. Scegli un piano: verrai reindirizzato a Stripe per pagare in sicurezza.';}
+      else if(!d.payments_configured){
+        status.textContent='I piani a pagamento non sono ancora attivi: per ora tutto è gratis.';}
+    }).catch(function(){});
+  }
+  document.querySelectorAll('.pay').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      if(!me||!me.logged_in){window.location='/auth/telegram/login';return;}
+      btn.disabled=true;status.textContent='Preparo il pagamento…';
+      fetch('/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({plan:btn.dataset.plan})})
+      .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d}})})
+      .then(function(x){
+        if(x.ok&&x.d.url){window.location=x.d.url;}
+        else{btn.disabled=false;status.textContent=x.d.error||'Pagamento non disponibile, riprova.';}
+      }).catch(function(){btn.disabled=false;status.textContent='Pagamento non disponibile, riprova.';});
+    });
+  });
+  refresh();
+})();
+</script>
 
   <section class="final">
     <h2>Pronto a dire la tua prima frase?</h2>

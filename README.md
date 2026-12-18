@@ -732,6 +732,49 @@ read (default `geminibot`). `journalctl` runs without a shell
 with a fixed argument list and a 10-second timeout; the only
 user input is the clamped line count.
 
+## Website payments (Telegram Login + Stripe)
+
+Paid plans (Base CHF 7.99/month, Premium CHF 14.99/month) are
+sold **only on the website**. The bot never mentions payment:
+Telegram requires digital goods sold in a bot to use Telegram
+Stars, and steering bot users to a web checkout risks the bot
+being blocked. On the site, "Accedi con Telegram" (OIDC) gives
+the verified Telegram user id -- in a private chat that equals
+the bot's `chat_id`, so no token or chat_id travels in a URL.
+The id is kept in a signed HttpOnly session cookie; plan
+buttons create a Stripe Checkout Session; the Stripe webhook
+(signature-verified, deduped on event id) sets
+`tier`/`plan_code`/`tier_expires_at`. Renewals and
+cancellations update the same rows.
+
+Until configured, login/checkout/webhook answer 503 and the
+site says paid plans are not active yet (fail closed).
+
+Setup (Federico, once a real domain exists -- sslip.io will
+not do for login/payment):
+
+1. Apply `db/migrations/0019_plan_code.sql` as ADMIN.
+2. @BotFather (mini app) -> bot -> Bot Settings -> Web Login:
+   register Allowed URLs `https://<domain>` and
+   `https://<domain>/auth/telegram/callback`; copy Client ID
+   and Client Secret. Keep RS256 signing.
+3. Stripe dashboard: create the webhook endpoint
+   `https://<domain>/stripe/webhook` with events
+   `checkout.session.completed`, `invoice.paid`,
+   `invoice.payment_failed`, `customer.subscription.updated`,
+   `customer.subscription.deleted`; copy the signing secret
+   and a secret API key. (Prices are created inline at
+   checkout; optionally set `STRIPE_PRICE_LOW_ID` /
+   `STRIPE_PRICE_HIGH_ID` to pre-created CHF prices.)
+4. Set in the server `.env` (both instances):
+   `WEBSITE_BASE_URL=https://<domain>`, `SESSION_SECRET=<long
+   random>`, `TELEGRAM_OIDC_CLIENT_ID`, `TELEGRAM_OIDC_CLIENT_SECRET`,
+   `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`. Restart.
+5. Test with Stripe test keys first: login on the site, buy
+   Base with a test card, check `users.tier='paying'`,
+   `plan_code='low'`; cancel in Stripe and check the tier
+   drops at period end.
+
 ## Running tests
 
 From the repository root:

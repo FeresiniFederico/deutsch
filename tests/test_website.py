@@ -158,7 +158,10 @@ class TestWebsiteStartup(unittest.TestCase):
         self.assertIn("da A1 a B1", text)
         self.assertIn("Gratis in questa fase", text)
         self.assertIn("Nessuna carta richiesta", text)
-        self.assertIn("0 €", text)
+        self.assertIn("0 CHF", text)
+        self.assertIn("7.99 CHF", text)
+        self.assertIn("14.99 CHF", text)
+        self.assertIn("/auth/telegram/login", text)
         for feature in ("/lezioni", "traduzione", "conversation", "flashcards",
                         "/parola", "/context", "/livello", "/progress",
                         "audio", "word", "streak"):
@@ -171,8 +174,8 @@ class TestWebsiteStartup(unittest.TestCase):
         # URL is the Telegram deep link on both CTA buttons.
         self.assertNotIn("http://", text)
         self.assertEqual(
-            text.count("https://t.me/deutsch_oci_bot?start=website"), 2)
-        self.assertEqual(text.count("https://"), 2)
+            text.count("https://t.me/deutsch_oci_bot?start=website"), 3)
+        self.assertEqual(text.count("https://"), 3)
 
 
 if __name__ == "__main__":

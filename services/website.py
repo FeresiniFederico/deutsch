@@ -31,13 +31,16 @@ backlog of 128 (see the 2026-12-14 stress-test report).
 """
 import gzip
 import hashlib
+import json
 import logging
 import os
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from services.telegram_webhook import WEBHOOK_PATH, TelegramWebhook
+from services.web_payments import PLANS, WebPaymentError
 
 logger = logging.getLogger("deutsch_bot.website")
 
@@ -72,7 +75,8 @@ def _accepts_gzip(header: str | None) -> bool:
     return False
 
 
-def _make_handler(index_body: bytes, webhook: TelegramWebhook | None = None):
+def _make_handler(index_body: bytes, webhook: TelegramWebhook | None = None,
+                  payments=None):
     """Builds a request handler serving ``index_body`` at ``/``.
 
     ``POST /telegram/webhook`` is handed to ``webhook`` (the bot
@@ -107,8 +111,74 @@ def _make_handler(index_body: bytes, webhook: TelegramWebhook | None = None):
             if send_body:
                 self.wfile.write(body)
 
+        def _cookies(self) -> dict:
+            cookies = {}
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name:
+                    cookies[name] = value
+            return cookies
+
+        def _json(self, status: int, payload: dict,
+                  extra_headers: dict | None = None) -> None:
+            self._respond(status, json.dumps(payload).encode(),
+                          "application/json", "no-store",
+                          extra_headers=extra_headers)
+
+        def _redirect(self, location: str,
+                      extra_headers: dict | None = None) -> None:
+            self._respond(302, b"", "text/html; charset=utf-8",
+                          "no-store", send_body=False,
+                          extra_headers={"Location": location,
+                                         **(extra_headers or {})})
+
+        def _payments_unavailable(self) -> None:
+            self._json(503, {"ok": False, "error":
+                             "Pagamenti non ancora attivi."})
+
         def _serve(self, send_body: bool) -> None:
             path = self.path.split("?", 1)[0]
+            if path == "/auth/telegram/login":
+                if payments is None:
+                    self._payments_unavailable()
+                    return
+                try:
+                    url, cookie = payments.login_redirect()
+                except WebPaymentError as exc:
+                    self._json(exc.status, {"ok": False, "error": exc.message})
+                    return
+                self._redirect(url, {"Set-Cookie": cookie})
+                return
+            elif path == "/auth/telegram/callback":
+                if payments is None:
+                    self._payments_unavailable()
+                    return
+                params = dict(urllib.parse.parse_qsl(
+                    urllib.parse.urlsplit(self.path).query))
+                try:
+                    cookie = payments.login_callback(params, self._cookies())
+                except WebPaymentError as exc:
+                    self._json(exc.status, {"ok": False, "error": exc.message})
+                    return
+                self._redirect("/#prezzi", {"Set-Cookie": cookie})
+                return
+            elif path == "/auth/logout":
+                cookie = payments.logout_cookie() if payments else ""
+                self._redirect("/", {"Set-Cookie": cookie} if cookie else None)
+                return
+            elif path == "/api/me":
+                user_id = (payments.session_user_id(self._cookies())
+                           if payments else None)
+                self._json(200, {
+                    "ok": True,
+                    "logged_in": user_id is not None,
+                    "payments_configured": bool(
+                        payments and payments.checkout_configured),
+                    "plans": {name: {"amount_minor": spec["amount_minor"],
+                                     "currency": spec["currency"]}
+                              for name, spec in PLANS.items()},
+                })
+                return
             if path in ("/", "/index.html"):
                 if self.headers.get("If-None-Match") == index_etag:
                     self._respond(304, b"", "text/html; charset=utf-8",
@@ -152,6 +222,40 @@ def _make_handler(index_body: bytes, webhook: TelegramWebhook | None = None):
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
+            if path in ("/api/checkout", "/stripe/webhook"):
+                if payments is None:
+                    self._payments_unavailable()
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                if length > _MAX_WEBHOOK_BODY:
+                    self._respond(413, _TOO_LARGE_BODY,
+                                  "application/json", "no-store")
+                    return
+                body = self.rfile.read(length) if length > 0 else b""
+                try:
+                    if path == "/stripe/webhook":
+                        result = payments.handle_stripe_webhook(
+                            self.headers, body)
+                        self._json(200, result)
+                    else:
+                        user_id = payments.session_user_id(self._cookies())
+                        if user_id is None:
+                            raise WebPaymentError(
+                                401, "Accedi con Telegram prima di pagare.")
+                        plan = (json.loads(body or b"{}") or {}).get("plan")
+                        url = payments.create_checkout(user_id, plan)
+                        self._json(200, {"ok": True, "url": url})
+                except WebPaymentError as exc:
+                    self._json(exc.status,
+                               {"ok": False, "error": exc.message})
+                except Exception:
+                    logger.exception("Website payment endpoint failed")
+                    self._json(500, {"ok": False, "error":
+                                     "Errore interno, riprova."})
+                return
             if path != WEBHOOK_PATH or webhook is None:
                 self._respond(404, _NOT_FOUND_BODY,
                               "text/plain; charset=utf-8", "no-store")
@@ -180,6 +284,7 @@ def create_website_server(
     port: int = DEFAULT_PORT,
     index_path: str | os.PathLike | None = None,
     webhook: TelegramWebhook | None = None,
+    payments=None,
 ) -> ThreadingHTTPServer:
     """Creates (but does not start) the website HTTP server.
 
@@ -189,7 +294,8 @@ def create_website_server(
     """
     path = Path(index_path) if index_path is not None else INDEX_PATH
     index_body = path.read_bytes()
-    server = _WebsiteHTTPServer((host, port), _make_handler(index_body, webhook))
+    server = _WebsiteHTTPServer(
+        (host, port), _make_handler(index_body, webhook, payments))
     server.daemon_threads = True
     return server
 
@@ -199,6 +305,7 @@ def start_website_server(
     port: int = DEFAULT_PORT,
     index_path: str | os.PathLike | None = None,
     webhook: TelegramWebhook | None = None,
+    payments=None,
 ) -> ThreadingHTTPServer | None:
     """Starts the website server in a daemon thread.
 
@@ -209,7 +316,8 @@ def start_website_server(
     """
     try:
         server = create_website_server(
-            host=host, port=port, index_path=index_path, webhook=webhook
+            host=host, port=port, index_path=index_path, webhook=webhook,
+            payments=payments,
         )
     except OSError as exc:
         logger.error(
