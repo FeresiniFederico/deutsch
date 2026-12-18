@@ -149,6 +149,68 @@ class TestKeyboards(unittest.TestCase):
             )
 
 
+class TestWelcome(unittest.TestCase):
+    def _storage(self, level="A2", streak=5):
+        storage = MagicMock()
+        storage.get_user_level.return_value = level
+        storage.get_streak.return_value = (streak, 9)
+        return storage
+
+    def test_new_user_welcome_preview_buttons_home_keyboard(self):
+        bot = MagicMock()
+        self.assertTrue(ux.send_welcome(
+            bot, self._storage(level="A1"), 42, created=True))
+        args, kwargs = bot.send_message.call_args_list[0]
+        text = args[1]
+        self.assertIn("Benvenuto", text)
+        self.assertIn(ux.WEBSITE_URL, text)
+        self.assertIn("Scegli il livello", text)
+        self.assertEqual(kwargs["parse_mode"], "HTML")
+        preview = kwargs["link_preview_options"]
+        preview_dict = preview.to_dict() if hasattr(preview, "to_dict") else None
+        if isinstance(preview_dict, dict):
+            self.assertEqual(preview_dict, {
+                "is_disabled": False,
+                "url": ux.WEBSITE_URL,
+                "prefer_large_media": True,
+                "show_above_text": True,
+            })
+        markup = kwargs["reply_markup"]
+        markup_dict = markup.to_dict() if hasattr(markup, "to_dict") else None
+        if isinstance(markup_dict, dict):
+            buttons = [
+                b for row in markup_dict["inline_keyboard"]
+                for b in row
+            ]
+            callbacks = [b.get("callback_data") for b in buttons]
+            self.assertIn("ux:lezioni", callbacks)
+            self.assertIn("ux:ancora", callbacks)
+            self.assertIn("ux:conversation", callbacks)
+            self.assertIn("ux:livello", callbacks)
+            self.assertIn(
+                ux.WEBSITE_URL, [b.get("url") for b in buttons])
+        # Second message carries the home reply keyboard.
+        _args2, kwargs2 = bot.send_message.call_args_list[1]
+        self.assertIsNotNone(kwargs2["reply_markup"])
+
+    def test_returning_user_level_and_streak(self):
+        bot = MagicMock()
+        ux.send_welcome(bot, self._storage(), 42, created=False)
+        text = bot.send_message.call_args_list[0].args[1]
+        self.assertIn("Bentornato", text)
+        self.assertIn("A2", text)
+        self.assertIn("streak di 5 giorni", text)
+
+    def test_welcome_failure_falls_back_plain(self):
+        bot = MagicMock()
+        bot.reply_to.side_effect = RuntimeError("preview rejected")
+        message = MagicMock()
+        ux.send_welcome(
+            bot, self._storage(), 42, created=True, message=message)
+        # Plain fallback + home keyboard message still sent.
+        self.assertEqual(bot.send_message.call_count, 2)
+
+
 class TestActionsReactionsEffects(unittest.TestCase):
     def test_chat_action_best_effort(self):
         bot = MagicMock()

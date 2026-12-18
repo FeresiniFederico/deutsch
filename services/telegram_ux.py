@@ -48,6 +48,7 @@ from telebot.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
+    LinkPreviewOptions,
     ReplyKeyboardMarkup,
 )
 
@@ -361,6 +362,143 @@ def parse_start_payload(text: str) -> StartPayload | None:
         if raw.startswith(prefix) and len(raw) > len(prefix):
             return StartPayload(kind, raw[len(prefix):], raw)
     return StartPayload("unknown", raw, raw)
+
+
+# ------------------------------------------------------------- /start welcome
+
+WEBSITE_URL = "https://144-24-237-80.sslip.io/"
+
+
+def welcome_link_preview() -> LinkPreviewOptions:
+    """Large website preview above the welcome text.
+
+    The URL also appears in the message text (Telegram needs a
+    link in the text/entities to attach a preview); the options
+    pin which URL is previewed, ask for large media and put the
+    preview above the text, like a cover image.
+    """
+    return LinkPreviewOptions(
+        is_disabled=False,
+        url=WEBSITE_URL,
+        prefer_large_media=True,
+        show_above_text=True,
+    )
+
+
+def format_welcome(created: bool, level: str = "A1",
+                   streak: int = 0) -> str:
+    """Beautiful Italian /start welcome (HTML parse mode)."""
+    if created:
+        greeting = "👋 <b>Benvenuto!</b>"
+        intro = (
+            "Ti ho registrato con il piano gratuito. "
+            "Imparerai il tedesco un passo alla volta, "
+            "direttamente da questa chat."
+        )
+        level_line = (
+            f"🎓 Parti dal livello <b>{level}</b>: "
+            "tocca <b>Scegli il livello</b> se vuoi cambiarlo."
+        )
+    else:
+        greeting = "👋 <b>Bentornato!</b>"
+        intro = "Il tuo account è già attivo: riprendiamo da dove eri rimasto."
+        streak_line = (
+            f" · 🔥 streak di {streak} giorni" if streak > 0 else ""
+        )
+        level_line = f"🎓 Livello <b>{level}</b>{streak_line}"
+    return (
+        f"{greeting}\n\n"
+        f"🇩🇪 {intro}\n\n"
+        "☀️ <b>Ogni mattina</b> un esercizio su misura per te, "
+        "con correzione immediata.\n"
+        "📚 <b>Lezioni</b> per capitoli, con esercizi e "
+        "spiegazioni in italiano.\n"
+        "💬 <b>Conversazione</b> in tedesco, con audio e "
+        "correzione delle tue risposte.\n"
+        "🃏 <b>Flashcards</b> e parole personali per fissare "
+        "il vocabolario.\n\n"
+        f"{level_line}\n\n"
+        f"🌐 Scopri di più sul sito: {WEBSITE_URL}\n\n"
+        "Tocca un pulsante per iniziare, oppure scrivi "
+        "<b>ancora</b> per un esercizio subito. "
+        "Con <b>?</b> vedi tutti i comandi."
+    )
+
+
+def welcome_buttons(created: bool) -> InlineKeyboardMarkup:
+    """Inline actions under the welcome (existing ux: callbacks)."""
+    markup = InlineKeyboardMarkup()
+    markup.row(
+        InlineKeyboardButton(
+            "📚 Lezioni",
+            callback_data=f"{PROGRESS_CALLBACK_PREFIX}lezioni",
+        ),
+        InlineKeyboardButton(
+            "✏️ Esercizio",
+            callback_data=f"{PROGRESS_CALLBACK_PREFIX}ancora",
+        ),
+    )
+    markup.row(
+        InlineKeyboardButton(
+            "💬 Conversazione",
+            callback_data=f"{PROGRESS_CALLBACK_PREFIX}conversation",
+        ),
+        InlineKeyboardButton(
+            "🎓 Scegli il livello" if created else "🎓 Cambia livello",
+            callback_data=f"{PROGRESS_CALLBACK_PREFIX}livello",
+        ),
+    )
+    markup.row(
+        InlineKeyboardButton("🌐 Visita il sito", url=WEBSITE_URL),
+    )
+    return markup
+
+
+def send_welcome(bot, storage, chat_id, created: bool,
+                 message=None) -> bool:
+    """Sends the /start welcome + home reply keyboard.
+
+    Telegram allows one reply_markup per message, so the
+    welcome carries the inline buttons (and the website link
+    preview above the text) and a short follow-up carries the
+    persistent 8-button home reply keyboard.
+    """
+    try:
+        level = (storage.get_user_level(chat_id) or "A1").upper()
+    except Exception:
+        level = "A1"
+    if level not in CEFR_LEVELS:
+        level = "A1"
+    streak = 0
+    if not created:
+        try:
+            streak = int(storage.get_streak(chat_id=chat_id)[0] or 0)
+        except Exception:
+            streak = 0
+    text = format_welcome(created, level=level, streak=streak)
+    kwargs = dict(
+        parse_mode="HTML",
+        reply_markup=welcome_buttons(created),
+        link_preview_options=welcome_link_preview(),
+    )
+    try:
+        if message is not None:
+            bot.reply_to(message, text, **kwargs)
+        else:
+            bot.send_message(chat_id, text, **kwargs)
+    except Exception as e:
+        # Never lose the welcome over preview/markup rejection.
+        logger.warning(
+            "Welcome send failed for chat %s (%s); plain fallback.",
+            chat_id, e,
+        )
+        bot.send_message(chat_id, text)
+    bot.send_message(
+        chat_id,
+        "⌨️ Qui sotto trovi sempre i pulsanti principali.",
+        reply_markup=home_keyboard(),
+    )
+    return True
 
 
 # ----------------------------------------------------------- progress card
