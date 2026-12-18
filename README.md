@@ -552,7 +552,10 @@ breaks the exercise, conversation or correction flow.
   ✨ Parola · 🃏 Flashcards · 🔥 Streak · ❓ Aiuto) after
   `/start`, help, the morning/`ancora` exercise and the end of
   a conversation, so nobody has to remember command words.
-  During a conversation the keyboard becomes ⏹ Stop / 💡 Aiuto;
+  During a conversation the home keyboard is replaced by
+  ⏹ Chiudi conversazione / 💡 Aiuto, re-sent with every bot
+  message so it stays pinned; tapping it ends the conversation
+  and restores the home keyboard;
   Hint deterministically reveals the last assistant sentence +
   translation from stored history (no AI call). Inside
   conversation mode home labels are conversation replies, like

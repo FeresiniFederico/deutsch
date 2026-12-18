@@ -116,10 +116,16 @@ def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
         audio_buf = create_audio_buffer(
             german, lang="de", filename="conversazione.mp3"
         )
-        bot.send_audio(chat_id, audio_buf, caption=caption, parse_mode="HTML")
+        bot.send_audio(
+            chat_id, audio_buf, caption=caption, parse_mode="HTML",
+            reply_markup=conversation_keyboard(),
+        )
     except Exception as e:
         logger.error("Failed to send conversation audio: %s", e)
-        bot.send_message(chat_id, caption, parse_mode="HTML")
+        bot.send_message(
+            chat_id, caption, parse_mode="HTML",
+            reply_markup=conversation_keyboard(),
+        )
 
 
 def _user_level(storage: StorageService, chat_id=None) -> str | None:
@@ -178,7 +184,8 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
             chat_id,
             f"🎭 <b>Modalità conversazione</b>\n\n{html.escape(intro)}\n\n"
             "Rispondi in tedesco ai messaggi audio. "
-            "Scrivi <b>stop</b> quando vuoi uscire dalla conversazione.",
+            "Usa il pulsante <b>⏹ Chiudi conversazione</b> qui sotto "
+            "quando vuoi uscire (oppure scrivi <b>stop</b>).",
             parse_mode="HTML",
             reply_markup=conversation_keyboard(),
         )
@@ -200,6 +207,7 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         bot.send_message(
             chat_id,
             "⚠️ Non sono riuscito ad avviare la conversazione. Riprova con 'conversation'.",
+            reply_markup=home_keyboard(),
         )
 
 
@@ -222,9 +230,16 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
             # skip the audio, rather than crashing or staying silent.
             logger.warning("Unparseable conversation reply from Gemini; sending raw text.")
             if raw_reply and raw_reply.strip():
-                bot.send_message(chat_id, raw_reply.strip())
+                bot.send_message(
+                    chat_id, raw_reply.strip(),
+                    reply_markup=conversation_keyboard(),
+                )
             else:
-                bot.send_message(chat_id, "⚠️ Gemini non ha restituito alcuna risposta. Riprova!")
+                bot.send_message(
+                    chat_id,
+                    "⚠️ Gemini non ha restituito alcuna risposta. Riprova!",
+                    reply_markup=conversation_keyboard(),
+                )
             history = history + [{"role": "user", "text": text}]
             storage.set_conversation_history(chat_id, history)
             return
@@ -235,10 +250,16 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
 
         if correction:
             try:
-                bot.send_message(chat_id, correction, parse_mode="HTML")
+                bot.send_message(
+                    chat_id, correction, parse_mode="HTML",
+                    reply_markup=conversation_keyboard(),
+                )
             except Exception as e:
                 logger.warning("Correction HTML send failed (%s); plain fallback.", e)
-                bot.send_message(chat_id, correction)
+                bot.send_message(
+                    chat_id, correction,
+                    reply_markup=conversation_keyboard(),
+                )
         if next_de:
             send_sentence_audio(bot, chat_id, next_de, next_it)
 
@@ -251,7 +272,9 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
         logger.error("Conversation reply failed for chat %s: %s", chat_id, e)
         bot.send_message(
             chat_id,
-            "⚠️ Errore nella conversazione. Riprova, oppure scrivi 'stop' per uscire.",
+            "⚠️ Errore nella conversazione. Riprova, oppure tocca "
+            "'⏹ Chiudi conversazione' per uscire.",
+            reply_markup=conversation_keyboard(),
         )
 
 
