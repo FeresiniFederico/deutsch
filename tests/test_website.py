@@ -152,8 +152,13 @@ class TestWebsiteStartup(unittest.TestCase):
 
     def test_landing_opens_simple_and_covers_latest_features(self):
         text = INDEX_PATH.read_text(encoding="utf-8")
-        self.assertIn("Inizia ad imparare il tedesco", text)
-        self.assertIn("Cominciamo", text)
+        self.assertIn("Impara il tedesco in chat, 5 minuti al giorno", text)
+        self.assertIn("Inizia gratis su Telegram", text)
+        self.assertIn("spiegazioni in italiano", text)
+        self.assertIn("da A1 a B1", text)
+        self.assertIn("Gratis in questa fase", text)
+        self.assertIn("Nessuna carta richiesta", text)
+        self.assertIn("0 €", text)
         for feature in ("/lezioni", "ancora", "conversation", "flashcards",
                         "/parola", "/context", "/livello", "/progress",
                         "audio", "word", "streak"):
