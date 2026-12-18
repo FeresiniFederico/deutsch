@@ -96,12 +96,15 @@ class RenderTest(unittest.TestCase):
         from handlers.context_browser import _lists
         self.data = _lists(self.storage, 7)
 
-    def test_header_counts_tabs_blockquote(self):
+    def test_header_counts_tabs_table(self):
         text, markup = render_context(self.data, "level", 0)
         self.assertIn("Il tuo contesto · A2", text)
         self.assertIn("41 parole livello · 2 personali", text)
-        self.assertIn("<blockquote expandable>", text)
-        self.assertIn("<b>Wort0</b> — parola0", text)
+        self.assertNotIn("blockquote", text)
+        self.assertIn("<pre>", text)
+        self.assertIn("Tedesco", text)
+        self.assertIn("Wort0", text)
+        self.assertIn("parola0", text)
         labels = [t for t, _ in buttons(self.data, "level", 0, 3)]
         self.assertIn("✅ Livello A2", labels)
         self.assertIn("Personali", labels)
@@ -119,7 +122,8 @@ class RenderTest(unittest.TestCase):
 
     def test_personal_tab(self):
         text, markup = render_context(self.data, "personal", 0)
-        self.assertIn("<b>der Hund</b> — il cane", text)
+        self.assertIn("der Hund", text)
+        self.assertIn("il cane", text)
         self.assertIn("✅ Personali", [t for t, _ in buttons(self.data, "personal", 0, 1)])
 
     def test_html_escaped(self):
@@ -130,6 +134,24 @@ class RenderTest(unittest.TestCase):
         text, _ = render_context(data, "level", 0)
         self.assertIn("&lt;b&gt;x&lt;/b&gt;", text)
         self.assertIn("a &amp; b", text)
+
+
+    def test_table_alignment_wrap_truncate(self):
+        data = dict(self.data)
+        data["level_entries"] = [
+            {"german": "der Apfel", "italian": "la mela"},
+            {"german": "essen - aß - gegessen und getrunken",
+             "italian": "mangiare molto lentamente insieme"},
+        ]
+        data["level_raw"] = []
+        text, _ = render_context(data, "level", 0)
+        table = text.split("<pre>")[1].split("</pre>")[0]
+        rows = table.splitlines()
+        self.assertTrue(all(len(r) <= 42 for r in rows))
+        pipes = [r.index("|") for r in rows if "|" in r]
+        self.assertEqual(1, len(set(pipes)))  # aligned column
+        self.assertIn("…", table)  # long German truncated
+        self.assertIn("insieme", table)  # Italian wrapped, not lost
 
 
 class FlowTest(unittest.TestCase):
@@ -147,7 +169,7 @@ class FlowTest(unittest.TestCase):
         handle_context_callback(self.bot, make_call("ctx:level:1"), self.storage)
         self.bot.edit_message_text.assert_called_once()
         text = self.bot.edit_message_text.call_args.args[0]
-        self.assertIn(f"<b>Wort{PAGE_SIZE}</b>", text)
+        self.assertIn(f"Wort{PAGE_SIZE}", text)
 
     def test_search_flow_db_state(self):
         handle_context_callback(

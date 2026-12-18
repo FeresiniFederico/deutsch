@@ -52,7 +52,7 @@ string** — there is no row per word:
   exercise, conversation mode, `text`, `flashcards` and the
   `context` command all use this same merged string. The
   `context` command renders it as a rich browser (tabs
-  Livello/Personali, parsed rows in an expandable blockquote,
+  Livello/Personali, two-column monospace table,
   pagination, regex search) instead of dumping the blobs.
 - If the common list for a level is empty, missing, or still a
   `TBD:` placeholder, the bot logs a warning and falls back to

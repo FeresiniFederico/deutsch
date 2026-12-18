@@ -518,8 +518,8 @@ def handle_flashcards_command(bot: TeleBot, chat_id: int | str, storage: Storage
 def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageService) -> None:
     """Handles 'context': rich browser over the word lists.
 
-    Tabs Livello/Personali, parsed rows in an expandable
-    blockquote, pagination and regex search
+    Tabs Livello/Personali, two-column table,
+    pagination and regex search
     (handlers/context_browser.py) instead of dumping both
     DB blobs as one copy-paste message.
     """
