@@ -793,12 +793,26 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                     chat_id, e,
                 )
             update_progress_card(bot, storage, chat_id)
-            # Deep-link payload (?start=lezioni_... / ref_... /
+            # Deep-link payload (?start=website / lezioni_... / ref_... /
             # claim_...): route after the welcome so registration
             # and the home keyboard always happen first.
             payload = parse_start_payload(text)
             if payload is not None:
-                if payload.kind == "lezioni":
+                if payload.kind == "website":
+                    # Landing-page CTA: welcome already sent,
+                    # go straight to the first exercise.
+                    send_chat_action(bot, chat_id, "typing")
+                    bot.send_message(
+                        chat_id,
+                        "🎉 Benvenuto dal sito! Ecco il tuo "
+                        "primo esercizio:",
+                        reply_markup=home_keyboard(),
+                    )
+                    threading.Thread(
+                        target=trigger_morning_task_fn,
+                        args=(chat_id, False), daemon=True,
+                    ).start()
+                elif payload.kind == "lezioni":
                     send_lesson_list(bot, storage, chat_id)
                 elif payload.kind == "ref":
                     bot.send_message(

@@ -29,7 +29,7 @@ Covered:
   Without per-user storage for it (deploy ahead of migration
   0009) the card is
   sent unpinned and edited via an in-process cache.
-- Deep-link ``/start`` payloads (``lezioni_...``, ``ref_...``,
+- Deep-link ``/start`` payloads (``website``, ``lezioni_...``, ``ref_...``,
   ``claim_...``) validated against Telegram's start-parameter
   alphabet (``A-Z a-z 0-9 _ -``, max 64 chars). A claim payload
   is only recognised, never redeemed here: granting a paid tier
@@ -335,7 +335,7 @@ _START_PAYLOAD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 @dataclass(frozen=True)
 class StartPayload:
-    kind: str  # "lezioni" | "ref" | "claim" | "unknown" | "invalid"
+    kind: str  # "website" | "lezioni" | "ref" | "claim" | "unknown" | "invalid"
     value: str  # payload after the prefix ("" when none/invalid)
     raw: str
 
@@ -354,6 +354,9 @@ def parse_start_payload(text: str) -> StartPayload | None:
     raw = parts[1]
     if not _START_PAYLOAD_RE.match(raw):
         return StartPayload("invalid", "", raw)
+    if raw == "website":
+        # Landing-page CTA: t.me/<bot>?start=website
+        return StartPayload("website", "", raw)
     for prefix, kind in (
         ("lezioni_", "lezioni"),
         ("ref_", "ref"),

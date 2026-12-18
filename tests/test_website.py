@@ -167,9 +167,12 @@ class TestWebsiteStartup(unittest.TestCase):
         self.assertNotIn("Marco", text)
         self.assertNotIn("test pay", text)
         self.assertNotIn("/logs", text)
-        # Self-contained: no external requests.
+        # Self-contained: no external requests; the only external
+        # URL is the Telegram deep link on both CTA buttons.
         self.assertNotIn("http://", text)
-        self.assertNotIn("https://", text)
+        self.assertEqual(
+            text.count("https://t.me/deutsch_oci_bot?start=website"), 2)
+        self.assertEqual(text.count("https://"), 2)
 
 
 if __name__ == "__main__":
