@@ -59,7 +59,7 @@ class EmptyLearningContextError(ValueError):
 
     Raised instead of failing silently: an empty context used
     to swallow "ancora" with no reply at all (2026-12-14).
-    Callers notify the user (morning send / ancora) or record
+    Callers notify the user (morning send / traduzione) or record
     a failed next-exercise generation (retried on trigger).
     """
 
@@ -217,7 +217,7 @@ def generate_word_of_day(chat_id, *, today_str: str, level=None):
 
 # --- Always-ready next exercise ----------------------------------
 # After a user replies to an exercise (correction flow) or
-# consumes one (morning send / ancora), the following exercise
+# consumes one (morning send / traduzione), the following exercise
 # is generated asynchronously and stored in next_exercise, so
 # the next request is served instantly. This replaces the
 # 04:00 pre-generation job. Duplicate guard: one in-flight
@@ -272,7 +272,7 @@ def ensure_next_exercise_async(chat_id) -> bool:
 
     No-op when a generation for this chat is already in
     flight. Never blocks or raises into the caller (correction reply,
-    morning send, ancora).
+    morning send, traduzione).
     """
     with _next_gen_lock:
         if chat_id in _next_gen_inflight:
@@ -419,7 +419,7 @@ def send_daily_content(
 
     if is_auto:
         # Sending the automatic daily exercise ends any
-        # conversation in progress (a manual "ancora" run does
+        # conversation in progress (a manual "traduzione" run does
         # not -- and in conversation mode "ancora" is treated
         # as a conversation reply anyway).
         exit_conversation_for_daily_exercise(storage_service, chat_id)
@@ -585,7 +585,7 @@ def _notify_morning_failure(chat_id) -> None:
         bot.send_message(
             chat_id,
             "⚠️ Non sono riuscito a inviarti l'esercizio di "
-            "oggi. Scrivi 'ancora' per riprovare.",
+            "oggi. Scrivi 'traduzione' per riprovare.",
         )
     except Exception as tg_err:
         logger.error(
@@ -736,8 +736,8 @@ def run_morning_send_all(
     return run_sent_daily_sweeper(now=now)
 
 
-def _run_ancora(chat_id) -> None:
-    """Manual "ancora": ready exercise, else fallback.
+def _run_traduzione(chat_id) -> None:
+    """Manual "traduzione": ready exercise, else fallback.
 
     Consumes the stored next exercise instantly when present;
     otherwise generates synchronously (new user, failed async
@@ -760,18 +760,18 @@ def _run_ancora(chat_id) -> None:
             return
         except Exception as e:
             logger.error(
-                "Ancora fallback generation failed for chat %s: %s",
+                "Traduzione fallback generation failed for chat %s: %s",
                 chat_id, e,
             )
             try:
                 bot.send_message(
                     chat_id,
                     "⚠️ Non sono riuscito a generare un nuovo "
-                    "esercizio. Riprova tra poco con 'ancora'.",
+                    "esercizio. Riprova tra poco con 'traduzione'.",
                 )
             except Exception as tg_err:
                 logger.error(
-                    "Failed to send ancora failure notice: %s", tg_err,
+                    "Failed to send traduzione failure notice: %s", tg_err,
                 )
             return
     # Manual run: no word of the day.
@@ -782,12 +782,12 @@ def _run_ancora(chat_id) -> None:
             chat_id, content, today_str=today_str, is_auto=False,
         )
     except Exception as e:
-        logger.error("Ancora send failed for chat %s: %s", chat_id, e)
+        logger.error("Traduzione send failed for chat %s: %s", chat_id, e)
         try:
             bot.send_message(
                 chat_id,
                 "⚠️ Non sono riuscito a inviarti l'esercizio. "
-                "Riprova tra poco con 'ancora'.",
+                "Riprova tra poco con 'traduzione'.",
             )
         except Exception:
             pass
@@ -800,7 +800,7 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True):
 
     - Automatic, no chat_id: the sent_daily sweeper claims and
       sends every eligible user. Returns the send stats.
-    - Manual "ancora" (explicit chat_id, is_auto=False): serve
+    - Manual "traduzione" (explicit chat_id, is_auto=False): serve
       the stored next exercise (fallback: synchronous
       generation) and queue the following one.
     """
@@ -813,7 +813,7 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True):
             is_friday=(now.weekday() == 4), catch_up=False,
         )
         return None
-    _run_ancora(chat_id)
+    _run_traduzione(chat_id)
     return None
 
 
@@ -1005,7 +1005,7 @@ def main() -> None:
             storage_service.record_update_if_new
         ),
         # Per-chat bucket limiter after dedupe, before dispatch:
-        # double-tap ancora / stuck clients are silently dropped
+        # double-tap traduzione / stuck clients are silently dropped
         # (logged), callbacks get their own generous bucket.
         rate_limiter=PerChatRateLimiter(
             burst=settings.rate_limit_burst,

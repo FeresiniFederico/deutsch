@@ -1,4 +1,4 @@
-"""Performance/UX batch 2026-12-16: word pool, Ancora button,
+"""Performance/UX batch 2026-12-16: word pool, Traduzione button,
 always-ready text, exercise-only prompt/strip, lesson Quiz only.
 """
 import json
@@ -202,8 +202,8 @@ class TestNextText(unittest.TestCase):
         self.assertEqual(gemini.generate_content.call_count, 1)
 
 
-class TestAncoraButtonAndLesson(unittest.TestCase):
-    def test_correction_offers_ancora_button(self):
+class TestTraduzioneButtonAndLesson(unittest.TestCase):
+    def test_correction_offers_traduzione_button(self):
         from handlers.telegram import handle_student_solution
         bot = MagicMock()
         storage = MagicMock()
@@ -220,9 +220,9 @@ class TestAncoraButtonAndLesson(unittest.TestCase):
                 bot, 1, "soluzione", storage, gemini,
                 on_correction_done=lambda cid: None)
         btn.assert_called_once()
-        self.assertIn("Ancora", btn.call_args.args[0])
+        self.assertIn("Traduzione", btn.call_args.args[0])
         self.assertEqual(btn.call_args.kwargs["callback_data"],
-                         "ux:ancora")
+                         "ux:traduzione")
 
 
 class TestExerciseOnlyText(unittest.TestCase):

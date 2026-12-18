@@ -13,13 +13,13 @@ Flow:
 - While in conversation mode, every message except
   ``conversation`` (restart with a new scenario), ``stop`` and
   ``/start`` is a reply in the conversation — including words
-  that are commands outside the mode, such as ``ancora``.
+  that are commands outside the mode, such as ``traduzione``.
   Gemini replies as a German teacher correcting the user's
   sentence, plus the fake person's next sentence as audio with
   hidden translation.
 - ``stop`` ends the mode. The automatic daily exercise also
   ends it when it is sent (see bot.run_morning_task); a manual
-  ``ancora`` run does not.
+  ``traduzione`` run does not.
 - Only the last 7 messages are kept in the stored history
   (enforced by the storage implementations).
 
@@ -344,7 +344,7 @@ def exit_conversation_for_daily_exercise(storage: StorageService, chat_id) -> bo
     """Leaves conversation mode because the daily exercise was sent.
 
     Called by the automatic morning task after the exercise is
-    sent; a manual "ancora" run must not call this. Returns True
+    sent; a manual "traduzione" run must not call this. Returns True
     when the chat was in conversation mode.
     """
     try:

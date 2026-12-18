@@ -533,7 +533,7 @@ class TestMorningSendAll(BotTestCase):
             now=datetime(2026, 12, 15, 7, 0))
         self.assertEqual(stats["failed"], 1)
         self.assertEqual(stats["sent_pregenerated"], 1)
-        self.assertTrue(any("ancora" in t for t in self.sent_texts(1)))
+        self.assertTrue(any("traduzione" in t for t in self.sent_texts(1)))
         self.assertTrue(any("ESERCIZIO DUE" in t
                             for t in self.sent_texts(2)))
 
@@ -548,8 +548,8 @@ class TestMorningSendAll(BotTestCase):
         self.assertEqual(self.sent_texts(), [])
 
 
-class TestAncora(BotTestCase):
-    def test_ancora_consumes_ready_and_replenishes(self):
+class TestTraduzione(BotTestCase):
+    def test_traduzione_consumes_ready_and_replenishes(self):
         self.storage.save_next_exercise(1, "ESERCIZIO PRONTO")
         self.events.clear()
         self.bot_module.run_morning_task(chat_id=1, is_auto=False)
@@ -559,18 +559,18 @@ class TestAncora(BotTestCase):
         self.assertNotIn(1, self.storage.next_rows)
         self.assertIn(("ensure_next", 1), self.events)
 
-    def test_ancora_new_user_fallback_then_queues_next(self):
+    def test_traduzione_new_user_fallback_then_queues_next(self):
         self.bot_module.run_morning_task(chat_id=9, is_auto=False)
         texts = self.sent_texts(9)
         self.assertIn("ESERCIZIO FRESCO", texts[0])
         self.assertIn(("ensure_next", 9), self.events)
 
-    def test_ancora_generation_failure_visible_not_empty(self):
+    def test_traduzione_generation_failure_visible_not_empty(self):
         self.storage.contexts[1] = "FAILME context"
         self.bot_module.run_morning_task(chat_id=1, is_auto=False)
         texts = self.sent_texts(1)
         self.assertEqual(len(texts), 1)
-        self.assertIn("ancora", texts[0])
+        self.assertIn("traduzione", texts[0])
 
 
 class TestEnsureNextAsync(BotTestCase):

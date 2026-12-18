@@ -1,6 +1,6 @@
 """Per-chat token-bucket rate limiting for webhook updates.
 
-Protects against double-taps (duplicate ``ancora``), stuck
+Protects against double-taps (duplicate ``traduzione``), stuck
 clients and abuse: no legitimate learning flow sends messages
 faster than the bucket allows. In-memory per instance on
 purpose -- a DB write per message would cost more than what

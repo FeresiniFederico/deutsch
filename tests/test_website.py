@@ -159,7 +159,7 @@ class TestWebsiteStartup(unittest.TestCase):
         self.assertIn("Gratis in questa fase", text)
         self.assertIn("Nessuna carta richiesta", text)
         self.assertIn("0 €", text)
-        for feature in ("/lezioni", "ancora", "conversation", "flashcards",
+        for feature in ("/lezioni", "traduzione", "conversation", "flashcards",
                         "/parola", "/context", "/livello", "/progress",
                         "audio", "word", "streak"):
             self.assertIn(feature, text)

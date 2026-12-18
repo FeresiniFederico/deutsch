@@ -5,7 +5,7 @@ The 04:00 pre-generation job that used to live here is gone
 (2026-12-15): each user's next exercise is generated
 asynchronously after they reply to the current one (or
 consume one) and stored in ``next_exercise`` (migration
-0010), so the 07:00 send and manual "ancora" serve it
+0010), so the 07:00 send and manual "traduzione" serve it
 instantly, with synchronous generation as fallback. See
 ``ensure_next_exercise_async`` in bot.py.
 
