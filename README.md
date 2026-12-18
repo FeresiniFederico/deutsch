@@ -50,7 +50,10 @@ string** — there is no row per word:
   It is merged in full at prompt time — no cap — appended after
   the common list under `Parole personali:`. The daily/`ancora`
   exercise, conversation mode, `text`, `flashcards` and the
-  `context` command all use this same merged string.
+  `context` command all use this same merged string. The
+  `context` command renders it as a rich browser (tabs
+  Livello/Personali, parsed rows in an expandable blockquote,
+  pagination, regex search) instead of dumping the blobs.
 - If the common list for a level is empty, missing, or still a
   `TBD:` placeholder, the bot logs a warning and falls back to
   a short built-in default word list for that level, so
