@@ -446,6 +446,44 @@ class TestHandlerFlow(unittest.TestCase):
                       self.bot.answer_callback_query.call_args.kwargs
                       .get("text", ""))
 
+    def test_start_exercises_keeps_lesson_message_visible(self):
+        # The Exercises button sits on the lesson message
+        # (message_id 7 in _call): starting must send a new
+        # exercise message below, never edit the lesson away.
+        lh.handle_lesson_callback(
+            self.bot, _call("lesson:start:5"), self.storage)
+        self.bot.edit_message_text.assert_not_called()
+        sent = [c.args[1] for c in
+                self.bot.send_message.call_args_list]
+        self.assertTrue(any("Esercizio 1/3" in t for t in sent))
+
+    def test_exercise_history_stays_reviewable(self):
+        # Answered exercise + feedback are permanent messages:
+        # answering, advancing and finishing never edit them.
+        lh.handle_lesson_callback(
+            self.bot, _call("lesson:start:5"), self.storage)
+        sid = self.storage.get_active_lesson_session(123)[
+            "session_id"]
+        order = engine.shuffled_indices(sid, 1, 2)
+        lh.handle_lesson_callback(
+            self.bot,
+            _call(f"lesson:ans:{sid}:1:{order.index(0)}"),
+            self.storage)
+        lh.handle_lesson_callback(
+            self.bot, _call(f"lesson:next:{sid}"), self.storage)
+        # Typed answer: feedback is a new message too.
+        self.assertTrue(lh.handle_lesson_text_answer(
+            self.bot, self.storage, 123, "sind"))
+        lh.handle_lesson_callback(
+            self.bot, _call(f"lesson:next:{sid}"), self.storage)
+        self.bot.edit_message_text.assert_not_called()
+        sent = [c.args[1] for c in
+                self.bot.send_message.call_args_list]
+        self.assertTrue(any("Esercizio 1/3" in t for t in sent))
+        self.assertTrue(any("Corretto" in t for t in sent))
+        self.assertTrue(any("Esercizio 2/3" in t for t in sent))
+        self.assertTrue(any("Esercizio 3/3" in t for t in sent))
+
     def test_chapter_view_has_exercises_button(self):
         lh.open_chapter(self.bot, self.storage, 123, 5)
         markup = self.bot.send_message.call_args.kwargs["reply_markup"]
