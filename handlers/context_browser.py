@@ -8,9 +8,10 @@ the lines and renders one page at a time:
 
 - header with parsed counts for both lists;
 - inline tabs Livello <level> / Personali;
-- rows as a two-column monospace table (Telegram has no
-  native tables: aligned ``<pre>`` block, German | Italian,
-  long entries wrapped/truncated), 15 per page;
+- rows in normal chat font size, bold German — Italian
+  (Telegram has no native tables/font sizes; a monospace
+  ``<pre>`` table aligned exactly but rendered too small),
+  15 per page, plus a Modifica button into /parola edit;
 - ◀ ▶ pagination editing the same browsing message;
 - 🔍 Cerca: type a word, regex substring match (query is
   re.escape'd, i.e. ``(.*)query(.*)`` literally) over both
@@ -32,6 +33,7 @@ import re
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from handlers.flashcards import _BULLET_RE, _split_entry
+from handlers.personal_words import start_personal_word_edit
 from services.storage import PersonalWordsUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -163,6 +165,7 @@ def context_buttons(data: dict, tab: str, page: int, pages: int,
     else:
         rows.append([("🔍 Cerca una parola",
                       f"{CALLBACK_PREFIX}search:{tab}")])
+    rows.append([("✏️ Modifica", f"{CALLBACK_PREFIX}modifica")])
     return rows
 
 
@@ -177,44 +180,18 @@ def _markup(rows) -> InlineKeyboardMarkup:
 
 
 
-TABLE_WIDTH = 42
-GERMAN_MAX = 20
+def _rows(entries: list[dict]) -> str:
+    """Normal-size two-column-style rows: bold German — Italian.
 
-
-def _truncate(text: str, width: int) -> str:
-    text = " ".join(str(text).split())
-    return text if len(text) <= width else text[:width - 1].rstrip() + "…"
-
-
-def _wrap(text: str, width: int) -> list[str]:
-    words = " ".join(str(text).split()).split(" ")
-    lines, cur = [], ""
-    for word in words:
-        word = _truncate(word, width)
-        if cur and len(cur) + 1 + len(word) > width:
-            lines.append(cur)
-            cur = word
-        else:
-            cur = f"{cur} {word}".strip()
-    if cur:
-        lines.append(cur)
-    return lines or [""]
-
-
-def _table(entries: list[dict]) -> str:
-    """Two-column aligned table in a <pre> block (escaped)."""
-    width_g = min(GERMAN_MAX, max(
-        [len("Tedesco")] + [len(e["german"]) for e in entries]))
-    width_i = TABLE_WIDTH - width_g - 3
-    rows = [f"{'Tedesco':<{width_g}} | Italiano",
-            f"{'-' * width_g}-+-{'-' * width_i}"]
+    No <pre>: Telegram renders monospace blocks in a smaller
+    font. Proportional text cannot align a column exactly,
+    but stays at full chat size and wraps naturally.
+    """
+    lines = ["<b>Tedesco — Italiano</b>"]
     for e in entries:
-        german = _truncate(e["german"], width_g)
-        italian_lines = _wrap(e["italian"], width_i)
-        rows.append(f"{german:<{width_g}} | {italian_lines[0]}")
-        for extra in italian_lines[1:]:
-            rows.append(f"{'':<{width_g}} | {extra}")
-    return "<pre>" + _esc("\n".join(rows)) + "</pre>"
+        lines.append(
+            f"<b>{_esc(e['german'])}</b> — {_esc(e['italian'])}")
+    return "\n".join(lines)
 
 
 def render_context(data: dict, tab: str = "level", page: int = 0,
@@ -256,11 +233,10 @@ def render_context(data: dict, tab: str = "level", page: int = 0,
         page_entries = [item for kind, item in chunk if kind == "entry"]
         page_raw = [item for kind, item in chunk if kind == "raw"]
         if page_entries:
-            lines.append(_table(page_entries))
+            lines.append(_rows(page_entries))
         if page_raw:
             lines.append("⚠️ <i>Righe non riconosciute:</i>")
-            lines.append("<pre>" + _esc("\n".join(
-                _truncate(r, TABLE_WIDTH) for r in page_raw)) + "</pre>")
+            lines.extend(f"<i>{_esc(r)}</i>" for r in page_raw)
     markup = _markup(context_buttons(data, tab, page, pages, query))
     return "\n".join(lines), markup
 
@@ -321,6 +297,10 @@ def handle_context_callback(bot, call, storage) -> None:
     message_id = getattr(call.message, "message_id", None)
     action = (call.data or "")[len(CALLBACK_PREFIX):]
     try:
+        if action == "modifica":
+            bot.answer_callback_query(call.id)
+            start_personal_word_edit(bot, storage, chat_id)
+            return
         if action.startswith("search:"):
             tab = action.split(":", 1)[1]
             if tab not in ("level", "personal"):
