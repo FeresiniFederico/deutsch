@@ -190,11 +190,16 @@ class TestTraduzioneResend(unittest.TestCase):
     def test_unsolved_resent_not_next(self):
         storage = FakeStorage()
         storage.exercise = "Traduci: domani piove."
-        bot, trigger = self._run(storage, "/traduzione")
+        with patch("handlers.telegram.traduzione_keyboard",
+                   return_value="TRADUZIONE_KB"):
+            bot, trigger = self._run(storage, "/traduzione")
         trigger.assert_not_called()
         sent = [c.args[1] for c in bot.send_message.call_args_list]
         self.assertTrue(any("domani piove" in s for s in sent))
         self.assertEqual(storage.status, TRADUZIONE_STATUS)
+        # One message, traduzione keyboard on it (last markup).
+        self.assertEqual(bot.send_message.call_count, 1)
+        self.assertEqual(_sent_markups(bot)[-1], "TRADUZIONE_KB")
 
     def test_nuovo_esercizio_discards_and_advances(self):
         storage = FakeStorage(status=TRADUZIONE_STATUS)
@@ -219,7 +224,8 @@ class TestTraduzioneResend(unittest.TestCase):
                       side_effect=lambda: order.append("remove") or "REMOVE"):
             captured["message"](_message("Traduco dopo"))
         self.assertEqual(order, ["card", "remove"])
-        # Removal markup is on the LAST sent message.
+        # Exactly one exit message; removal markup on it.
+        self.assertEqual(bot.send_message.call_count, 1)
         self.assertEqual(_sent_markups(bot)[-1], "REMOVE")
 
 
@@ -241,6 +247,17 @@ class TestLezioniMode(unittest.TestCase):
             captured["message"](_message("Chiudi lezioni"))
         self.assertEqual(storage.status, "")
         self.assertEqual(storage.abandoned, 1)
+
+    def test_reenter_lezioni_resends_exit_keyboard(self):
+        storage = FakeStorage(status=LEZIONI_STATUS)
+        bot, captured, _trigger = _handlers(storage)
+        with patch(
+                "handlers.telegram.send_lesson_list",
+                return_value=True), \
+                patch("handlers.telegram.lezioni_keyboard",
+                      return_value="LEZIONI_KB"):
+            captured["message"](_message("/lezioni"))
+        self.assertIn("LEZIONI_KB", _sent_markups(bot))
 
     def test_unavailable_lessons_fall_back_to_idle(self):
         storage = FakeStorage()

@@ -163,11 +163,12 @@ def _set_mode(storage, chat_id, target: str) -> None:
 def exit_to_idle(bot, storage, chat_id, text: str) -> None:
     """Exit button: empty status, pinned card restored, keyboard gone.
 
-    Order matters (PR #63 bug report): restore/send+pin a
-    fresh progress card FIRST, then send the exit message
-    carrying ReplyKeyboardRemove LAST, so no later message
-    can resurrect the reply keyboard and the pinned card is
-    visibly back at the top.
+    The card is ensured silently FIRST (edit + re-pin the
+    existing message; a fresh card only if it was deleted),
+    then ONE exit message carrying ReplyKeyboardRemove is
+    sent LAST. No fresh "progressi" message on exit
+    (Federico's PR #64 report), and no later message can
+    resurrect the reply keyboard.
     """
     _set_mode(storage, chat_id, "")
     restore_progress_card(bot, storage, chat_id)
@@ -204,13 +205,11 @@ def start_traduzione(bot, storage, chat_id, trigger_fn,
                 chat_id, e,
             )
     if current:
-        enter_traduzione(
-            bot, storage, chat_id,
-            "✏️ Ecco di nuovo l'esercizio da tradurre:",
-        )
-        bot.send_message(chat_id, f"🌅 {current}")
+        _set_mode(storage, chat_id, TRADUZIONE_STATUS)
         bot.send_message(
             chat_id,
+            "✏️ Ecco di nuovo l'esercizio da tradurre:\n\n"
+            f"🌅 {current}\n\n"
             "✍️ Rispondi con la tua soluzione e te la correggo. "
             "Nuovo esercizio lo scarta; Traduco dopo esce.",
             reply_markup=traduzione_keyboard(),
@@ -235,15 +234,16 @@ def enter_lezioni(bot, storage, chat_id) -> None:
     idle with the keyboard removed again -- never stuck in a
     mode with nothing to do.
     """
-    already = _mode(storage, chat_id) == LEZIONI_STATUS
     _set_mode(storage, chat_id, LEZIONI_STATUS)
-    if not already:
-        bot.send_message(
-            chat_id,
-            "📚 Modalità lezioni. Tocca Chiudi lezioni "
-            "quando vuoi uscire.",
-            reply_markup=lezioni_keyboard(),
-        )
+    # Always (re)send the exit keyboard: if the client lost
+    # it (keyboard removed by an earlier idle message), the
+    # Chiudi lezioni button must appear again on entry.
+    bot.send_message(
+        chat_id,
+        "📚 Modalità lezioni. Tocca Chiudi lezioni "
+        "quando vuoi uscire.",
+        reply_markup=lezioni_keyboard(),
+    )
     if not send_lesson_list(bot, storage, chat_id):
         exit_to_idle(
             bot, storage, chat_id,
@@ -293,6 +293,9 @@ def handle_level_change(bot, storage, chat_id, level, message_id=None):
             "I prossimi esercizi, testi e conversazioni saranno "
             f"adattati al livello {level}."
         )
+    # Card first: the confirmation (carrying the mode
+    # keyboard) must be the last markup the client gets.
+    update_progress_card(bot, storage, chat_id)
     edited = False
     if message_id:
         try:
@@ -305,7 +308,6 @@ def handle_level_change(bot, storage, chat_id, level, message_id=None):
             )
     if not edited:
         bot.send_message(chat_id, text, reply_markup=keyboard_for(storage, chat_id))
-    update_progress_card(bot, storage, chat_id)
     return True
 
 # Inputs recognised by on_text_message, as (input, description) pairs.
@@ -943,6 +945,9 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             # /start escapes any personal-words wizard in progress.
             clear_personal_word_wizard(storage, chat_id)
             _set_mode(storage, chat_id, "")
+            # Card first (silent edit+re-pin): welcome and its
+            # keyboard-removal follow-up stay the last markup.
+            update_progress_card(bot, storage, chat_id)
             send_welcome(
                 bot, storage, chat_id, created, message=message,
             )
@@ -959,7 +964,6 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                     "Admin menu-scope check failed for %s: %s",
                     chat_id, e,
                 )
-            update_progress_card(bot, storage, chat_id)
             # Deep-link payload (?start=website / lezioni_... / ref_... /
             # claim_...): route after the welcome so registration
             # and the idle keyboard removal always happen first.
@@ -1237,12 +1241,15 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
 
         if command in ("streak", "/streak"):
             streak, max_streak = get_streak(storage, chat_id=chat_id)
-            if streak == 0:
-                bot.send_message(chat_id, "📊 Non hai ancora iniziato nessuna streak. Scrivi 'traduzione' per fare un esercizio!")
-            else:
-                msg = format_streak_message(streak, max_streak)
-                bot.send_message(chat_id, msg.strip())
             update_progress_card(bot, storage, chat_id)
+            if streak == 0:
+                text_out = "📊 Non hai ancora iniziato nessuna streak. Scrivi 'traduzione' per fare un esercizio!"
+            else:
+                text_out = format_streak_message(streak, max_streak).strip()
+            bot.send_message(
+                chat_id, text_out,
+                reply_markup=keyboard_for(storage, chat_id),
+            )
             return
 
         if command in ("text", "/text"):

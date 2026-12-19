@@ -365,7 +365,11 @@ class TestProgressCard(unittest.TestCase):
         self.assertTrue(ux.update_progress_card(bot, storage, 1))
         bot.edit_message_text.assert_called_once()
         self.assertEqual(bot.edit_message_text.call_args.args[2], 99)
+        # Edit + re-pin the SAME message: no fresh card sent.
         self.assertEqual(bot.send_message.call_count, 1)
+        self.assertEqual(bot.pin_chat_message.call_count, 2)
+        self.assertEqual(
+            bot.pin_chat_message.call_args.args[1], 99)
 
     def test_deleted_card_recreated(self):
         bot = MagicMock()
@@ -375,6 +379,22 @@ class TestProgressCard(unittest.TestCase):
         storage.pinned[1] = 55
         self.assertTrue(ux.update_progress_card(bot, storage, 1))
         self.assertEqual(storage.pinned[1], 100)
+        bot.pin_chat_message.assert_called_once_with(
+            1, 100, disable_notification=True)
+        bot.unpin_chat_message.assert_called_once_with(1, 55)
+
+    def test_restore_existing_card_sends_no_fresh_message(self):
+        # PR #64 report: exiting a mode sent a new "progressi"
+        # message. Restore must edit + re-pin in place only.
+        bot = MagicMock()
+        storage = _FakeStorage()
+        storage.pinned[1] = 55
+        self.assertTrue(ux.restore_progress_card(bot, storage, 1))
+        bot.send_message.assert_not_called()
+        bot.edit_message_text.assert_called_once()
+        bot.pin_chat_message.assert_called_once_with(
+            1, 55, disable_notification=True)
+        bot.unpin_chat_message.assert_not_called()
 
     def test_unchanged_card_is_success(self):
         bot = MagicMock()
@@ -385,6 +405,9 @@ class TestProgressCard(unittest.TestCase):
         storage.pinned[1] = 55
         self.assertTrue(ux.update_progress_card(bot, storage, 1))
         bot.send_message.assert_not_called()
+        # Unchanged but possibly unpinned: re-pin same id.
+        bot.pin_chat_message.assert_called_once_with(
+            1, 55, disable_notification=True)
 
     def test_no_pinned_support_unpinned(self):
         bot = MagicMock()
