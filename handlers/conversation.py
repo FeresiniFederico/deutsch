@@ -205,8 +205,17 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         logger.error("Failed to start conversation for chat %s: %s", chat_id, e)
         # Do not leave the chat stuck in a mode that never started.
         try:
-            storage.set_conversation_status(chat_id, "")
-            storage.set_conversation_history(chat_id, [])
+            # Only reset if still in conversation: the user
+            # may have switched mode while start was running,
+            # and clearing would overwrite that newer status.
+            current = ""
+            try:
+                current = storage.get_user_status(chat_id) or ""
+            except Exception:
+                current = storage.get_conversation_status(chat_id) or ""
+            if str(current).strip().upper() == CONVERSATION_STATUS:
+                storage.set_conversation_status(chat_id, "")
+                storage.set_conversation_history(chat_id, [])
         except Exception:
             logger.exception("Failed to reset conversation state for chat %s.", chat_id)
         bot.send_message(

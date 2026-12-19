@@ -607,6 +607,11 @@ def handle_personal_word_text(bot, storage, chat_id, text) -> bool:
         bot.send_message(chat_id, STALE_TEXT)
         return True
     step, data = state["step"], state["data"]
+    if step in ("context_search", "context_results"):
+        # Owned by handlers/context_browser.py (shared wizard
+        # row); never consume its text here, e.g. after an
+        # expired context search fell through.
+        return False
     try:
         if (text or "").strip().lower() in ("annulla", "/annulla"):
             clear_wizard(storage, chat_id)
