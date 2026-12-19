@@ -85,8 +85,7 @@ class TestCommandMenu(unittest.TestCase):
 
 class TestKeyboards(unittest.TestCase):
     def test_legacy_home_labels_still_map(self):
-        # No home keyboard is sent anymore; labels from a
-        # keyboard rendered before the redesign keep working.
+        # Home labels + legacy Audio/Streak/Stop keep working.
         for label, command in ux._LEGACY_HOME_LABELS.items():
             self.assertEqual(ux.canonical_input(label), command)
         self.assertIsNone(ux.canonical_input("Ich bin müde."))
@@ -140,13 +139,8 @@ class TestKeyboards(unittest.TestCase):
             def to_json(self):
                 return json.dumps({"keyboard": self.keyboard})
 
-        class FakeRemove:
-            def to_dict(self):
-                return {"remove_keyboard": True}
-
         with patch.object(ux, "KeyboardButton", FakeButton), \
-                patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup), \
-                patch.object(ux, "ReplyKeyboardRemove", FakeRemove):
+                patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup):
             cases = [
                 (ux.conversation_keyboard(),
                  ["⏹ Chiudi conversazione", "💡 Aiuto"]),
@@ -162,10 +156,16 @@ class TestKeyboards(unittest.TestCase):
                     for row in parsed["keyboard"] for b in row
                 ]
                 self.assertEqual(labels, expected)
-            # Idle removes the keyboard; modes show only theirs.
+            # Idle = 8 pinned home buttons (actual level);
+            # modes show only theirs. Never removed.
             self.assertEqual(
-                ux.keyboard_for_status("").to_dict(),
-                {"remove_keyboard": True})
+                _keyboard_labels(ux.keyboard_for_status("", "A2")),
+                ["📚 Lezioni", "🎓 A2", "✏️ Traduzione", "💬 Conversazione", "📖 Contesto", "✨ Parola", "🃏 Flashcards", "❓ Aiuto"])
+            self.assertEqual(
+                _keyboard_labels(ux.home_keyboard("B1")),
+                ["📚 Lezioni", "🎓 B1", "✏️ Traduzione",
+                 "💬 Conversazione", "📖 Contesto", "✨ Parola",
+                 "🃏 Flashcards", "❓ Aiuto"])
             self.assertEqual(
                 _keyboard_labels(ux.keyboard_for_status("TRADUZIONE")),
                 ["Nuovo esercizio", "Traduco dopo"])
@@ -185,10 +185,13 @@ class TestWelcome(unittest.TestCase):
         storage.get_streak.return_value = (streak, 9)
         return storage
 
-    def test_new_user_welcome_preview_buttons_no_keyboard(self):
+    def test_new_user_welcome_preview_buttons_home_keyboard(self):
         bot = MagicMock()
-        self.assertTrue(ux.send_welcome(
-            bot, self._storage(level="A1"), 42, created=True))
+        with patch.object(ux, "home_keyboard",
+                          return_value="HOME_KB") as home:
+            self.assertTrue(ux.send_welcome(
+                bot, self._storage(level="A1"), 42, created=True))
+        home.assert_called_once_with("A1")
         args, kwargs = bot.send_message.call_args_list[0]
         text = args[1]
         self.assertIn("Benvenuto", text)
@@ -218,11 +221,10 @@ class TestWelcome(unittest.TestCase):
             self.assertIn("ux:livello", callbacks)
             self.assertIn(
                 ux.WEBSITE_URL, [b.get("url") for b in buttons])
-        # Second message removes the reply keyboard (idle:
-        # pinned progress card only).
+        # Second (last) message carries the 8 home buttons.
         args2, kwargs2 = bot.send_message.call_args_list[1]
-        self.assertIn("scheda progressi fissata", args2[1])
-        self.assertIsNotNone(kwargs2["reply_markup"])
+        self.assertIn("pulsanti qui sotto", args2[1])
+        self.assertEqual(kwargs2["reply_markup"], "HOME_KB")
 
     def test_returning_user_level_and_streak(self):
         bot = MagicMock()

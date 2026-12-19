@@ -12,15 +12,17 @@ Covered:
   scopes) plus a per-chat admin scope that also lists ``/logs``,
   and the commands menu button. Scopes only control what the
   menu shows; authorization stays in the handlers (DB role).
-- Reply keyboards exist only inside a mode: conversation
-  (Chiudi conversazione / Aiuto), traduzione
-  ("Nuovo esercizio" / "Traduco dopo") and lezioni (only "Chiudi
-  lezioni"). Idle has no reply keyboard at all
-  (``ReplyKeyboardRemove``): navigation is the pinned
-  progress card's inline buttons plus the command menu.
-  Buttons send their label as a normal message; the handler
-  maps labels back via :func:`canonical_input`. Legacy home
-  labels stay recognised silently for old keyboards.
+- Idle (no mode) shows the 8 pinned home reply buttons
+  below the input: Lezioni, the actual level (🎓 A1-C2),
+  Traduzione, Conversazione, Contesto, Parola, Flashcards,
+  Aiuto. Inside a mode only that mode's buttons show:
+  conversation (Chiudi conversazione / Aiuto), traduzione
+  ("Nuovo esercizio" / "Traduco dopo"), lezioni (only "Chiudi
+  lezioni"). Exiting a mode restores the 8 home buttons --
+  the keyboard is never removed. Buttons send their label
+  as a normal message; the handler maps labels back via
+  :func:`canonical_input`. Legacy labels (Audio, Streak,
+  Stop) stay recognised silently for old keyboards.
 - Chat actions (``typing`` / ``upload_voice`` /
   ``upload_document``) before slow AI/TTS/PDF work.
 - Reactions on correct answers and streak milestones, and
@@ -54,7 +56,6 @@ from telebot.types import (
     KeyboardButton,
     LinkPreviewOptions,
     ReplyKeyboardMarkup,
-    ReplyKeyboardRemove,
 )
 
 logger = logging.getLogger(__name__)
@@ -175,22 +176,28 @@ def setup_admin_commands(bot, chat_id) -> bool:
 
 # ------------------------------------------------------------ reply keyboards
 
-# Legacy home-keyboard labels: no home keyboard is sent
-# anymore (idle = no reply keyboard, pinned card only), but a
-# keyboard rendered before this change must keep working.
-_LEGACY_HOME_LABELS = {
+# The 8 pinned home buttons shown in idle. The level button
+# displays the user's actual level, so its label is built
+# per user in home_keyboard(); every 🎓 <level> label maps
+# back to the livello command.
+_HOME_LABELS = {
     "📚 Lezioni": "lezioni",
     "✏️ Traduzione": "traduzione",
-    "🎧 Audio": "audio",
     "💬 Conversazione": "conversation",
+    "📖 Contesto": "context",
     "✨ Parola": "word",
     "🃏 Flashcards": "flashcards",
     "❓ Aiuto": "help",
+}
+for _lvl in ("A1", "A2", "B1", "B2", "C1", "C2"):
+    _HOME_LABELS[f"🎓 {_lvl}"] = "livello"
+# Labels from older home keyboards, recognised silently.
+_LEGACY_HOME_LABELS = {
+    **_HOME_LABELS,
+    "🎧 Audio": "audio",
     "🔥 Streak": "streak",
     "⏹ Stop": "stop",
 }
-for _lvl in ("A1", "A2", "B1", "B2", "C1", "C2"):
-    _LEGACY_HOME_LABELS[f"🎓 {_lvl}"] = "livello"
 
 CONVERSATION_BUTTONS = (
     ("⏹ Chiudi conversazione", "stop"),
@@ -241,9 +248,23 @@ def _reply_keyboard(rows, placeholder: str) -> ReplyKeyboardMarkup:
     return markup
 
 
-def remove_keyboard() -> ReplyKeyboardRemove:
-    """Idle: reply keyboard disappears, pinned card only."""
-    return ReplyKeyboardRemove()
+def home_keyboard(level: str = "A1") -> ReplyKeyboardMarkup:
+    """Idle: the 8 pinned home buttons below the input.
+
+    Lezioni / actual level, Traduzione / Conversazione,
+    Contesto / Parola, Flashcards / Aiuto. Shown on /start,
+    help, and as the LAST markup on every mode exit.
+    """
+    lvl = str(level or "A1").strip().upper()
+    if lvl not in CEFR_LEVELS:
+        lvl = "A1"
+    return _reply_keyboard(
+        [["📚 Lezioni", f"🎓 {lvl}"],
+         ["✏️ Traduzione", "💬 Conversazione"],
+         ["📖 Contesto", "✨ Parola"],
+         ["🃏 Flashcards", "❓ Aiuto"]],
+        "Scegli un pulsante o scrivi…",
+    )
 
 
 def conversation_keyboard() -> ReplyKeyboardMarkup:
@@ -274,8 +295,8 @@ def lezioni_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
-def keyboard_for_status(status: str):
-    """Reply keyboard matching a mode status (idle = removed)."""
+def keyboard_for_status(status: str, level: str = "A1"):
+    """Reply keyboard for a status (idle = 8 home buttons)."""
     status = (status or "").strip().upper()
     if status == "CONVERSATION":
         return conversation_keyboard()
@@ -283,16 +304,16 @@ def keyboard_for_status(status: str):
         return traduzione_keyboard()
     if status == "LEZIONI":
         return lezioni_keyboard()
-    return remove_keyboard()
+    return home_keyboard(level)
 
 
 def keyboard_for(storage, chat_id):
     """Mode keyboard for the user's stored status.
 
     Generic messages (help, level confirmation) carry this so
-    they never resurrect a home keyboard in idle nor strip the
-    exit button inside a mode. Storage failure: remove, the
-    safe idle default.
+    idle always shows the 8 home buttons (with the actual
+    level) and a mode keeps only its own buttons. Storage
+    failure: home keyboard, the safe idle default.
     """
     status = ""
     try:
@@ -309,7 +330,14 @@ def keyboard_for(storage, chat_id):
                 status = "CONVERSATION"
         except Exception:
             pass
-    return keyboard_for_status(status)
+    level = "A1"
+    try:
+        value = storage.get_user_level(chat_id)
+        if isinstance(value, str) and value.strip():
+            level = value
+    except Exception:
+        pass
+    return keyboard_for_status(status, level)
 
 
 def umlaut_keyboard() -> ReplyKeyboardMarkup:
@@ -529,8 +557,8 @@ def send_welcome(bot, storage, chat_id, created: bool,
 
     Telegram allows one reply_markup per message, so the
     welcome carries the inline buttons (and the website link
-    preview above the text) and a short follow-up removes any
-    reply keyboard: idle navigation is the pinned card.
+    preview above the text) and a short follow-up carries
+    the 8 pinned home buttons, sent last.
     """
     try:
         level = (storage.get_user_level(chat_id) or "A1").upper()
@@ -564,10 +592,9 @@ def send_welcome(bot, storage, chat_id, created: bool,
         bot.send_message(chat_id, text)
     bot.send_message(
         chat_id,
-        "📌 La scheda progressi fissata in alto è la tua "
-        "home: da lì parti con lezioni, traduzione e "
-        "conversazione.",
-        reply_markup=remove_keyboard(),
+        "👇 Usa i pulsanti qui sotto per iniziare: "
+        "lezioni, traduzione, conversazione e altro.",
+        reply_markup=home_keyboard(level),
     )
     return True
 

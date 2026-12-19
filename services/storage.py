@@ -62,8 +62,8 @@ class PersonalWordsUnavailableError(RuntimeError):
 
 
 # Mode status values (users.status, lowercase in DB). Empty
-# string / "idle" means no mode: no reply keyboard, only the
-# pinned progress card. Exactly one mode at a time, stored in
+# string / "idle" means no mode: the 8 pinned home buttons
+# show below the input. Exactly one mode at a time, stored in
 # DB so either instance routes the next message the same way.
 CONVERSATION_STATUS = "CONVERSATION"
 TRADUZIONE_STATUS = "TRADUZIONE"

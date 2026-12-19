@@ -351,7 +351,7 @@ hidden translation. The last 7 messages are kept as history
 per user through the storage service so Gemini can stay in
 character.
 
-The mode ends on `stop` (idle, keyboard removed) or when the
+The mode ends on `stop` (idle, 8 home buttons restored) or when the
 automatic daily exercise is sent, which moves the chat to
 traduzione mode; a manual `traduzione` inside the mode is a
 conversation reply. History is cleared on exit, so each
@@ -557,10 +557,11 @@ breaks the exercise, conversation or correction flow.
   or `lezioni`. Each mode shows only its exit reply keyboard
   below the chat — ⏹ Chiudi conversazione / 💡 Aiuto,
   **Traduco dopo**, **Chiudi lezioni** respectively. Exiting
-  (or `/start`, or `stop`) returns to idle: empty status,
-  `ReplyKeyboardRemove`, and only the pinned progress card
-  remains as home. There is no home reply keyboard anymore;
-  legacy home labels stay recognised silently. Switching
+  (or `/start`, or `stop`) returns to idle: empty status
+  and the 8 pinned home buttons restored below the input
+  (Lezioni, actual level 🎓, Traduzione, Conversazione,
+  Contesto, Parola, Flashcards, Aiuto) -- the keyboard is
+  never removed. Legacy labels stay recognised silently. Switching
   modes cleans up the one left (conversation history cleared,
   lesson attempt abandoned); the `/parola` wizard and context
   search keep their own DB state and precedence. Hint

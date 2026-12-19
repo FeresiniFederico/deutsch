@@ -31,7 +31,7 @@ from services.telegram_ux import (
     keyboard_for,
     lezioni_keyboard,
     parse_start_payload,
-    remove_keyboard,
+    home_keyboard,
     react,
     send_chat_action,
     send_level_picker,
@@ -161,19 +161,20 @@ def _set_mode(storage, chat_id, target: str) -> None:
 
 
 def exit_to_idle(bot, storage, chat_id, text: str) -> None:
-    """Exit button: empty status, pinned card restored, keyboard gone.
+    """Exit button: empty status, 8 home buttons restored.
 
-    The card is ensured silently FIRST (edit + re-pin the
-    existing message; a fresh card only if it was deleted),
-    then ONE exit message carrying ReplyKeyboardRemove is
-    sent LAST. No fresh "progressi" message on exit
-    (Federico's PR #64 report), and no later message can
-    resurrect the reply keyboard.
+    The pinned card is ensured silently FIRST (edit + re-pin
+    the existing message; a fresh card only if it was
+    deleted -- no "progressi" message on exit), then ONE
+    exit message carrying the 8 pinned home buttons is sent
+    LAST. The keyboard is never removed: idle = home
+    buttons below the input.
     """
     _set_mode(storage, chat_id, "")
     restore_progress_card(bot, storage, chat_id)
     bot.send_message(
-        chat_id, text, reply_markup=remove_keyboard(),
+        chat_id, text,
+        reply_markup=home_keyboard(_user_level(storage, chat_id)),
     )
 
 
@@ -231,13 +232,12 @@ def enter_lezioni(bot, storage, chat_id) -> None:
     keyboard needs its own message first; it then stays pinned
     below while chapters/exercises run on inline buttons and
     typed answers. If lessons are unavailable, fall back to
-    idle with the keyboard removed again -- never stuck in a
+    idle with the 8 home buttons again -- never stuck in a
     mode with nothing to do.
     """
     _set_mode(storage, chat_id, LEZIONI_STATUS)
-    # Always (re)send the exit keyboard: if the client lost
-    # it (keyboard removed by an earlier idle message), the
-    # Chiudi lezioni button must appear again on entry.
+    # Always (re)send the exit keyboard on entry, replacing
+    # the home buttons while in lezioni mode.
     bot.send_message(
         chat_id,
         "📚 Modalità lezioni. Tocca Chiudi lezioni "
@@ -247,7 +247,7 @@ def enter_lezioni(bot, storage, chat_id) -> None:
     if not send_lesson_list(bot, storage, chat_id):
         exit_to_idle(
             bot, storage, chat_id,
-            "📌 Torni alla scheda progressi fissata in alto.",
+            "📚 Lezioni non disponibili ora.",
         )
 
 
@@ -308,6 +308,14 @@ def handle_level_change(bot, storage, chat_id, level, message_id=None):
             )
     if not edited:
         bot.send_message(chat_id, text, reply_markup=keyboard_for(storage, chat_id))
+    elif level != current:
+        # Edited confirmation carries no reply keyboard, so
+        # refresh it last: the home 🎓 button must show the
+        # new actual level (mode keyboard inside a mode).
+        bot.send_message(
+            chat_id, f"🎓 Livello: {level}",
+            reply_markup=keyboard_for(storage, chat_id),
+        )
     return True
 
 # Inputs recognised by on_text_message, as (input, description) pairs.
@@ -345,8 +353,8 @@ def format_supported_inputs() -> str:
         "invece, ogni messaggio è una risposta nella conversazione. "
         "Ogni modalità ha il suo pulsante di uscita sotto la "
         "tastiera (Traduco dopo, Chiudi lezioni, Chiudi "
-        "conversazione); fuori dalle modalità non c'è tastiera: "
-        "la home è la scheda progressi fissata in alto."
+        "conversazione); fuori dalle modalità ci sono gli 8 "
+        "pulsanti fissati in basso."
     )
     return "\n".join(lines)
 
@@ -355,7 +363,7 @@ def handle_help_command(bot: TeleBot, chat_id: int | str,
                         storage=None) -> None:
     """Handles '?' request: sends the list of supported inputs."""
     markup = (keyboard_for(storage, chat_id)
-              if storage is not None else remove_keyboard())
+              if storage is not None else home_keyboard())
     bot.send_message(
         chat_id, format_supported_inputs(),
         reply_markup=markup,
@@ -939,14 +947,14 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
 
         # /start: register a new chat_id as free (idempotent for
         # existing users), leave any mode in progress (idle:
-        # no reply keyboard, pinned card only), and welcome.
+        # 8 pinned home buttons), and welcome.
         if command_token == "/start":
             created = ensure_registered(message, chat_id)
             # /start escapes any personal-words wizard in progress.
             clear_personal_word_wizard(storage, chat_id)
             _set_mode(storage, chat_id, "")
             # Card first (silent edit+re-pin): welcome and its
-            # keyboard-removal follow-up stay the last markup.
+            # home-buttons follow-up stay the last markup.
             update_progress_card(bot, storage, chat_id)
             send_welcome(
                 bot, storage, chat_id, created, message=message,
@@ -966,7 +974,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 )
             # Deep-link payload (?start=website / lezioni_... / ref_... /
             # claim_...): route after the welcome so registration
-            # and the idle keyboard removal always happen first.
+            # and the idle home buttons always happen first.
             payload = parse_start_payload(text)
             if payload is not None:
                 if payload.kind == "website":
@@ -990,7 +998,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                         "🤝 Grazie per l'invito! Tocca 📚 Lezioni "
                         "per iniziare, o ✏️ Esercizio per il "
                         "primo esercizio.",
-                        reply_markup=remove_keyboard(),
+                        reply_markup=keyboard_for(storage, chat_id),
                     )
                 elif payload.kind == "claim":
                     # Recognised, never redeemed from a link
@@ -1003,22 +1011,22 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                         "disponibile: il tuo piano resta quello "
                         "attuale. Se hai pagato sul sito, "
                         "contattaci per completare l'attivazione.",
-                        reply_markup=remove_keyboard(),
+                        reply_markup=keyboard_for(storage, chat_id),
                     )
                 elif payload.kind == "invalid":
                     bot.send_message(
                         chat_id,
                         "⚠️ Il link che hai usato non è valido, "
-                        "ma sei comunque registrato: usa la "
-                        "scheda progressi fissata in alto.",
-                        reply_markup=remove_keyboard(),
+                        "ma sei comunque registrato: usa i "
+                        "pulsanti qui sotto.",
+                        reply_markup=keyboard_for(storage, chat_id),
                     )
                 else:
                     bot.send_message(
                         chat_id,
-                        "👋 Benvenuto! Usa la scheda fissata in alto "
+                        "👋 Benvenuto! Usa i pulsanti qui sotto "
                         "per iniziare.",
-                        reply_markup=remove_keyboard(),
+                        reply_markup=keyboard_for(storage, chat_id),
                     )
             return
 
@@ -1071,11 +1079,9 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             clear_personal_word_wizard(storage, chat_id)
             exit_to_idle(
                 bot, storage, chat_id,
-                "👌 Va bene, traduci dopo. La scheda progressi "
-                "fissata in alto è la tua home."
+                "👌 Va bene, traduci dopo."
                 if mode == TRADUZIONE_STATUS else
-                "👋 Lezioni chiuse. La scheda progressi "
-                "fissata in alto è la tua home.",
+                "👋 Lezioni chiuse.",
             )
             return
         if settings_command or text == "?" or command in (
@@ -1108,8 +1114,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if label_command is not None:
             command = label_command
 
-        # Mode exit buttons: empty status, keyboard removed,
-        # only the pinned progress card remains.
+        # Mode exit buttons: empty status, 8 home buttons restored.
         if command == "traduzione_new":
             # Discard current unsolved exercise, serve next
             # ready one (trigger replenishes the following).
@@ -1130,15 +1135,13 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             exit_to_idle(
                 bot, storage, chat_id,
                 "👌 Va bene, traduci dopo. L'esercizio resta "
-                "qui sopra quando vuoi riprenderlo; la scheda "
-                "progressi fissata in alto è la tua home.",
+                "qui sopra quando vuoi riprenderlo.",
             )
             return
         if command == "lezioni_exit":
             exit_to_idle(
                 bot, storage, chat_id,
-                "👋 Lezioni chiuse. La scheda progressi "
-                "fissata in alto è la tua home.",
+                "👋 Lezioni chiuse.",
             )
             return
 
@@ -1158,14 +1161,12 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             if mode == TRADUZIONE_STATUS:
                 exit_to_idle(
                     bot, storage, chat_id,
-                    "👌 Va bene, traduci dopo. La scheda "
-                    "progressi fissata in alto è la tua home.",
+                    "👌 Va bene, traduci dopo.",
                 )
             elif mode == LEZIONI_STATUS:
                 exit_to_idle(
                     bot, storage, chat_id,
-                    "👋 Lezioni chiuse. La scheda progressi "
-                    "fissata in alto è la tua home.",
+                    "👋 Lezioni chiuse.",
                 )
             else:
                 stop_conversation(bot, chat_id, storage)
