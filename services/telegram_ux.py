@@ -177,7 +177,7 @@ HOME_BUTTONS = (
     ("💬 Conversazione", "conversation"),
     ("✨ Parola", "word"),
     ("🃏 Flashcards", "flashcards"),
-    ("🔥 Streak", "streak"),
+    ("🎓 A1", "livello"),
     ("❓ Aiuto", "help"),
 )
 
@@ -190,6 +190,11 @@ CONVERSATION_BUTTONS = (
 # conversation only Stop/Hint are commands; every other label is
 # a conversation reply, exactly like the command words today.
 _LABEL_TO_COMMAND = {label: command for label, command in HOME_BUTTONS}
+# Actual-level button: every CEFR label opens the level picker.
+for _lvl in ("A1", "A2", "B1", "B2", "C1", "C2"):
+    _LABEL_TO_COMMAND[f"🎓 {_lvl}"] = "livello"
+# Old streak button still recognised silently after deploy.
+_LABEL_TO_COMMAND["🔥 Streak"] = "streak"
 _LABEL_TO_COMMAND["⏹ Chiudi conversazione"] = "stop"
 # Old label still recognised so a keyboard rendered before the
 # rename keeps working after deploy.
@@ -225,11 +230,30 @@ def _reply_keyboard(rows, placeholder: str) -> ReplyKeyboardMarkup:
     return markup
 
 
-def home_keyboard() -> ReplyKeyboardMarkup:
-    """Persistent home navigation, shown after /start and mornings."""
-    labels = [label for label, _command in HOME_BUTTONS]
+def home_keyboard(level: str | None = None) -> ReplyKeyboardMarkup:
+    """Persistent home navigation, shown after /start and mornings.
+
+    The level button displays the user's actual German level
+    (e.g. "🎓 A2") and opens the /livello picker when tapped.
+    """
+    lvl = (level or "A1").strip().upper()
+    if lvl not in ("A1", "A2", "B1", "B2", "C1", "C2"):
+        lvl = "A1"
+    labels = [
+        f"🎓 {lvl}" if command == "livello" else label
+        for label, command in HOME_BUTTONS
+    ]
     rows = [labels[i:i + 2] for i in range(0, len(labels), 2)]
     return _reply_keyboard(rows, "Scegli cosa fare, o scrivi la soluzione…")
+
+
+def home_keyboard_for(storage, chat_id) -> ReplyKeyboardMarkup:
+    """Home keyboard labelled with the user's stored level."""
+    try:
+        level = storage.get_user_level(chat_id)
+    except Exception:
+        level = None
+    return home_keyboard(level)
 
 
 def conversation_keyboard() -> ReplyKeyboardMarkup:
@@ -499,7 +523,7 @@ def send_welcome(bot, storage, chat_id, created: bool,
     bot.send_message(
         chat_id,
         "⌨️ Qui sotto trovi sempre i pulsanti principali.",
-        reply_markup=home_keyboard(),
+        reply_markup=home_keyboard(level),
     )
     return True
 

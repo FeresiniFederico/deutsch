@@ -205,7 +205,7 @@ class StorageService(ABC):
         """Stored pre-generated content for one user/day, or None.
 
         Dict keys: chat_id, date, exercise_text, pending_context
-        (Friday context update, applied at send time), word,
+        (legacy column, ignored), word,
         word_message, status ("ready" / "sent" / "failed"),
         error_message. Default: None.
         """

@@ -53,18 +53,13 @@ class TestBotModules(unittest.TestCase):
     def test_prompts_generation(self):
         """Verify prompt templates generation and marker inclusion."""
         context = "Vocabolario A2: il cane, il gatto"
-        standard_prompt = Prompts.daily_exercise(context=context, is_friday=False)
+        standard_prompt = Prompts.daily_exercise(context=context)
         # The daily prompt was rewritten (historical-inspiration version);
         # assert on its current stable wording, not the old phrase.
         self.assertIn("Write a short, coherent paragraph in Italian", standard_prompt)
         self.assertIn(context, standard_prompt)
-        self.assertNotIn(Prompts.MARKER_SUMMARY, standard_prompt)
-
-        friday_prompt = Prompts.daily_exercise(context=context, is_friday=True)
-        self.assertIn(Prompts.MARKER_SUMMARY, friday_prompt)
-        # The Friday expansion was rewritten too: it now asks for a
-        # context update after the marker instead of the old wording.
-        self.assertIn("Context Update Requirement", friday_prompt)
+        self.assertNotIn("ECCO IL RIASSUNTO", standard_prompt)
+        self.assertNotIn("Context Update", standard_prompt)
 
         audio_prompt = Prompts.audio_translation(context=context)
         self.assertIn("Translate the Italian text contained in the context above into German", audio_prompt)

@@ -32,8 +32,6 @@ from services.daily_pregen import iter_user_chunks
 from services.oracle_storage import OracleStorage
 
 TODAY = "2026-12-15"  # a Tuesday
-FRIDAY = datetime(2026, 12, 18, 4, 0)
-assert FRIDAY.weekday() == 4
 
 
 class FakePregenStorage:
@@ -493,11 +491,11 @@ class TestMorningSendAll(BotTestCase):
                    self.gemini.generate_content.call_args_list]
         self.assertTrue(all("Parola" in p or "parola" in p
                             for p in prompts))
-        # Slot cleared, following exercise queued, Friday
-        # pending context applied at send.
+        # Slot cleared, following exercise queued; legacy
+        # pending_context must NOT pollute personal context.
         self.assertNotIn(1, self.storage.next_rows)
         self.assertIn(("ensure_next", 1), self.events)
-        self.assertIn(
+        self.assertNotIn(
             ("update_context", 1, "NUOVE PAROLE"), self.events)
 
     def test_legacy_ready_row_transition(self):

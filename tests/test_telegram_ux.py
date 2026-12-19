@@ -89,6 +89,39 @@ class TestKeyboards(unittest.TestCase):
             self.assertEqual(ux.canonical_input(label), command)
         self.assertIsNone(ux.canonical_input("Ich bin müde."))
         self.assertEqual(ux.canonical_input("⏹ Stop"), "stop")
+        # Legacy streak button still works silently.
+        self.assertEqual(ux.canonical_input("🔥 Streak"), "streak")
+
+    def test_home_keyboard_shows_actual_level(self):
+        class FakeButton:
+            def __init__(self, text):
+                self.text = text
+
+        class FakeMarkup:
+            def __init__(self, **kwargs):
+                self.keyboard = []
+
+            def row(self, *buttons):
+                self.keyboard.append(
+                    [{"text": b.text} for b in buttons])
+
+            def to_json(self):
+                return json.dumps({"keyboard": self.keyboard})
+
+        def labels(markup):
+            return [b["text"] for row in
+                    json.loads(markup.to_json())["keyboard"]
+                    for b in row]
+
+        with patch.object(ux, "KeyboardButton", FakeButton), \
+                patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup):
+            for lvl in ("A1", "A2", "B1", "B2", "C1", "C2"):
+                self.assertIn(f"🎓 {lvl}", labels(ux.home_keyboard(lvl)))
+                self.assertNotIn("🔥 Streak", labels(ux.home_keyboard(lvl)))
+                self.assertEqual(
+                    ux.canonical_input(f"🎓 {lvl}"), "livello")
+            self.assertIn("🎓 A1", labels(ux.home_keyboard()))
+            self.assertIn("🎓 A1", labels(ux.home_keyboard("bogus")))
 
     def test_conversation_labels_only_stop_hint(self):
         self.assertEqual(

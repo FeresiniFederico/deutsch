@@ -7,8 +7,6 @@ Prompt templates used for Gemini LLM interactions.
 
 
 class Prompts:
-    MARKER_SUMMARY = "--- ECCO IL RIASSUNTO ---"
-
     @staticmethod
     def normalise_level(level: str | None) -> str:
         """CEFR level code (A1..C2), falling back to A1.
@@ -181,8 +179,8 @@ CRITICAL INSTRUCTIONS:
 """
 
     @staticmethod
-    def daily_exercise(context: str, is_friday: bool, level: str | None = None) -> str:
-        """Prompt to generate the daily German exercise. Friday includes summary expansion."""
+    def daily_exercise(context: str, level: str | None = None) -> str:
+        """Prompt to generate the daily German exercise."""
         today_without_year = date.today().strftime("%B %d")
         # Rotate historical periods daily so the model explores different centuries
         eras = [
@@ -219,25 +217,7 @@ German translation of verbs must be in the Infinitiv form, and adjectives and no
 - **Sentence Structure:** Use complex sentences with subordinate clauses and apply the grammar rules listed in the Learning Context.
 - **Output Rule (strict):** Reply with ONLY and EXCLUSIVELY the Italian text to translate (with the German equivalents in parentheses as specified above). No title, no header, no introduction, no greeting, no "Ecco l'esercizio", no explanation before or after, no markdown headings or code fences. The very first character of your reply must be the first character of the exercise text. Do NOT include the full German translation.
 """
-        if not is_friday:
-            return base_prompt
-
-        friday_extension = f"""
-*** Friday Expansion (New Material) ***
-On Friday only, the Output Rule above is extended: after the Italian text, add exactly the two items below (still no title, header or introduction anywhere).
-1. **Additional Sentences:** Provide 2 extra sentences in German for me to translate into Italian. These sentences must introduce new vocabulary and verbs, not yet present in the Learning Context.
-2. **Brief Explanations:** Right after each German sentence, add a concise explanation in Italian covering the new words and grammar rules introduced in that sentence.
-
-*** Context Update Requirement ***
-At the very end of your response, output the exact marker:
-{Prompts.MARKER_SUMMARY}
-
-Immediately after this marker, output the **complete updated Learning Context** to be saved for future exercises:
-- Start by copying the exact Learning Context between the CONTEXT START/END markers word-for-word (not the teacher sentence above it).
-- Append the newly introduced vocabulary and verbs from today's exercise to it.
-- Do NOT rewrite, summarize, or omit anything from the original Learning Context—only append the new additions so nothing learned so far is lost.
-"""
-        return f"{base_prompt.strip()}\n\n{friday_extension.strip()}"
+        return base_prompt
 
     @staticmethod
     def exercise_correction(exercise_context: str, student_answer: str, level: str | None = None) -> str:

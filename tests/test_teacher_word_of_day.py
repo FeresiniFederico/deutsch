@@ -53,8 +53,7 @@ class TestTeacherSentence(unittest.TestCase):
 
     def test_all_context_prompts_carry_teacher_framing(self):
         prompts = [
-            Prompts.daily_exercise("der Hund = il cane", False, level="B1"),
-            Prompts.daily_exercise("der Hund = il cane", True, level="B1"),
+            Prompts.daily_exercise("der Hund = il cane", level="B1"),
             Prompts.text_msg("der Hund = il cane", level="B1"),
             Prompts.audio_translation("Il cane", level="B1"),
             Prompts.exercise_correction("Frase", "Antwort", level="B1"),
@@ -69,11 +68,8 @@ class TestTeacherSentence(unittest.TestCase):
             self.assertNotIn("livello A2", prompt)
 
     def test_daily_prompt_teacher_sentence_outside_context_markers(self):
-        # Friday context update copies between markers only, so
-        # the teacher sentence must not be inside them (it would
-        # otherwise be saved into the personal word list).
         prompt = Prompts.daily_exercise(
-            "der Hund = il cane", True, level="A2",
+            "der Hund = il cane", level="A2",
         )
         between = prompt.split("** CONTEXT START**")[1].split(
             "** CONTEXT END **")[0]

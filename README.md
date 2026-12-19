@@ -58,8 +58,8 @@ string** — there is no row per word:
   `TBD:` placeholder, the bot logs a warning and falls back to
   a short built-in default word list for that level, so
   `get_context` never returns empty and `traduzione` never fails
-  silently. The Friday summary update appends to the user's
-  personal blob, never to the shared level list.
+  silently. The personal blob is only changed by the user
+  (e.g. `/parola`); exercises never append to it.
 - The legacy `user_words` table (one row per word) is
   **deprecated**: it is retained in the schema for a possible
   future per-word mastery feature, but the code neither reads
@@ -281,8 +281,8 @@ one row per user):
   check (`SELECT * FROM sent_daily WHERE failed_count >= 30`).
   Send order per user: word of the day (shared midnight
   pool), then the stored ready exercise, then post-send
-  steps (current-exercise storage, Friday `pending_context`,
-  conversation exit, streak). A ready
+  steps (current-exercise storage, conversation exit,
+  streak). A ready
   `daily_pregenerated` row from the old 04:00 job is still
   honoured once as a transition fallback.
 - **Manual `traduzione`** consumes the stored ready exercise
@@ -552,7 +552,7 @@ breaks the exercise, conversation or correction flow.
   on every call.
 - **Reply keyboards**: a persistent home keyboard
   (📚 Lezioni · ✏️ Esercizio · 🎧 Audio · 💬 Conversazione ·
-  ✨ Parola · 🃏 Flashcards · 🔥 Streak · ❓ Aiuto) after
+  ✨ Parola · 🃏 Flashcards · 🎓 <livello attuale> · ❓ Aiuto) after
   `/start`, help, the morning/`traduzione` exercise and the end of
   a conversation, so nobody has to remember command words.
   During a conversation the home keyboard is replaced by

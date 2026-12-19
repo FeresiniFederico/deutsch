@@ -24,6 +24,7 @@ from services.telegram_ux import (
     PROGRESS_CALLBACK_PREFIX,
     canonical_input,
     home_keyboard,
+    home_keyboard_for,
     parse_start_payload,
     react,
     send_chat_action,
@@ -143,7 +144,7 @@ def handle_level_change(bot, storage, chat_id, level, message_id=None):
                 "sending fresh.", chat_id, e,
             )
     if not edited:
-        bot.send_message(chat_id, text, reply_markup=home_keyboard())
+        bot.send_message(chat_id, text, reply_markup=home_keyboard_for(storage, chat_id))
     update_progress_card(bot, storage, chat_id)
     return True
 
@@ -185,11 +186,14 @@ def format_supported_inputs() -> str:
     return "\n".join(lines)
 
 
-def handle_help_command(bot: TeleBot, chat_id: int | str) -> None:
+def handle_help_command(bot: TeleBot, chat_id: int | str,
+                        storage=None) -> None:
     """Handles '?' request: sends the list of supported inputs."""
+    markup = (home_keyboard_for(storage, chat_id)
+              if storage is not None else home_keyboard())
     bot.send_message(
         chat_id, format_supported_inputs(),
-        reply_markup=home_keyboard(),
+        reply_markup=markup,
     )
 
 
@@ -805,7 +809,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                         chat_id,
                         "🎉 Benvenuto dal sito! Ecco il tuo "
                         "primo esercizio:",
-                        reply_markup=home_keyboard(),
+                        reply_markup=home_keyboard_for(storage, chat_id),
                     )
                     threading.Thread(
                         target=trigger_morning_task_fn,
@@ -819,7 +823,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                         "🤝 Grazie per l'invito! Tocca 📚 Lezioni "
                         "per iniziare, o ✏️ Esercizio per il "
                         "primo esercizio.",
-                        reply_markup=home_keyboard(),
+                        reply_markup=home_keyboard_for(storage, chat_id),
                     )
                 elif payload.kind == "claim":
                     # Recognised, never redeemed from a link
@@ -832,7 +836,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                         "disponibile: il tuo piano resta quello "
                         "attuale. Se hai pagato sul sito, "
                         "contattaci per completare l'attivazione.",
-                        reply_markup=home_keyboard(),
+                        reply_markup=home_keyboard_for(storage, chat_id),
                     )
                 elif payload.kind == "invalid":
                     bot.send_message(
@@ -840,14 +844,14 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                         "⚠️ Il link che hai usato non è valido, "
                         "ma sei comunque registrato: usa i "
                         "pulsanti qui sotto per iniziare.",
-                        reply_markup=home_keyboard(),
+                        reply_markup=home_keyboard_for(storage, chat_id),
                     )
                 else:
                     bot.send_message(
                         chat_id,
                         "👋 Benvenuto! Usa i pulsanti qui sotto "
                         "per iniziare.",
-                        reply_markup=home_keyboard(),
+                        reply_markup=home_keyboard_for(storage, chat_id),
                     )
             return
 
@@ -950,7 +954,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if text == "?" or command in ("/help", "help"):
             bot.reply_to(
                 message, format_supported_inputs(),
-                reply_markup=home_keyboard(),
+                reply_markup=home_keyboard_for(storage, chat_id),
             )
             return
 
@@ -1198,7 +1202,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             bot.send_message(
                 chat_id,
                 "🔄 Avvio un nuovo esercizio...",
-                reply_markup=home_keyboard(),
+                reply_markup=home_keyboard_for(storage, chat_id),
             )
             threading.Thread(
                 target=trigger_morning_task_fn,
