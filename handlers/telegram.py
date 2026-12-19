@@ -1041,9 +1041,10 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # commands: "conversation" (re)starts it, "stop" ends it,
         # and any other message — including words that are commands
         # outside the mode, like "traduzione" — is a reply in the
-        # conversation. The daily exercise also ends the mode
-        # (see bot.run_morning_task, which moves the chat to
-        # traduzione mode). Reply-keyboard labels follow the
+        # conversation. The morning exercise does not end the
+        # mode either: it arrives with a Comincia traduzione
+        # inline button (ux:traduzione callback). Reply-keyboard
+        # labels follow the
         # same rule: inside a conversation only Stop/Hint are
         # commands, other labels are conversation replies.
         mode = _mode(storage, chat_id)

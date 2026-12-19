@@ -281,8 +281,14 @@ one row per user):
   check (`SELECT * FROM sent_daily WHERE failed_count >= 30`).
   Send order per user: word of the day (shared midnight
   pool), then the stored ready exercise, then post-send
-  steps (current-exercise storage, conversation exit,
-  streak). A ready
+  steps (current-exercise storage, streak). Mode status
+  decides the landing view: already in `traduzione` the
+  workflow is unchanged; idle becomes `traduzione` (same
+  view as tapping the Traduzione button); in any other
+  mode (`lezioni`/`conversation`) the status is left
+  untouched and the exercise is followed by an inline
+  **Comincia traduzione** button that switches exactly
+  like the Traduzione button (resending the exercise). A ready
   `daily_pregenerated` row from the old 04:00 job is still
   honoured once as a transition fallback.
 - **Manual `traduzione`** consumes the stored ready exercise
@@ -351,11 +357,12 @@ hidden translation. The last 7 messages are kept as history
 per user through the storage service so Gemini can stay in
 character.
 
-The mode ends on `stop` (idle, 8 home buttons restored) or when the
-automatic daily exercise is sent, which moves the chat to
-traduzione mode; a manual `traduzione` inside the mode is a
-conversation reply. History is cleared on exit, so each
-conversation starts clean.
+The mode ends on `stop` (idle, 8 home buttons restored).
+The automatic morning exercise does not end it: it arrives
+with an inline **Comincia traduzione** button, and only
+tapping it (or exiting) leaves the mode; a manual
+`traduzione` inside the mode is a conversation reply.
+History is cleared on exit, so each conversation starts clean.
 
 The storage interface is chat_id-aware
 (`get/set_conversation_status`, `get/set_conversation_history`)

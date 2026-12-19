@@ -178,6 +178,28 @@ class TestKeyboards(unittest.TestCase):
                 ["⏹ Chiudi conversazione", "💡 Aiuto"])
 
 
+    def test_comincia_traduzione_markup_callback(self):
+        class FakeButton:
+            def __init__(self, text, callback_data=None):
+                self.text = text
+                self.callback_data = callback_data
+
+        class FakeMarkup:
+            def __init__(self):
+                self.rows = []
+
+            def row(self, *buttons):
+                self.rows.append(list(buttons))
+
+        with patch.object(ux, "InlineKeyboardButton", FakeButton), \
+                patch.object(ux, "InlineKeyboardMarkup", FakeMarkup):
+            markup = ux.comincia_traduzione_markup()
+        self.assertEqual(len(markup.rows), 1)
+        self.assertIn("Comincia traduzione", markup.rows[0][0].text)
+        self.assertEqual(
+            markup.rows[0][0].callback_data, "ux:traduzione")
+
+
 class TestWelcome(unittest.TestCase):
     def _storage(self, level="A2", streak=5):
         storage = MagicMock()

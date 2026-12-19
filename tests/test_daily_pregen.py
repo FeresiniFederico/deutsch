@@ -379,6 +379,10 @@ class BotFakeStorage(FakePregenStorage):
         self.get_pregenerated_error = None
         self.save_pregenerated_error = None
         self.get_pregenerated_calls = 0
+        self.statuses = {}
+        self.current_exercise = {}
+        self.abandoned_lessons = []
+        self.conversation_history = {}
 
     def get_context(self, chat_id=None):
         return self.contexts.get(
@@ -396,6 +400,23 @@ class BotFakeStorage(FakePregenStorage):
 
     def update_exercise(self, text, chat_id=None):
         self.events.append(("update_exercise", chat_id, text))
+        self.current_exercise[chat_id] = text
+
+    def get_exercise(self, chat_id=None):
+        return self.current_exercise.get(chat_id, "")
+
+    def get_user_status(self, chat_id):
+        return self.statuses.get(chat_id, "")
+
+    def set_user_status(self, chat_id, status):
+        self.events.append(("set_status", chat_id, status))
+        self.statuses[chat_id] = status
+
+    def abandon_lesson_sessions(self, chat_id):
+        self.abandoned_lessons.append(chat_id)
+
+    def set_conversation_history(self, chat_id, history):
+        self.conversation_history[chat_id] = list(history)
 
     def update_context(self, text, chat_id=None):
         self.events.append(("update_context", chat_id, text))
@@ -438,9 +459,11 @@ class BotTestCase(unittest.TestCase):
         self.bot_module = bot_module
         self.events = []
         self.fake_bot = MagicMock()
-        self.fake_bot.send_message.side_effect = (
-            lambda chat_id, text, **kw: self.events.append(
-                ("send", chat_id, text)))
+        self.markups = []
+        def _send(chat_id, text, **kw):
+            self.events.append(("send", chat_id, text))
+            self.markups.append(kw.get("reply_markup"))
+        self.fake_bot.send_message.side_effect = _send
         self.storage = BotFakeStorage(events=self.events)
         self.gemini = gemini_fake()
         self._patches = [
@@ -448,10 +471,6 @@ class BotTestCase(unittest.TestCase):
             patch.object(bot_module, "storage_service", self.storage),
             patch.object(bot_module, "gemini_service", self.gemini),
             patch.object(bot_module, "access_service", MagicMock()),
-            patch.object(
-                bot_module, "exit_conversation_for_daily_exercise",
-                side_effect=lambda storage, chat_id: self.events.append(
-                    ("exit_conversation", chat_id))),
             patch.object(
                 bot_module, "ensure_next_exercise_async",
                 side_effect=lambda chat_id: self.events.append(

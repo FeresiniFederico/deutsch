@@ -324,6 +324,7 @@ class TestMorningTaskOrder(unittest.TestCase):
         storage.get_last_word_of_day.return_value = None
         storage.get_next_exercise.return_value = None
         storage.get_pregenerated.return_value = None
+        storage.get_user_status.return_value = ""
         gemini = MagicMock()
         gemini.generate_content.side_effect = (
             lambda prompt: (
@@ -338,9 +339,6 @@ class TestMorningTaskOrder(unittest.TestCase):
                 patch.object(bot_module, "storage_service", storage), \
                 patch.object(bot_module, "gemini_service", gemini), \
                 patch.object(bot_module, "access_service", MagicMock()), \
-                patch.object(
-                    bot_module, "exit_conversation_for_daily_exercise",
-                ), \
                 patch.object(bot_module, "save_last_run_date"), \
                 patch.object(bot_module, "ensure_next_exercise_async"):
             bot_module.run_morning_task(chat_id=123, is_auto=is_auto)

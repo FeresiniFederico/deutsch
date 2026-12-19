@@ -19,9 +19,10 @@ Flow:
   hidden translation.
 - ``stop`` ends the mode: status back to idle and the 8
   pinned home buttons are restored below the input.
-  The automatic daily exercise also ends it when sent (see
-  bot.run_morning_task), moving the chat to traduzione mode;
-  a manual ``traduzione`` run inside the mode is a reply.
+  The automatic morning exercise does NOT end it: it arrives
+  with an inline "Comincia traduzione" button and only that
+  tap (or exiting) leaves the mode. A manual ``traduzione``
+  run inside the mode is a reply.
 - Only the last 7 messages are kept in the stored history
   (enforced by the storage implementations).
 
@@ -347,24 +348,3 @@ def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
     return True
 
 
-def exit_conversation_for_daily_exercise(storage: StorageService, chat_id) -> bool:
-    """Leaves conversation mode because the daily exercise was sent.
-
-    Called by the automatic morning task after the exercise is
-    sent; a manual "traduzione" run must not call this. Returns True
-    when the chat was in conversation mode.
-    """
-    try:
-        if storage.get_conversation_status(chat_id) != CONVERSATION_STATUS:
-            return False
-        storage.set_conversation_status(chat_id, "")
-        storage.set_conversation_history(chat_id, [])
-        logger.info(
-            "Conversation mode ended for chat %s: daily exercise sent.", chat_id
-        )
-        return True
-    except Exception as e:
-        logger.error(
-            "Failed to exit conversation mode for chat %s: %s", chat_id, e
-        )
-        return False
