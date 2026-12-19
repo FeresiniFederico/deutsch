@@ -479,3 +479,37 @@ class TestStatusRoutingMatrix(unittest.TestCase):
         self._run(storage, "/traduzione")
         self.assertEqual(storage.status, TRADUZIONE_STATUS)
         self.assertGreaterEqual(storage.abandoned, 1)
+
+
+class TestTraduzioneEntryThenAnswer(unittest.TestCase):
+    """Entry must persist status so the typed answer corrects.
+
+    Regression: ck_user_status only allowed idle/conversation,
+    so the traduzione write failed in Oracle, status stayed
+    idle, and the answer got the practice prompt.
+    """
+
+    def test_home_button_entry_then_typed_answer_corrects(self):
+        storage = FakeStorage(status="")
+        storage.exercise = "Traduci: vado a casa."
+        bot, captured, _ = _handlers(storage)
+        with patch("handlers.telegram.threading.Thread") as thread, \
+                patch("handlers.telegram.handle_student_solution") as solve:
+            thread.side_effect = lambda target, args, daemon: MagicMock(
+                start=lambda: target(*args))
+            captured["message"](_message("✏️ Traduzione"))
+            self.assertEqual(storage.status, TRADUZIONE_STATUS)
+            captured["message"](_message("Ich gehe nach Hause"))
+        solve.assert_called_once()
+        sent = [c.args[1] for c in bot.send_message.call_args_list
+                if len(c.args) > 1]
+        self.assertFalse(any("Facciamo" in s for s in sent))
+
+    def test_migration_0020_allows_all_mode_statuses(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "db", "migrations", "0020_mode_statuses.sql")
+        with open(path) as fh:
+            sql = fh.read().lower()
+        for value in ("idle", "conversation", "traduzione", "lezioni"):
+            self.assertIn(f"''{value}''", sql)
