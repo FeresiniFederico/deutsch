@@ -67,18 +67,9 @@ class EmptyLearningContextError(ValueError):
 
 @dataclass
 class DailyContent:
-    """One user's daily word + exercise, generated or stored.
-
-    ``pending_context`` is the Friday summary update split off
-    the Gemini reply; it is applied to the user's personal
-    word list at send time, not at generation time, so a
-    pre-generated Friday exercise does not change the context
-    hours before the user sees it (and a row that is never
-    sent never changes it at all).
-    """
+    """One user's daily word + exercise, generated or stored."""
 
     exercise_text: str
-    pending_context: str | None = None
     word: str | None = None
     word_message: str | None = None
     level: str | None = None
@@ -88,7 +79,6 @@ def generate_daily_content(
     chat_id,
     *,
     today_str: str,
-    is_friday: bool,
     include_word: bool,
 ) -> DailyContent:
     """Generates one user's daily exercise (+ word of the day).
@@ -123,7 +113,7 @@ def generate_daily_content(
         level = None
 
     prompt = Prompts.daily_exercise(
-        context=context_text, is_friday=is_friday, level=level,
+        context=context_text, level=level,
     )
     gemini_reply = gemini_service.generate_content(prompt)
     if not gemini_reply or not str(gemini_reply).strip():
@@ -131,17 +121,11 @@ def generate_daily_content(
             f"Gemini returned an empty exercise for chat {chat_id}"
         )
 
-    # Friday summary marker: split the exercise from the
-    # context update; the update travels as pending_context
-    # and is applied at send time (see DailyContent).
-    pending_context = None
     exercise_text = str(gemini_reply).strip()
-    if Prompts.MARKER_SUMMARY in exercise_text:
-        exercise_text, _, summary = exercise_text.partition(
-            Prompts.MARKER_SUMMARY,
-        )
-        exercise_text = exercise_text.strip()
-        pending_context = summary.strip() or None
+    # Legacy Friday marker, if a model emits it anyway: never
+    # show or store anything after it.
+    exercise_text = exercise_text.partition(
+        "--- ECCO IL RIASSUNTO ---")[0].strip()
     # Only the text to translate, no headers/introduction
     # (prompt rule + deterministic stripper safety net).
     exercise_text = clean_exercise_text(exercise_text)
@@ -164,7 +148,6 @@ def generate_daily_content(
 
     return DailyContent(
         exercise_text=exercise_text,
-        pending_context=pending_context,
         word=word,
         word_message=word_message,
         level=level,
@@ -241,12 +224,10 @@ def _generate_and_store_next(chat_id) -> None:
         content = generate_daily_content(
             chat_id,
             today_str=now.strftime("%Y-%m-%d"),
-            is_friday=(now.weekday() == 4),
             include_word=False,
         )
         storage_service.save_next_exercise(
             chat_id, content.exercise_text,
-            pending_context=content.pending_context,
         )
         logger.info("Next exercise ready in DB for chat %s.", chat_id)
     except Exception as e:
@@ -295,6 +276,10 @@ def _ready_stored_content(chat_id, today_str: str):
     to None so the caller generates on demand.
     """
     try:
+        level = storage_service.get_user_level(chat_id)
+    except Exception:
+        level = None
+    try:
         row = storage_service.get_next_exercise(chat_id)
     except Exception as e:
         logger.warning(
@@ -307,7 +292,7 @@ def _ready_stored_content(chat_id, today_str: str):
             and str(row.get("exercise_text") or "").strip():
         return DailyContent(
             exercise_text=str(row["exercise_text"]).strip(),
-            pending_context=row.get("pending_context"),
+            level=level,
         ), "next"
     try:
         row = storage_service.get_pregenerated(chat_id, today_str)
@@ -317,9 +302,9 @@ def _ready_stored_content(chat_id, today_str: str):
             and str(row.get("exercise_text") or "").strip():
         return DailyContent(
             exercise_text=str(row["exercise_text"]).strip(),
-            pending_context=row.get("pending_context"),
             word=row.get("word"),
             word_message=row.get("word_message"),
+            level=level,
         ), "legacy"
     return None, None
 
@@ -352,9 +337,8 @@ def send_daily_content(
     established morning order). A word failure is logged and
     never blocks the exercise. Raises only when the exercise
     itself cannot be sent; everything after a successful
-    exercise send (storing the current exercise, applying the
-    Friday pending context, leaving conversation mode,
-    streak/last-run) is best-effort with
+    exercise send (storing the current exercise, leaving
+    conversation mode, streak/last-run) is best-effort with
     logging, so a storage hiccup after delivery cannot cause
     a duplicate exercise on retry.
     """
@@ -401,23 +385,6 @@ def send_daily_content(
             chat_id, e,
         )
 
-    if content.pending_context:
-        # Friday context update, applied now that the exercise
-        # is actually in front of the user. Oracle: appends to
-        # the user's personal word-list blob.
-        try:
-            storage_service.update_context(
-                content.pending_context, chat_id,
-            )
-            logger.info(
-                "New learning context saved for chat %s.", chat_id,
-            )
-        except Exception as e:
-            logger.error(
-                "Could not apply Friday context update for chat "
-                "%s: %s", chat_id, e,
-            )
-
     if is_auto:
         # Sending the automatic daily exercise ends any
         # conversation in progress (a manual "traduzione" run does
@@ -442,7 +409,7 @@ def send_daily_content(
             chat_id,
             "✍️ Rispondi con la tua soluzione e te la correggo, "
             "oppure scegli cosa fare:",
-            reply_markup=home_keyboard(),
+            reply_markup=home_keyboard(content.level),
         )
     except Exception as e:
         logger.warning(
@@ -479,7 +446,7 @@ def _is_telegram_403(error) -> bool:
 
 
 def _send_one_morning_user(
-    chat_id, today_str: str, is_friday: bool, catch_up: bool,
+    chat_id, today_str: str, catch_up: bool,
     notify_failure: bool = True,
 ) -> str:
     """Morning send for one user; returns the outcome name.
@@ -523,7 +490,6 @@ def _send_one_morning_user(
             content = generate_daily_content(
                 chat_id,
                 today_str=today_str,
-                is_friday=is_friday,
                 include_word=True,
             )
             generated_on_the_fly = True
@@ -619,7 +585,6 @@ def run_sent_daily_sweeper(
     if now.tzinfo is None:
         now = now.replace(tzinfo=settings.timezone)
     today_str = now.strftime("%Y-%m-%d")
-    is_friday = now.weekday() == 4
     anchor = now.replace(
         hour=settings.morning_time[0],
         minute=settings.morning_time[1],
@@ -674,7 +639,7 @@ def run_sent_daily_sweeper(
         # Notify only on the first failure of a streak: retries
         # every 30 min must not spam the user.
         outcome = _send_one_morning_user(
-            chat_id, today_str, is_friday, catch_up=False,
+            chat_id, today_str, catch_up=False,
             notify_failure=(claim.get("failed_count", 0) == 0),
         )
         if outcome in ("sent_pregenerated", "sent_fallback",
@@ -753,7 +718,6 @@ def _run_traduzione(chat_id) -> None:
             content = generate_daily_content(
                 chat_id,
                 today_str=today_str,
-                is_friday=False,
                 include_word=False,
             )
         except EmptyLearningContextError:
@@ -811,7 +775,7 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True):
         now = datetime.now(settings.timezone)
         _send_one_morning_user(
             chat_id, now.strftime("%Y-%m-%d"),
-            is_friday=(now.weekday() == 4), catch_up=False,
+            catch_up=False,
         )
         return None
     _run_traduzione(chat_id)

@@ -1981,9 +1981,8 @@ class OracleStorage(StorageService):
     def update_context(self, text: str, chat_id=None) -> None:
         """Appends ``text`` to the user's personal word-list blob.
 
-        The Friday summary update is per user, so it extends
-        ``users.personal_context`` (a single string), never the
-        common level word list shared by everyone at that level.
+        Extends ``users.personal_context`` (a single string),
+        never the common level word list.
         """
         cid = self._require_chat_id(chat_id)
         self.ensure_user(cid)

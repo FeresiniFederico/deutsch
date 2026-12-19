@@ -227,8 +227,8 @@ class TestTraduzioneButtonAndLesson(unittest.TestCase):
 
 class TestExerciseOnlyText(unittest.TestCase):
     def test_prompt_strict_output_rule(self):
-        for friday in (False, True):
-            prompt = Prompts.daily_exercise("ctx", friday, level="A2")
+        prompt = Prompts.daily_exercise("ctx", level="A2")
+        if True:
             self.assertIn("ONLY and EXCLUSIVELY", prompt)
             self.assertIn("No title, no header, no introduction",
                           prompt)

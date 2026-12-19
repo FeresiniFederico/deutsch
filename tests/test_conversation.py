@@ -162,7 +162,7 @@ class TestConversationKeyboardPinned(unittest.TestCase):
 
     @patch("handlers.conversation.create_audio_buffer", return_value=MagicMock())
     @patch("handlers.conversation.conversation_keyboard", return_value="CONV_KB")
-    @patch("handlers.conversation.home_keyboard", return_value="HOME_KB")
+    @patch("handlers.conversation.home_keyboard_for", return_value="HOME_KB")
     def test_keyboard_swaps_in_and_out(self, _home, _conv, _tts):
         bot, storage = MagicMock(), FakeStorage()
         start_conversation(bot, 123, storage, gemini_returning(START_JSON))
