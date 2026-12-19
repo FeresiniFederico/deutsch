@@ -159,9 +159,23 @@ def _set_mode(storage, chat_id, target: str) -> None:
             setter = storage.set_conversation_status
         setter(chat_id, target)
     except Exception as e:
-        logger.warning(
+        # Critical, never silent: a failed mode write (e.g.
+        # ck_user_status rejecting traduzione/lezioni before
+        # migration 0020) leaves the user idle, so their next
+        # typed answer gets the practice prompt instead of a
+        # correction.
+        logger.critical(
             "Could not set mode %r for chat %s: %s",
             target, chat_id, e,
+        )
+        return
+    # Read back: the stored status must match the target, or
+    # routing of the next message will not match the view
+    # the user was just shown.
+    if _mode(storage, chat_id) != target:
+        logger.critical(
+            "Mode write for chat %s did not stick: wanted %r, "
+            "stored %r", chat_id, target, _mode(storage, chat_id),
         )
 
 
