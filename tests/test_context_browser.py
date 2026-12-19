@@ -101,14 +101,16 @@ class RenderTest(unittest.TestCase):
         self.assertIn("Il tuo contesto · A2", text)
         self.assertIn("41 parole livello · 2 personali", text)
         self.assertNotIn("blockquote", text)
-        self.assertIn("<pre>", text)
-        self.assertIn("Tedesco", text)
+        self.assertNotIn("<pre>", text)
+        self.assertIn("<b>Tedesco — Italiano</b>", text)
+        self.assertIn("<b>Wort0</b> — parola0", text)
         self.assertIn("Wort0", text)
         self.assertIn("parola0", text)
         labels = [t for t, _ in buttons(self.data, "level", 0, 3)]
         self.assertIn("✅ Livello A2", labels)
         self.assertIn("Personali", labels)
         self.assertIn("🔍 Cerca una parola", labels)
+        self.assertIn("✏️ Modifica", labels)
 
     def test_pagination_pages_and_raw_last(self):
         pages = -(-43 // PAGE_SIZE)
@@ -136,7 +138,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn("a &amp; b", text)
 
 
-    def test_table_alignment_wrap_truncate(self):
+    def test_rows_normal_size_no_truncation(self):
         data = dict(self.data)
         data["level_entries"] = [
             {"german": "der Apfel", "italian": "la mela"},
@@ -145,14 +147,12 @@ class RenderTest(unittest.TestCase):
         ]
         data["level_raw"] = []
         text, _ = render_context(data, "level", 0)
-        table = text.split("<pre>")[1].split("</pre>")[0]
-        rows = table.splitlines()
-        self.assertTrue(all(len(r) <= 42 for r in rows))
-        pipes = [r.index("|") for r in rows if "|" in r]
-        self.assertEqual(1, len(set(pipes)))  # aligned column
-        self.assertIn("…", table)  # long German truncated
-        self.assertIn("insieme", table)  # Italian wrapped, not lost
-
+        self.assertNotIn("<pre>", text)
+        self.assertIn("<b>der Apfel</b> — la mela", text)
+        # Long entries shown in full, wrapping naturally.
+        self.assertIn("essen - aß - gegessen und getrunken", text)
+        self.assertIn("mangiare molto lentamente insieme", text)
+        self.assertNotIn("…", text)
 
 class FlowTest(unittest.TestCase):
     def setUp(self):
@@ -164,6 +164,13 @@ class FlowTest(unittest.TestCase):
         kwargs = self.bot.send_message.call_args.kwargs
         self.assertEqual("HTML", kwargs["parse_mode"])
         self.assertIsNotNone(kwargs["reply_markup"])
+
+    def test_modifica_button_opens_edit_search(self):
+        handle_context_callback(
+            self.bot, make_call("ctx:modifica"), self.storage)
+        self.assertEqual("edit_search", self.storage.wizard["step"])
+        text = self.bot.send_message.call_args.args[1]
+        self.assertIn("Quale parola vuoi modificare?", text)
 
     def test_pagination_callback_edits(self):
         handle_context_callback(self.bot, make_call("ctx:level:1"), self.storage)

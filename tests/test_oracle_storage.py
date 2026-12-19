@@ -477,7 +477,8 @@ class TestWordListContext(unittest.TestCase):
         _chat, text = bot.sent[0]
         self.assertIn("Il tuo contesto · A2", text)
         self.assertIn("250 personali", text)
-        self.assertIn("<pre>", text)
+        self.assertNotIn("<pre>", text)
+        self.assertIn("<b>der Bahnhof</b> — la stazione", text)
         self.assertNotIn("blockquote", text)
         self.assertNotIn("Wort249", text)
 

@@ -516,6 +516,19 @@ def start_personal_words(bot, storage, chat_id) -> bool:
     return True
 
 
+def start_personal_word_edit(bot, storage, chat_id) -> bool:
+    """Opens edit search directly (e.g. Modifica in /context)."""
+    try:
+        _set_state(storage, chat_id, "edit_search", {})
+    except Exception as e:
+        logger.warning("Personal-word edit start failed for %s: %s", chat_id, e)
+        bot.send_message(chat_id, UNAVAILABLE_TEXT)
+        return False
+    text, rows = _prompt_screen("edit_search", {})
+    _send(bot, chat_id, text, rows)
+    return True
+
+
 def _empty_list_screen(bot, storage, chat_id, message_id=None):
     _set_state(storage, chat_id, "menu", {})
     _send(
