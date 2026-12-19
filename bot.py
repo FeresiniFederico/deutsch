@@ -412,9 +412,11 @@ def send_daily_content(
             chat_id, e,
         )
 
-    # Traduzione-mode keyboard: only "Traduco dopo". The
-    # pinned progress card is refreshed too. Best-effort: the
-    # exercise is already delivered.
+    # Pinned card refreshed BEFORE the keyboard prompt, so
+    # the traduzione keyboard is the last markup sent and
+    # stays visible below the input. Best-effort throughout:
+    # the exercise is already delivered.
+    update_progress_card(bot, storage_service, chat_id)
     try:
         bot.send_message(
             chat_id,
@@ -427,7 +429,6 @@ def send_daily_content(
             "Traduzione keyboard send failed for chat %s: %s",
             chat_id, e,
         )
-    update_progress_card(bot, storage_service, chat_id)
 
 
 def _notify_empty_context(chat_id) -> None:

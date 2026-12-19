@@ -13,8 +13,8 @@ Covered:
   and the commands menu button. Scopes only control what the
   menu shows; authorization stays in the handlers (DB role).
 - Reply keyboards exist only inside a mode: conversation
-  (Chiudi conversazione / Aiuto), traduzione (only
-  "Traduco dopo", the exit) and lezioni (only "Chiudi
+  (Chiudi conversazione / Aiuto), traduzione
+  ("Nuovo esercizio" / "Traduco dopo") and lezioni (only "Chiudi
   lezioni"). Idle has no reply keyboard at all
   (``ReplyKeyboardRemove``): navigation is the pinned
   progress card's inline buttons plus the command menu.
@@ -742,15 +742,39 @@ def send_progress_status(bot, storage, chat_id) -> bool:
         return False
 
 
-def update_progress_card(bot, storage, chat_id) -> bool:
-    """Creates or edits-in-place the pinned progress card.
+def _pin_progress_card(bot, chat_id, message_id) -> bool:
+    """Pin (or re-pin) an existing card message, silently.
 
-    Oracle: the message id persists in
-    ``users.pinned_progress_message_id`` (migration 0009) and the
-    card is pinned. Without a persistent id the
-    card is sent unpinned and edited via the in-process cache.
-    A card the user deleted (edit fails) is recreated. Every
-    failure is logged and swallowed.
+    Pinning a message that is already pinned is harmless;
+    any failure is logged. This is how an unpinned-but-alive
+    card becomes visible again WITHOUT sending a fresh
+    "progressi" message into the chat (Federico's PR #64
+    report: a new card message on every mode exit).
+    """
+    try:
+        bot.pin_chat_message(
+            chat_id, message_id, disable_notification=True,
+        )
+        return True
+    except Exception as e:
+        logger.warning(
+            "Pinning progress card for chat %s failed: %s",
+            chat_id, e,
+        )
+        return False
+
+
+def ensure_progress_card(bot, storage, chat_id) -> bool:
+    """Pinned progress card present, current, and pinned.
+
+    Existing card: edit in place + re-pin the SAME message
+    id. No new chat message is sent, so mode exit never
+    spams a fresh "progressi" card. A fresh card is sent
+    only when none exists or the stored one was deleted;
+    then it is stored, pinned, and the old pin removed.
+    Oracle persists the id (migration 0009); without
+    persistent storage the card is edited via the
+    in-process cache and not pinned. Failures logged.
     """
     text = _progress_card_text(storage, chat_id)
     markup = progress_card_buttons()
@@ -766,24 +790,25 @@ def update_progress_card(bot, storage, chat_id) -> bool:
             )
     if not message_id:
         message_id = _progress_card_cache.get(chat_id)
+    old_id = message_id
     if message_id:
         try:
             bot.edit_message_text(
                 text, chat_id, message_id,
                 parse_mode="HTML", reply_markup=markup,
             )
-            _progress_card_cache[chat_id] = message_id
-            return True
         except Exception as e:
-            # Deleted by the user, too old, or unchanged content
-            # ("message is not modified"): recreate below, except
-            # that an unchanged card is already correct.
-            if "not modified" in str(e).lower():
-                return True
-            logger.info(
-                "Progress card edit failed for chat %s (%s); "
-                "sending a fresh card.", chat_id, e,
-            )
+            if "not modified" not in str(e).lower():
+                logger.info(
+                    "Progress card edit failed for chat %s (%s); "
+                    "sending a fresh card.", chat_id, e,
+                )
+                message_id = None
+        if message_id:
+            _progress_card_cache[chat_id] = message_id
+            if persistent:
+                _pin_progress_card(bot, chat_id, message_id)
+            return True
     try:
         sent = bot.send_message(
             chat_id, text, parse_mode="HTML", reply_markup=markup,
@@ -791,61 +816,6 @@ def update_progress_card(bot, storage, chat_id) -> bool:
     except Exception as e:
         logger.warning(
             "Progress card send failed for chat %s: %s", chat_id, e,
-        )
-        return False
-    new_id = getattr(sent, "message_id", None)
-    if new_id:
-        _progress_card_cache[chat_id] = new_id
-        if persistent:
-            try:
-                storage.set_pinned_progress_message_id(chat_id, new_id)
-            except Exception as e:
-                logger.warning(
-                    "Could not store pinned progress id for chat "
-                    "%s (migration 0009 applied?): %s", chat_id, e,
-                )
-            try:
-                bot.pin_chat_message(
-                    chat_id, new_id, disable_notification=True,
-                )
-            except Exception as e:
-                logger.warning(
-                    "Pinning progress card for chat %s failed: %s",
-                    chat_id, e,
-                )
-    return True
-
-
-def restore_progress_card(bot, storage, chat_id) -> bool:
-    """Send a fresh progress card and pin it, replacing the old.
-
-    Exit-to-idle must not merely edit the stored card in
-    place: if that message was unpinned (or the pin was
-    replaced), editing succeeds invisibly and the user sees
-    no pinned card at all -- Federico's PR #63 report. A
-    fresh send + pin makes the card visible again; the old
-    pin is removed after the new one is stored. Callers send
-    the ReplyKeyboardRemove message AFTER this, so keyboard
-    removal is the last markup the client receives.
-    """
-    persistent = getattr(storage, "supports_pinned_progress", False) is True
-    old_id = None
-    if persistent:
-        try:
-            old_id = storage.get_pinned_progress_message_id(chat_id)
-        except Exception:
-            old_id = None
-    if not old_id:
-        old_id = _progress_card_cache.get(chat_id)
-    try:
-        sent = bot.send_message(
-            chat_id, _progress_card_text(storage, chat_id),
-            parse_mode="HTML", reply_markup=progress_card_buttons(),
-        )
-    except Exception as e:
-        logger.warning(
-            "Progress card restore send failed for chat %s: %s",
-            chat_id, e,
         )
         return False
     new_id = getattr(sent, "message_id", None)
@@ -858,24 +828,30 @@ def restore_progress_card(bot, storage, chat_id) -> bool:
         except Exception as e:
             logger.warning(
                 "Could not store pinned progress id for chat "
-                "%s: %s", chat_id, e,
+                "%s (migration 0009 applied?): %s", chat_id, e,
             )
-    try:
-        bot.pin_chat_message(
-            chat_id, new_id, disable_notification=True,
-        )
-    except Exception as e:
-        logger.warning(
-            "Pinning restored progress card for chat %s "
-            "failed: %s", chat_id, e,
-        )
-        return False
-    if old_id and old_id != new_id:
-        try:
-            bot.unpin_chat_message(chat_id, old_id)
-        except Exception as e:
-            logger.info(
-                "Unpinning old progress card for chat %s "
-                "failed (harmless): %s", chat_id, e,
-            )
+        if _pin_progress_card(bot, chat_id, new_id):
+            if old_id and old_id != new_id:
+                try:
+                    bot.unpin_chat_message(chat_id, old_id)
+                except Exception as e:
+                    logger.info(
+                        "Unpinning old progress card for chat %s "
+                        "failed (harmless): %s", chat_id, e,
+                    )
     return True
+
+
+def update_progress_card(bot, storage, chat_id) -> bool:
+    """Refresh the pinned card (see ensure_progress_card)."""
+    return ensure_progress_card(bot, storage, chat_id)
+
+
+def restore_progress_card(bot, storage, chat_id) -> bool:
+    """Mode-exit restore: same silent ensure, no fresh card.
+
+    Kept as a named entry point for exit paths; behaviour
+    is ensure_progress_card -- edit + re-pin the existing
+    message, send a new one only if it is gone.
+    """
+    return ensure_progress_card(bot, storage, chat_id)

@@ -334,9 +334,8 @@ def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
         return False
     storage.set_conversation_status(chat_id, "")
     storage.set_conversation_history(chat_id, [])
-    # Fresh pinned card first, keyboard removal last
-    # (PR #63 exit bug: edited-in-place card stayed
-    # invisible, keyboard remained).
+    # Card ensured silently first (edit + re-pin existing,
+    # no fresh "progressi" message), keyboard removal last.
     restore_progress_card(bot, storage, chat_id)
     bot.send_message(
         chat_id,
