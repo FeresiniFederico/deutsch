@@ -348,9 +348,11 @@ def format_supported_inputs() -> str:
         lines.append(f"• {cmd} — {description}")
     lines.append("")
     lines.append(
-        "✍️ Qualsiasi altro testo viene trattato come la soluzione "
-        "all'esercizio e viene corretto. In modalità conversazione, "
-        "invece, ogni messaggio è una risposta nella conversazione. "
+        "✍️ In modalità traduzione, il testo che scrivi è la "
+        "soluzione all'esercizio e viene corretto. In modalità "
+        "conversazione, invece, ogni messaggio è una risposta "
+        "nella conversazione. Fuori da ogni modalità, un testo "
+        "libero non viene corretto: ti propongo di fare pratica. "
         "Ogni modalità ha il suo pulsante di uscita sotto la "
         "tastiera (Traduco dopo, Chiudi lezioni, Chiudi "
         "conversazione); fuori dalle modalità ci sono gli 8 "
@@ -1277,7 +1279,22 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if handle_lesson_text_answer(bot, storage, chat_id, text):
             return
 
-        # Default fallback: Treat as a student exercise submission
+        # Idle (no status): free text is not a traduzione
+        # answer. Discard it and invite practice, with the
+        # 8 home buttons as the last markup. Commands,
+        # wizard/search typed input, conversation replies
+        # and lesson text answers were handled above.
+        if mode == "":
+            bot.send_message(
+                chat_id,
+                "Facciamo un po' di pratica? "
+                "Scegli un pulsante qui sotto 👇",
+                reply_markup=home_keyboard(
+                    _user_level(storage, chat_id)),
+            )
+            return
+
+        # In traduzione mode: student exercise submission.
         threading.Thread(
             target=handle_student_solution,
             args=(bot, chat_id, text, storage, gemini, message.message_id, on_correction_done),

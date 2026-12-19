@@ -234,6 +234,31 @@ class TestTraduzioneResend(unittest.TestCase):
         self.assertEqual(_sent_markups(bot)[-1], "HOME_KB")
 
 
+class TestIdleFreeText(unittest.TestCase):
+    def test_idle_text_discarded_with_practice_prompt(self):
+        storage = FakeStorage(status="")
+        bot, captured, _trigger = _handlers(storage)
+        with patch(
+                "handlers.telegram.handle_student_solution") as solve, \
+                patch("handlers.telegram.home_keyboard",
+                      return_value="HOME_KB") as home:
+            captured["message"](_message("Ich gehe nach Hause"))
+        solve.assert_not_called()
+        self.assertEqual(storage.status, "")
+        self.assertEqual(bot.send_message.call_count, 1)
+        sent = bot.send_message.call_args
+        self.assertIn("Facciamo un po' di pratica?", sent.args[1])
+        home.assert_called_once_with("A2")
+        self.assertEqual(sent.kwargs.get("reply_markup"), "HOME_KB")
+
+    def test_idle_help_describes_practice_prompt(self):
+        from handlers.telegram import format_supported_inputs
+
+        help_text = format_supported_inputs()
+        self.assertIn("Fuori da ogni modalità", help_text)
+        self.assertNotIn("Qualsiasi altro testo", help_text)
+
+
 class TestLezioniMode(unittest.TestCase):
     def test_enter_keyboard_then_chiudi_exits(self):
         storage = FakeStorage()

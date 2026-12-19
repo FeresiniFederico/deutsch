@@ -728,12 +728,13 @@ class TestCommandRenameWiring(WizardTestCase):
                 captured["message"](self._message(text))
             self.assertEqual(lessons.call_count, 3)
             self.assertEqual(thread.call_count, 0)
-            # Removed aliases fall through to normal handling
-            # (exercise-solution correction thread).
+            # Removed aliases fall through to normal handling:
+            # idle free text gets the practice prompt, never
+            # an exercise-solution correction thread.
             for text in ("/lesson", "/lezione", "lesson", "lezione"):
                 captured["message"](self._message(text))
             self.assertEqual(lessons.call_count, 3)
-            self.assertEqual(thread.call_count, 4)
+            self.assertEqual(thread.call_count, 0)
 
     def test_parola_opens_wizard_incl_botname(self):
         _bot, captured, _storage = self._handlers()
