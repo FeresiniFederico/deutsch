@@ -161,6 +161,65 @@ class TestSweeper(BotTestCase):
         self.assertEqual(stats["total"], 0)
 
 
+    # -- Morning send by current mode status -------------------
+    def _morning(self, status):
+        self.storage.chat_ids = [1]
+        self.storage.statuses[1] = status
+        self.storage.conversation_history[1] = [
+            {"role": "user", "text": "Hallo"}]
+        self.storage.save_next_exercise(1, "ESERCIZIO PRONTO")
+        self.events.clear()
+        self.markups.clear()
+        with patch.object(
+                self.bot_module, "traduzione_keyboard",
+                return_value="TRADUZIONE_KB"), patch.object(
+                self.bot_module, "comincia_traduzione_markup",
+                return_value="COMINCIA_KB"):
+            stats = self.bot_module.run_sent_daily_sweeper(now=NOW)
+        self.assertEqual(stats["sent_pregenerated"], 1)
+        texts = self.sent_texts(1)
+        # Word of the day first, exercise second, in every mode.
+        self.assertIn("PAROLA DEL GIORNO TESTO", texts[0])
+        self.assertIn("ESERCIZIO PRONTO", texts[1])
+        # Stored as current exercise: Comincia/traduzione
+        # resends exactly this one.
+        self.assertEqual(
+            self.storage.current_exercise[1], "ESERCIZIO PRONTO")
+        return texts
+
+    def test_morning_idle_becomes_traduzione(self):
+        self._morning("")
+        self.assertEqual(self.storage.statuses[1], "TRADUZIONE")
+        # Traduzione keyboard is the last markup sent.
+        self.assertEqual(self.markups[-1], "TRADUZIONE_KB")
+
+    def test_morning_traduzione_unchanged(self):
+        self._morning("TRADUZIONE")
+        self.assertEqual(self.storage.statuses[1], "TRADUZIONE")
+        self.assertEqual(self.markups[-1], "TRADUZIONE_KB")
+
+    def test_morning_conversation_keeps_mode_comincia_button(self):
+        texts = self._morning("CONVERSATION")
+        self.assertEqual(self.storage.statuses[1], "CONVERSATION")
+        # History not cleared, no traduzione prompt/keyboard.
+        self.assertEqual(
+            self.storage.conversation_history[1],
+            [{"role": "user", "text": "Hallo"}])
+        self.assertFalse(any("Traduco dopo" in t for t in texts))
+        # Last message: inline Comincia traduzione button on
+        # the existing ux:traduzione callback (resend current).
+        self.assertIn("Comincia traduzione", texts[-1])
+        self.assertEqual(self.markups[-1], "COMINCIA_KB")
+        self.assertNotIn("TRADUZIONE_KB", self.markups)
+
+    def test_morning_lezioni_keeps_mode_comincia_button(self):
+        texts = self._morning("LEZIONI")
+        self.assertEqual(self.storage.statuses[1], "LEZIONI")
+        self.assertEqual(self.storage.abandoned_lessons, [])
+        self.assertFalse(any("Traduco dopo" in t for t in texts))
+        self.assertEqual(self.markups[-1], "COMINCIA_KB")
+        self.assertNotIn("TRADUZIONE_KB", self.markups)
+
 class TestOracleSentDailySql(unittest.TestCase):
     def _storage(self, results=()):
         pool = RecordingPool(results)

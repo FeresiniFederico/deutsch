@@ -3,7 +3,7 @@ Tests for conversation mode ("conversation" / "stop").
 
 Covers the 7-message history cap, start / reply / stop flow
 with mocked Gemini + TTS + Telegram, message routing in and
-out of the mode, and the daily-exercise exit. Everything is
+out of the mode. Everything is
 mocked.
 """
 
@@ -21,7 +21,6 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from handlers.conversation import (
-    exit_conversation_for_daily_exercise,
     format_hidden_sentence,
     handle_conversation_reply,
     parse_gemini_json,
@@ -248,20 +247,6 @@ class TestReply(unittest.TestCase):
         bot.send_audio.assert_not_called()
         sent = [c[0][1] for c in bot.send_message.call_args_list]
         self.assertTrue(any("<tg-spoiler>" in text for text in sent))
-
-
-class TestDailyExerciseExit(unittest.TestCase):
-    def test_daily_exercise_ends_mode_and_clears_history(self):
-        storage = FakeStorage(
-            status=CONVERSATION_STATUS, history=[{"role": "user", "text": "x"}]
-        )
-        self.assertTrue(exit_conversation_for_daily_exercise(storage, 123))
-        self.assertEqual(storage.status, "")
-        self.assertEqual(storage.history, [])
-
-    def test_noop_when_not_in_mode(self):
-        storage = FakeStorage()
-        self.assertFalse(exit_conversation_for_daily_exercise(storage, 123))
 
 
 class TestRouting(unittest.TestCase):

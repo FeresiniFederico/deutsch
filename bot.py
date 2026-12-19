@@ -20,7 +20,6 @@ from services import (
     create_default_storage,
 )
 from handlers import register_handlers, send_long_message
-from handlers.conversation import exit_conversation_for_daily_exercise
 from services.website import start_website_server, stop_website_server
 from services.web_payments import WebPayments, WebPaymentsConfig
 from services.telegram_webhook import (
@@ -38,6 +37,7 @@ from services.word_of_day import (
 from services.exercise_text import clean_exercise_text
 from services.storage import TRADUZIONE_STATUS
 from services.telegram_ux import (
+    comincia_traduzione_markup,
     setup_bot_commands,
     traduzione_keyboard,
     update_progress_card,
@@ -338,11 +338,35 @@ def send_daily_content(
     established morning order). A word failure is logged and
     never blocks the exercise. Raises only when the exercise
     itself cannot be sent; everything after a successful
-    exercise send (storing the current exercise, leaving
-    conversation mode, streak/last-run) is best-effort with
-    logging, so a storage hiccup after delivery cannot cause
-    a duplicate exercise on retry.
+    exercise send (storing the current exercise, mode
+    status, streak/last-run) is best-effort with logging, so
+    a storage hiccup after delivery cannot cause a duplicate
+    exercise on retry.
+
+    Automatic (morning) send by current mode status:
+    - already traduzione: unchanged workflow;
+    - idle (empty status): status becomes traduzione, so
+      opening the chat looks exactly like tapping the
+      Traduzione button (traduzione keyboard last);
+    - any other mode (lezioni/conversazione): status is
+      NOT changed and that mode is not cleaned up; the
+      exercise is followed by an inline "Comincia
+      traduzione" button whose callback is the Traduzione
+      button path (switch mode, resend this exercise).
+    Manual traduzione always lands in traduzione mode.
     """
+    status = ""
+    if is_auto:
+        try:
+            raw = storage_service.get_user_status(chat_id)
+            status = raw.strip().upper() if isinstance(raw, str) else ""
+        except Exception as e:
+            logger.warning(
+                "Could not read mode status for chat %s "
+                "before morning send: %s", chat_id, e,
+            )
+    in_other_mode = bool(
+        is_auto and status and status != TRADUZIONE_STATUS)
     if content.word_message:
         try:
             last = storage_service.get_last_word_of_day(chat_id)
@@ -386,23 +410,23 @@ def send_daily_content(
             chat_id, e,
         )
 
-    # The exercise puts the chat in traduzione mode (DB
-    # status, either instance): typed text is the solution,
-    # the only reply button is "Traduco dopo" (exit to idle).
-    # Automatic send also ends any conversation in progress
-    # first (history cleared); manual traduzione inside a
-    # conversation never reaches here (it is a reply there).
-    if is_auto:
-        exit_conversation_for_daily_exercise(storage_service, chat_id)
-    try:
-        if storage_service.get_user_status(chat_id) == "LEZIONI":
-            storage_service.abandon_lesson_sessions(chat_id)
-        storage_service.set_user_status(chat_id, TRADUZIONE_STATUS)
-    except Exception as e:
-        logger.warning(
-            "Could not set traduzione status for chat %s: %s",
-            chat_id, e,
-        )
+    # Idle/traduzione/manual: the exercise puts (or keeps)
+    # the chat in traduzione mode (DB status, either
+    # instance): typed text is the solution, reply buttons
+    # are Nuovo esercizio / Traduco dopo. In another mode
+    # the status and that mode's state (conversation
+    # history, lesson attempt) are left exactly as they
+    # are; only the Comincia traduzione tap switches, via
+    # the same cleanup the Traduzione button performs.
+    if not in_other_mode:
+        try:
+            storage_service.set_user_status(
+                chat_id, TRADUZIONE_STATUS)
+        except Exception as e:
+            logger.warning(
+                "Could not set traduzione status for chat %s: %s",
+                chat_id, e,
+            )
 
     try:
         save_last_run_date(storage_service, today_str, chat_id=chat_id)
@@ -418,12 +442,22 @@ def send_daily_content(
     # the exercise is already delivered.
     update_progress_card(bot, storage_service, chat_id)
     try:
-        bot.send_message(
-            chat_id,
-            "✍️ Rispondi con la tua soluzione e te la correggo. "
-            "Nuovo esercizio lo scarta; Traduco dopo esce.",
-            reply_markup=traduzione_keyboard(),
-        )
+        if in_other_mode:
+            # Inline markup only: the other mode's reply
+            # keyboard below the input stays as it is.
+            bot.send_message(
+                chat_id,
+                "🌅 Ecco l'esercizio di oggi. Quando vuoi, "
+                "tocca Comincia traduzione per iniziare.",
+                reply_markup=comincia_traduzione_markup(),
+            )
+        else:
+            bot.send_message(
+                chat_id,
+                "✍️ Rispondi con la tua soluzione e te la correggo. "
+                "Nuovo esercizio lo scarta; Traduco dopo esce.",
+                reply_markup=traduzione_keyboard(),
+            )
     except Exception as e:
         logger.warning(
             "Traduzione keyboard send failed for chat %s: %s",

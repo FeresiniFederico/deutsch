@@ -287,6 +287,23 @@ def traduzione_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
+def comincia_traduzione_markup() -> InlineKeyboardMarkup:
+    """Morning exercise delivered inside another mode.
+
+    Inline (not reply) markup, so the current mode's reply
+    keyboard below the input is untouched. The callback is
+    the existing ux:traduzione path: tapping it behaves
+    exactly like the Traduzione button -- switch mode and
+    resend the current unsolved exercise.
+    """
+    markup = InlineKeyboardMarkup()
+    markup.row(InlineKeyboardButton(
+        "✏️ Comincia traduzione",
+        callback_data=f"{PROGRESS_CALLBACK_PREFIX}traduzione",
+    ))
+    return markup
+
+
 def lezioni_keyboard() -> ReplyKeyboardMarkup:
     """Lezioni mode: only the "Chiudi lezioni" exit button."""
     return _reply_keyboard(
