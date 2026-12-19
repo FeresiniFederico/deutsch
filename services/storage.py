@@ -570,6 +570,17 @@ class StorageService(ABC):
     def update_exercise(self, text: str, chat_id=None) -> None:
         """Stores ``text`` as the current exercise for ``chat_id``."""
 
+    def clear_current_exercise(self, chat_id=None) -> None:
+        """Mark the current exercise solved/discarded.
+
+        After this, get_exercise returns "" so /traduzione
+        serves the next exercise instead of resending the
+        solved one. Default stores an empty current exercise;
+        backends must make the empty latest row win over
+        older exercises.
+        """
+        self.update_exercise("", chat_id)
+
     # -- Streak ------------------------------------------------------
 
     @abstractmethod

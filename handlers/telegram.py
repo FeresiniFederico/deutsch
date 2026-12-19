@@ -39,6 +39,7 @@ from services.telegram_ux import (
     send_progress_status,
     send_welcome,
     setup_admin_commands,
+    restore_progress_card,
     traduzione_keyboard,
     update_progress_card,
 )
@@ -160,12 +161,19 @@ def _set_mode(storage, chat_id, target: str) -> None:
 
 
 def exit_to_idle(bot, storage, chat_id, text: str) -> None:
-    """Exit button: empty status, keyboard removed, pinned only."""
+    """Exit button: empty status, pinned card restored, keyboard gone.
+
+    Order matters (PR #63 bug report): restore/send+pin a
+    fresh progress card FIRST, then send the exit message
+    carrying ReplyKeyboardRemove LAST, so no later message
+    can resurrect the reply keyboard and the pinned card is
+    visibly back at the top.
+    """
     _set_mode(storage, chat_id, "")
+    restore_progress_card(bot, storage, chat_id)
     bot.send_message(
         chat_id, text, reply_markup=remove_keyboard(),
     )
-    update_progress_card(bot, storage, chat_id)
 
 
 def enter_traduzione(bot, storage, chat_id, ack: str) -> None:
@@ -174,6 +182,47 @@ def enter_traduzione(bot, storage, chat_id, ack: str) -> None:
     bot.send_message(
         chat_id, ack, reply_markup=traduzione_keyboard(),
     )
+
+
+def start_traduzione(bot, storage, chat_id, trigger_fn,
+                     force_new: bool = False) -> None:
+    """Enter traduzione: resend unsolved exercise, else next.
+
+    /traduzione re-sends the last sent exercise while it is
+    unsolved; only a solved/discarded exercise (cleared by
+    the correction path or Nuovo esercizio) advances to the
+    ready next one via trigger_fn (which replenishes).
+    """
+    current = ""
+    if not force_new:
+        try:
+            raw = storage.get_exercise(chat_id)
+            current = raw.strip() if isinstance(raw, str) else ""
+        except Exception as e:
+            logger.warning(
+                "Could not read current exercise for chat %s: %s",
+                chat_id, e,
+            )
+    if current:
+        enter_traduzione(
+            bot, storage, chat_id,
+            "✏️ Ecco di nuovo l'esercizio da tradurre:",
+        )
+        bot.send_message(chat_id, f"🌅 {current}")
+        bot.send_message(
+            chat_id,
+            "✍️ Rispondi con la tua soluzione e te la correggo. "
+            "Nuovo esercizio lo scarta; Traduco dopo esce.",
+            reply_markup=traduzione_keyboard(),
+        )
+        return
+    enter_traduzione(
+        bot, storage, chat_id,
+        "🔄 traduzione: avvio un nuovo esercizio...",
+    )
+    threading.Thread(
+        target=trigger_fn, args=(chat_id, False), daemon=True,
+    ).start()
 
 
 def enter_lezioni(bot, storage, chat_id) -> None:
@@ -689,6 +738,15 @@ def handle_student_solution(
         )
         correction_reply = gemini.generate_content(prompt)
         send_long_message(bot=bot, chat_id=chat_id, text=correction_reply, parse_mode="HTML")
+        # Solved: next /traduzione advances instead of
+        # resending this exercise.
+        try:
+            storage.clear_current_exercise(chat_id)
+        except Exception as e:
+            logger.warning(
+                "Could not clear solved exercise for chat %s: %s",
+                chat_id, e,
+            )
 
         # Update streak: the student actually did the exercise today
         from datetime import datetime
@@ -1048,6 +1106,22 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
 
         # Mode exit buttons: empty status, keyboard removed,
         # only the pinned progress card remains.
+        if command == "traduzione_new":
+            # Discard current unsolved exercise, serve next
+            # ready one (trigger replenishes the following).
+            try:
+                storage.clear_current_exercise(chat_id)
+            except Exception as e:
+                logger.warning(
+                    "Could not discard exercise for chat %s: %s",
+                    chat_id, e,
+                )
+            send_chat_action(bot, chat_id, "typing")
+            start_traduzione(
+                bot, storage, chat_id, trigger_morning_task_fn,
+                force_new=True,
+            )
+            return
         if command == "traduzione_exit":
             exit_to_idle(
                 bot, storage, chat_id,
@@ -1131,12 +1205,9 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
 
         if command in ("traduzione", "/traduzione", "ancora", "/ancora"):  # ancora: legacy alias, not advertised
             send_chat_action(bot, chat_id, "typing")
-            enter_traduzione(
-                bot, storage, chat_id,
-                "🔄 Comando 'traduzione' ricevuto. "
-                "Avvio un nuovo esercizio...",
+            start_traduzione(
+                bot, storage, chat_id, trigger_morning_task_fn,
             )
-            threading.Thread(target=trigger_morning_task_fn,args=(chat_id,False), daemon=True).start()
             return
 
         # "word" is checked after conversation precedence above:
@@ -1362,14 +1433,9 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
         if action in ("traduzione", "ancora"):  # ancora: legacy callback from old buttons
             send_chat_action(bot, chat_id, "typing")
-            enter_traduzione(
-                bot, storage, chat_id,
-                "🔄 Avvio un nuovo esercizio...",
+            start_traduzione(
+                bot, storage, chat_id, trigger_morning_task_fn,
             )
-            threading.Thread(
-                target=trigger_morning_task_fn,
-                args=(chat_id, False), daemon=True,
-            ).start()
         elif action == "livello":
             send_level_picker(bot, storage, chat_id)
         elif action.startswith("livello:"):

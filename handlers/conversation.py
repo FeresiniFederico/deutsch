@@ -43,6 +43,7 @@ from services.telegram_ux import (
     conversation_keyboard,
     remove_keyboard,
     send_chat_action,
+    restore_progress_card,
     update_progress_card,
 )
 
@@ -333,13 +334,16 @@ def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
         return False
     storage.set_conversation_status(chat_id, "")
     storage.set_conversation_history(chat_id, [])
+    # Fresh pinned card first, keyboard removal last
+    # (PR #63 exit bug: edited-in-place card stayed
+    # invisible, keyboard remained).
+    restore_progress_card(bot, storage, chat_id)
     bot.send_message(
         chat_id,
         "👋 Conversazione terminata. Ottimo lavoro! "
         "Scrivi 'conversation' quando vuoi fare un'altra chiacchierata in tedesco.",
         reply_markup=remove_keyboard(),
     )
-    update_progress_card(bot, storage, chat_id)
     logger.info("Conversation mode stopped for chat %s.", chat_id)
     return True
 

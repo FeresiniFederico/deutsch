@@ -2030,9 +2030,10 @@ class OracleStorage(StorageService):
             {"chat_id": cid},
         )
         if row is not None:
-            content = _text(row[0]).strip() or _text(row[1]).strip()
-            if content:
-                return content
+            # Latest row wins, including the empty solved/
+            # discarded marker from clear_current_exercise:
+            # never resurrect an older exercise.
+            return _text(row[0]).strip() or _text(row[1]).strip()
         row = self._query_one(
             "SELECT e.content FROM users u "
             "JOIN exercises e ON e.exercise_id = u.current_exercise_id "

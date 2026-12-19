@@ -150,7 +150,7 @@ class TestKeyboards(unittest.TestCase):
             cases = [
                 (ux.conversation_keyboard(),
                  ["⏹ Chiudi conversazione", "💡 Aiuto"]),
-                (ux.traduzione_keyboard(), ["Traduco dopo"]),
+                (ux.traduzione_keyboard(), ["Nuovo esercizio", "Traduco dopo"]),
                 (ux.lezioni_keyboard(), ["Chiudi lezioni"]),
                 (ux.umlaut_keyboard(), ["ä", "ö", "ü", "ß",
                                          "Ä", "Ö", "Ü"]),
@@ -168,7 +168,7 @@ class TestKeyboards(unittest.TestCase):
                 {"remove_keyboard": True})
             self.assertEqual(
                 _keyboard_labels(ux.keyboard_for_status("TRADUZIONE")),
-                ["Traduco dopo"])
+                ["Nuovo esercizio", "Traduco dopo"])
             self.assertEqual(
                 _keyboard_labels(ux.keyboard_for_status("LEZIONI")),
                 ["Chiudi lezioni"])

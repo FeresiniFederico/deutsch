@@ -74,6 +74,17 @@ class FakeStorage:
     def is_admin(self, chat_id):
         return False
 
+    exercise = ""
+
+    def get_exercise(self, chat_id=None):
+        return self.exercise
+
+    def update_exercise(self, text, chat_id=None):
+        self.exercise = text
+
+    def clear_current_exercise(self, chat_id=None):
+        self.exercise = ""
+
 
 def _handlers(storage):
     from handlers.telegram import register_handlers
@@ -145,7 +156,7 @@ class TestTraduzioneMode(unittest.TestCase):
         self.assertIn("TRADUZIONE_KB", _sent_markups(bot))
 
         bot.reset_mock()
-        with patch("handlers.telegram.update_progress_card") as card, \
+        with patch("handlers.telegram.restore_progress_card") as card, \
                 patch("handlers.telegram.remove_keyboard",
                       return_value="REMOVE_KB"):
             captured["message"](_message("Traduco dopo"))
@@ -167,6 +178,51 @@ class TestTraduzioneMode(unittest.TestCase):
         self.assertEqual(storage.status, TRADUZIONE_STATUS)
 
 
+class TestTraduzioneResend(unittest.TestCase):
+    def _run(self, storage, text):
+        bot, captured, trigger = _handlers(storage)
+        with patch("handlers.telegram.threading.Thread") as thread:
+            thread.side_effect = lambda target, args, daemon: MagicMock(
+                start=lambda: target(*args))
+            captured["message"](_message(text))
+        return bot, trigger
+
+    def test_unsolved_resent_not_next(self):
+        storage = FakeStorage()
+        storage.exercise = "Traduci: domani piove."
+        bot, trigger = self._run(storage, "/traduzione")
+        trigger.assert_not_called()
+        sent = [c.args[1] for c in bot.send_message.call_args_list]
+        self.assertTrue(any("domani piove" in s for s in sent))
+        self.assertEqual(storage.status, TRADUZIONE_STATUS)
+
+    def test_nuovo_esercizio_discards_and_advances(self):
+        storage = FakeStorage(status=TRADUZIONE_STATUS)
+        storage.exercise = "Vecchio esercizio"
+        bot, trigger = self._run(storage, "Nuovo esercizio")
+        self.assertEqual(storage.exercise, "")
+        trigger.assert_called_once()
+
+    def test_solved_advances(self):
+        storage = FakeStorage()
+        storage.exercise = ""  # cleared by correction
+        bot, trigger = self._run(storage, "/traduzione")
+        trigger.assert_called_once()
+
+    def test_exit_restores_card_before_keyboard_removal(self):
+        storage = FakeStorage(status=TRADUZIONE_STATUS)
+        bot, captured, _ = _handlers(storage)
+        order = []
+        with patch("handlers.telegram.restore_progress_card",
+                   side_effect=lambda *a: order.append("card")), \
+                patch("handlers.telegram.remove_keyboard",
+                      side_effect=lambda: order.append("remove") or "REMOVE"):
+            captured["message"](_message("Traduco dopo"))
+        self.assertEqual(order, ["card", "remove"])
+        # Removal markup is on the LAST sent message.
+        self.assertEqual(_sent_markups(bot)[-1], "REMOVE")
+
+
 class TestLezioniMode(unittest.TestCase):
     def test_enter_keyboard_then_chiudi_exits(self):
         storage = FakeStorage()
@@ -181,7 +237,7 @@ class TestLezioniMode(unittest.TestCase):
         self.assertEqual(storage.status, LEZIONI_STATUS)
         self.assertIn("LEZIONI_KB", _sent_markups(bot))
 
-        with patch("handlers.telegram.update_progress_card"):
+        with patch("handlers.telegram.restore_progress_card"):
             captured["message"](_message("Chiudi lezioni"))
         self.assertEqual(storage.status, "")
         self.assertEqual(storage.abandoned, 1)
@@ -192,7 +248,7 @@ class TestLezioniMode(unittest.TestCase):
         with patch(
                 "handlers.telegram.send_lesson_list",
                 return_value=False), \
-                patch("handlers.telegram.update_progress_card"):
+                patch("handlers.telegram.restore_progress_card"):
             captured["message"](_message("/lezioni"))
         self.assertEqual(storage.status, "")
 
@@ -222,14 +278,14 @@ class TestModeSwitches(unittest.TestCase):
     def test_start_resets_any_mode_to_idle(self):
         storage = FakeStorage(status=TRADUZIONE_STATUS)
         bot, captured, _trigger = _handlers(storage)
-        with patch("handlers.telegram.update_progress_card"):
+        with patch("handlers.telegram.restore_progress_card"):
             captured["message"](_message("/start"))
         self.assertEqual(storage.status, "")
 
     def test_stop_exits_traduzione(self):
         storage = FakeStorage(status=TRADUZIONE_STATUS)
         bot, captured, _trigger = _handlers(storage)
-        with patch("handlers.telegram.update_progress_card"):
+        with patch("handlers.telegram.restore_progress_card"):
             captured["message"](_message("stop"))
         self.assertEqual(storage.status, "")
 
