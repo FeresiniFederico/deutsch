@@ -2,7 +2,7 @@
 
 Traduzione/lezioni/conversation are DB modes (users.status);
 each shows only its exit reply keyboard. Idle (empty status)
-removes the reply keyboard: only the pinned progress card.
+shows the 8 pinned home buttons; exit restores them last.
 """
 import os
 import sys
@@ -157,13 +157,15 @@ class TestTraduzioneMode(unittest.TestCase):
 
         bot.reset_mock()
         with patch("handlers.telegram.restore_progress_card") as card, \
-                patch("handlers.telegram.remove_keyboard",
-                      return_value="REMOVE_KB"):
+                patch("handlers.telegram.home_keyboard",
+                      return_value="HOME_KB") as home:
             captured["message"](_message("Traduco dopo"))
         self.assertEqual(storage.status, "")
         card.assert_called_once()
-        # Exit message carries ReplyKeyboardRemove (no keyboard).
-        self.assertIn("REMOVE_KB", _sent_markups(bot))
+        # Exit message (last) carries the 8 home buttons,
+        # level button showing the actual level.
+        home.assert_called_once_with("A2")
+        self.assertEqual(_sent_markups(bot)[-1], "HOME_KB")
 
     def test_solution_still_corrected_in_mode(self):
         storage = FakeStorage(status=TRADUZIONE_STATUS)
@@ -214,19 +216,22 @@ class TestTraduzioneResend(unittest.TestCase):
         bot, trigger = self._run(storage, "/traduzione")
         trigger.assert_called_once()
 
-    def test_exit_restores_card_before_keyboard_removal(self):
+    def test_exit_restores_card_before_home_keyboard(self):
         storage = FakeStorage(status=TRADUZIONE_STATUS)
         bot, captured, _ = _handlers(storage)
         order = []
         with patch("handlers.telegram.restore_progress_card",
                    side_effect=lambda *a: order.append("card")), \
-                patch("handlers.telegram.remove_keyboard",
-                      side_effect=lambda: order.append("remove") or "REMOVE"):
+                patch("handlers.telegram.home_keyboard",
+                      return_value="HOME_KB"):
             captured["message"](_message("Traduco dopo"))
-        self.assertEqual(order, ["card", "remove"])
-        # Exactly one exit message; removal markup on it.
+        self.assertEqual(order, ["card"])
+        # Exactly one exit message, no progressi text, home
+        # buttons (actual level A2) as last markup.
         self.assertEqual(bot.send_message.call_count, 1)
-        self.assertEqual(_sent_markups(bot)[-1], "REMOVE")
+        self.assertNotIn(
+            "progressi", bot.send_message.call_args.args[1])
+        self.assertEqual(_sent_markups(bot)[-1], "HOME_KB")
 
 
 class TestLezioniMode(unittest.TestCase):

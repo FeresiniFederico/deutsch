@@ -156,14 +156,14 @@ class TestConversationKeyboardPinned(unittest.TestCase):
 
     Every bot message in conversation mode re-sends the
     conversation keyboard (⏹ Chiudi conversazione / 💡 Aiuto);
-    stopping removes the reply keyboard (idle: pinned card
-    only). Labels/serialization covered in test_telegram_ux.
+    stopping restores the 8 home buttons. Labels covered in
+    test_telegram_ux.
     """
 
     @patch("handlers.conversation.create_audio_buffer", return_value=MagicMock())
     @patch("handlers.conversation.conversation_keyboard", return_value="CONV_KB")
-    @patch("handlers.conversation.remove_keyboard", return_value="REMOVE_KB")
-    def test_keyboard_swaps_in_and_out(self, _remove, _conv, _tts):
+    @patch("handlers.conversation.keyboard_for", return_value="HOME_KB")
+    def test_keyboard_swaps_in_and_out(self, _home, _conv, _tts):
         bot, storage = MagicMock(), FakeStorage()
         start_conversation(bot, 123, storage, gemini_returning(START_JSON))
         self.assertEqual(
@@ -182,13 +182,12 @@ class TestConversationKeyboardPinned(unittest.TestCase):
 
         bot.reset_mock()
         self.assertTrue(stop_conversation(bot, 123, storage))
-        # Exit message removes the keyboard; the pinned card
-        # refresh follows it.
+        # Exit message restores the home buttons, last.
         markups = [
             c.kwargs.get("reply_markup")
             for c in bot.send_message.call_args_list
         ]
-        self.assertIn("REMOVE_KB", markups)
+        self.assertEqual(markups[-1], "HOME_KB")
 
 
 class TestReply(unittest.TestCase):
