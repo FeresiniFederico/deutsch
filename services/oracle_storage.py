@@ -48,6 +48,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from services.storage import (
     CONVERSATION_STATUS,
+    MODE_STATUSES,
     LessonsUnavailableError,
     PersonalWordsUnavailableError,
     MAX_CONVERSATION_HISTORY,
@@ -2106,15 +2107,19 @@ class OracleStorage(StorageService):
 
     # -- Conversation mode -------------------------------------------------
 
-    def get_conversation_status(self, chat_id) -> str:
+    def get_user_status(self, chat_id) -> str:
         cid = self._require_chat_id(chat_id)
         self.ensure_user(cid)
         row = self._query_one(
             "SELECT status FROM users WHERE chat_id = :chat_id",
             {"chat_id": cid},
         )
-        status = _text(row[0]).strip().lower() if row else "idle"
-        return CONVERSATION_STATUS if status == "conversation" else ""
+        status = _text(row[0]).strip().upper() if row else ""
+        return status if status in MODE_STATUSES else ""
+
+    def get_conversation_status(self, chat_id) -> str:
+        status = self.get_user_status(chat_id)
+        return CONVERSATION_STATUS if status == CONVERSATION_STATUS else ""
 
     def _active_session_id(self, cur, cid: int):
         cur.execute(
@@ -2127,10 +2132,13 @@ class OracleStorage(StorageService):
         return row[0] if row else None
 
     def set_conversation_status(self, chat_id, status: str) -> None:
+        self.set_user_status(chat_id, status)
+
+    def set_user_status(self, chat_id, status: str) -> None:
         cid = self._require_chat_id(chat_id)
         self.ensure_user(cid)
         db_status = (
-            "conversation" if status == CONVERSATION_STATUS else "idle"
+            status.lower() if status in MODE_STATUSES else "idle"
         )
         pool = self._get_pool()
         conn = pool.acquire()

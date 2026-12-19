@@ -12,7 +12,12 @@ from telebot.types import (
 )
 from config import settings
 from prompts.templates import Prompts
-from services.storage import CONVERSATION_STATUS, StorageService
+from services.storage import (
+    CONVERSATION_STATUS,
+    LEZIONI_STATUS,
+    TRADUZIONE_STATUS,
+    StorageService,
+)
 from handlers.conversation import (
     handle_conversation_hint,
     handle_conversation_reply,
@@ -23,9 +28,10 @@ from services.telegram_ux import (
     CEFR_LEVELS,
     PROGRESS_CALLBACK_PREFIX,
     canonical_input,
-    home_keyboard,
-    home_keyboard_for,
+    keyboard_for,
+    lezioni_keyboard,
     parse_start_payload,
+    remove_keyboard,
     react,
     send_chat_action,
     send_level_picker,
@@ -33,6 +39,7 @@ from services.telegram_ux import (
     send_progress_status,
     send_welcome,
     setup_admin_commands,
+    traduzione_keyboard,
     update_progress_card,
 )
 from services.access import AccessService, AccessTier, DbAccessService
@@ -91,6 +98,110 @@ def _user_level(storage: StorageService, chat_id) -> str | None:
         return None
 
 
+def _mode(storage, chat_id) -> str:
+    """Stored mode status ("" = idle). DB-backed, both instances.
+
+    Falls back to the narrow conversation-status read for
+    storage doubles that only implement that pair.
+    """
+    try:
+        status = storage.get_user_status(chat_id)
+    except Exception:
+        status = None
+    if isinstance(status, str) and status.strip().upper() in (
+            CONVERSATION_STATUS, TRADUZIONE_STATUS, LEZIONI_STATUS):
+        return status.strip().upper()
+    try:
+        if storage.get_conversation_status(
+                chat_id) == CONVERSATION_STATUS:
+            return CONVERSATION_STATUS
+    except Exception as e:
+        logger.warning(
+            "Could not read mode status for chat %s: %s", chat_id, e,
+        )
+    return ""
+
+
+def _leave_other_modes(storage, chat_id, target: str) -> None:
+    """Cleans up the mode being left before entering ``target``.
+
+    Leaving conversation clears its history; leaving lezioni
+    abandons the active attempt session so typed answers stop
+    being consumed. Wizard/context-search state is separate
+    (own DB rows) and keeps its precedence either way.
+    """
+    current = _mode(storage, chat_id)
+    if current == target:
+        return
+    try:
+        if current == CONVERSATION_STATUS:
+            storage.set_conversation_history(chat_id, [])
+        elif current == LEZIONI_STATUS:
+            storage.abandon_lesson_sessions(chat_id)
+    except Exception as e:
+        logger.warning(
+            "Mode cleanup %s -> %s for chat %s failed: %s",
+            current, target, chat_id, e,
+        )
+
+
+def _set_mode(storage, chat_id, target: str) -> None:
+    _leave_other_modes(storage, chat_id, target)
+    try:
+        setter = getattr(storage, "set_user_status", None)
+        if setter is None:
+            setter = storage.set_conversation_status
+        setter(chat_id, target)
+    except Exception as e:
+        logger.warning(
+            "Could not set mode %r for chat %s: %s",
+            target, chat_id, e,
+        )
+
+
+def exit_to_idle(bot, storage, chat_id, text: str) -> None:
+    """Exit button: empty status, keyboard removed, pinned only."""
+    _set_mode(storage, chat_id, "")
+    bot.send_message(
+        chat_id, text, reply_markup=remove_keyboard(),
+    )
+    update_progress_card(bot, storage, chat_id)
+
+
+def enter_traduzione(bot, storage, chat_id, ack: str) -> None:
+    """Traduzione mode + only "Traduco dopo" below the keyboard."""
+    _set_mode(storage, chat_id, TRADUZIONE_STATUS)
+    bot.send_message(
+        chat_id, ack, reply_markup=traduzione_keyboard(),
+    )
+
+
+def enter_lezioni(bot, storage, chat_id) -> None:
+    """Lezioni mode: exit keyboard appears, then chapter list.
+
+    The chapter list carries inline buttons, so the reply
+    keyboard needs its own message first; it then stays pinned
+    below while chapters/exercises run on inline buttons and
+    typed answers. If lessons are unavailable, fall back to
+    idle with the keyboard removed again -- never stuck in a
+    mode with nothing to do.
+    """
+    already = _mode(storage, chat_id) == LEZIONI_STATUS
+    _set_mode(storage, chat_id, LEZIONI_STATUS)
+    if not already:
+        bot.send_message(
+            chat_id,
+            "📚 Modalità lezioni. Tocca Chiudi lezioni "
+            "quando vuoi uscire.",
+            reply_markup=lezioni_keyboard(),
+        )
+    if not send_lesson_list(bot, storage, chat_id):
+        exit_to_idle(
+            bot, storage, chat_id,
+            "📌 Torni alla scheda progressi fissata in alto.",
+        )
+
+
 def handle_level_change(bot, storage, chat_id, level, message_id=None):
     """Applies a level picked from the inline picker.
 
@@ -144,7 +255,7 @@ def handle_level_change(bot, storage, chat_id, level, message_id=None):
                 "sending fresh.", chat_id, e,
             )
     if not edited:
-        bot.send_message(chat_id, text, reply_markup=home_keyboard_for(storage, chat_id))
+        bot.send_message(chat_id, text, reply_markup=keyboard_for(storage, chat_id))
     update_progress_card(bot, storage, chat_id)
     return True
 
@@ -167,7 +278,7 @@ SUPPORTED_INPUTS = (
     ("flashcards", "Genera flashcards interattive dal contesto attuale"),
     ("test pay", "Funzione di prova riservata ai clienti con piano a pagamento"),
     ("conversation", "Avvia una conversazione in tedesco con una persona finta (audio + testo nascosto)"),
-    ("stop", "Termina la conversazione in corso"),
+    ("stop", "Esci dalla modalità in corso (conversazione, traduzione, lezioni)"),
 )
 
 
@@ -179,9 +290,12 @@ def format_supported_inputs() -> str:
     lines.append("")
     lines.append(
         "✍️ Qualsiasi altro testo viene trattato come la soluzione "
-        "all'esercizio del giorno e viene corretto. In modalità "
-        "conversazione, invece, ogni messaggio è una risposta nella "
-        "conversazione (scrivi 'stop' per uscire)."
+        "all'esercizio e viene corretto. In modalità conversazione, "
+        "invece, ogni messaggio è una risposta nella conversazione. "
+        "Ogni modalità ha il suo pulsante di uscita sotto la "
+        "tastiera (Traduco dopo, Chiudi lezioni, Chiudi "
+        "conversazione); fuori dalle modalità non c'è tastiera: "
+        "la home è la scheda progressi fissata in alto."
     )
     return "\n".join(lines)
 
@@ -189,8 +303,8 @@ def format_supported_inputs() -> str:
 def handle_help_command(bot: TeleBot, chat_id: int | str,
                         storage=None) -> None:
     """Handles '?' request: sends the list of supported inputs."""
-    markup = (home_keyboard_for(storage, chat_id)
-              if storage is not None else home_keyboard())
+    markup = (keyboard_for(storage, chat_id)
+              if storage is not None else remove_keyboard())
     bot.send_message(
         chat_id, format_supported_inputs(),
         reply_markup=markup,
@@ -764,21 +878,13 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             return
 
         # /start: register a new chat_id as free (idempotent for
-        # existing users: tier/status preserved), leave any
-        # conversation in progress, and welcome with the commands.
+        # existing users), leave any mode in progress (idle:
+        # no reply keyboard, pinned card only), and welcome.
         if command_token == "/start":
             created = ensure_registered(message, chat_id)
             # /start escapes any personal-words wizard in progress.
             clear_personal_word_wizard(storage, chat_id)
-            try:
-                if storage.get_conversation_status(chat_id) == CONVERSATION_STATUS:
-                    storage.set_conversation_status(chat_id, "")
-                    storage.set_conversation_history(chat_id, [])
-            except Exception as e:
-                logger.warning(
-                    "Could not reset conversation on /start for %s: %s",
-                    chat_id, e,
-                )
+            _set_mode(storage, chat_id, "")
             send_welcome(
                 bot, storage, chat_id, created, message=message,
             )
@@ -798,32 +904,31 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             update_progress_card(bot, storage, chat_id)
             # Deep-link payload (?start=website / lezioni_... / ref_... /
             # claim_...): route after the welcome so registration
-            # and the home keyboard always happen first.
+            # and the idle keyboard removal always happen first.
             payload = parse_start_payload(text)
             if payload is not None:
                 if payload.kind == "website":
                     # Landing-page CTA: welcome already sent,
                     # go straight to the first exercise.
                     send_chat_action(bot, chat_id, "typing")
-                    bot.send_message(
-                        chat_id,
+                    enter_traduzione(
+                        bot, storage, chat_id,
                         "🎉 Benvenuto dal sito! Ecco il tuo "
                         "primo esercizio:",
-                        reply_markup=home_keyboard_for(storage, chat_id),
                     )
                     threading.Thread(
                         target=trigger_morning_task_fn,
                         args=(chat_id, False), daemon=True,
                     ).start()
                 elif payload.kind == "lezioni":
-                    send_lesson_list(bot, storage, chat_id)
+                    enter_lezioni(bot, storage, chat_id)
                 elif payload.kind == "ref":
                     bot.send_message(
                         chat_id,
                         "🤝 Grazie per l'invito! Tocca 📚 Lezioni "
                         "per iniziare, o ✏️ Esercizio per il "
                         "primo esercizio.",
-                        reply_markup=home_keyboard_for(storage, chat_id),
+                        reply_markup=remove_keyboard(),
                     )
                 elif payload.kind == "claim":
                     # Recognised, never redeemed from a link
@@ -836,22 +941,22 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                         "disponibile: il tuo piano resta quello "
                         "attuale. Se hai pagato sul sito, "
                         "contattaci per completare l'attivazione.",
-                        reply_markup=home_keyboard_for(storage, chat_id),
+                        reply_markup=remove_keyboard(),
                     )
                 elif payload.kind == "invalid":
                     bot.send_message(
                         chat_id,
                         "⚠️ Il link che hai usato non è valido, "
-                        "ma sei comunque registrato: usa i "
-                        "pulsanti qui sotto per iniziare.",
-                        reply_markup=home_keyboard_for(storage, chat_id),
+                        "ma sei comunque registrato: usa la "
+                        "scheda progressi fissata in alto.",
+                        reply_markup=remove_keyboard(),
                     )
                 else:
                     bot.send_message(
                         chat_id,
-                        "👋 Benvenuto! Usa i pulsanti qui sotto "
+                        "👋 Benvenuto! Usa la scheda fissata in alto "
                         "per iniziare.",
-                        reply_markup=home_keyboard_for(storage, chat_id),
+                        reply_markup=remove_keyboard(),
                     )
             return
 
@@ -865,18 +970,12 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # and any other message — including words that are commands
         # outside the mode, like "traduzione" — is a reply in the
         # conversation. The daily exercise also ends the mode
-        # (see bot.run_morning_task). Reply-keyboard labels follow
-        # the same rule: inside a conversation only Stop/Hint are
-        # commands, home labels are conversation replies.
-        try:
-            in_conversation = (
-                storage.get_conversation_status(chat_id) == CONVERSATION_STATUS
-            )
-        except Exception as e:
-            logger.warning(
-                "Could not read conversation status for chat %s: %s", chat_id, e
-            )
-            in_conversation = False
+        # (see bot.run_morning_task, which moves the chat to
+        # traduzione mode). Reply-keyboard labels follow the
+        # same rule: inside a conversation only Stop/Hint are
+        # commands, other labels are conversation replies.
+        mode = _mode(storage, chat_id)
+        in_conversation = mode == CONVERSATION_STATUS
 
         # /livello and /progress are explicit settings/status
         # commands: they escape conversation mode instead of
@@ -902,6 +1001,21 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # its state; "annulla" is handled inside the wizard.
         # No active wizard (or migration 0018 not applied yet)
         # falls through to the normal handling below.
+        # Mode exit buttons win over wizard/search typed input:
+        # the button is visible during those flows, tapping it
+        # must exit, not be swallowed as a word/search query.
+        if (text == "Traduco dopo" and mode == TRADUZIONE_STATUS) or (
+                text == "Chiudi lezioni" and mode == LEZIONI_STATUS):
+            clear_personal_word_wizard(storage, chat_id)
+            exit_to_idle(
+                bot, storage, chat_id,
+                "👌 Va bene, traduci dopo. La scheda progressi "
+                "fissata in alto è la tua home."
+                if mode == TRADUZIONE_STATUS else
+                "👋 Lezioni chiuse. La scheda progressi "
+                "fissata in alto è la tua home.",
+            )
+            return
         if settings_command or text == "?" or command in (
                 "/help", "help"):
             clear_personal_word_wizard(storage, chat_id)
@@ -926,12 +1040,33 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 return
             # "conversation" inside the mode restarts it (below).
 
-        # Home reply-keyboard labels map to canonical commands.
+        # Reply-keyboard labels (mode exit buttons + legacy
+        # home labels) map to canonical commands.
         label_command = canonical_input(text)
         if label_command is not None:
             command = label_command
 
+        # Mode exit buttons: empty status, keyboard removed,
+        # only the pinned progress card remains.
+        if command == "traduzione_exit":
+            exit_to_idle(
+                bot, storage, chat_id,
+                "👌 Va bene, traduci dopo. L'esercizio resta "
+                "qui sopra quando vuoi riprenderlo; la scheda "
+                "progressi fissata in alto è la tua home.",
+            )
+            return
+        if command == "lezioni_exit":
+            exit_to_idle(
+                bot, storage, chat_id,
+                "👋 Lezioni chiuse. La scheda progressi "
+                "fissata in alto è la tua home.",
+            )
+            return
+
         if command in ("conversation", "/conversation"):
+            _leave_other_modes(
+                storage, chat_id, CONVERSATION_STATUS)
             send_chat_action(bot, chat_id, "typing")
             threading.Thread(
                 target=start_conversation,
@@ -941,7 +1076,21 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             return
 
         if command in ("stop", "/stop"):
-            stop_conversation(bot, chat_id, storage)
+            # Stop exits whichever mode is active.
+            if mode == TRADUZIONE_STATUS:
+                exit_to_idle(
+                    bot, storage, chat_id,
+                    "👌 Va bene, traduci dopo. La scheda "
+                    "progressi fissata in alto è la tua home.",
+                )
+            elif mode == LEZIONI_STATUS:
+                exit_to_idle(
+                    bot, storage, chat_id,
+                    "👋 Lezioni chiuse. La scheda progressi "
+                    "fissata in alto è la tua home.",
+                )
+            else:
+                stop_conversation(bot, chat_id, storage)
             return
 
         # Hidden static demo quiz (handlers/demo_quiz.py): not in
@@ -954,12 +1103,12 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if text == "?" or command in ("/help", "help"):
             bot.reply_to(
                 message, format_supported_inputs(),
-                reply_markup=home_keyboard_for(storage, chat_id),
+                reply_markup=keyboard_for(storage, chat_id),
             )
             return
 
         if command == "lezioni" or command_token == "/lezioni":
-            send_lesson_list(bot, storage, chat_id)
+            enter_lezioni(bot, storage, chat_id)
             return
 
         if command == "parola" or command_token == "/parola":
@@ -982,7 +1131,11 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
 
         if command in ("traduzione", "/traduzione", "ancora", "/ancora"):  # ancora: legacy alias, not advertised
             send_chat_action(bot, chat_id, "typing")
-            bot.reply_to(message, "🔄 Comando 'traduzione' ricevuto. Avvio un nuovo esercizio...")
+            enter_traduzione(
+                bot, storage, chat_id,
+                "🔄 Comando 'traduzione' ricevuto. "
+                "Avvio un nuovo esercizio...",
+            )
             threading.Thread(target=trigger_morning_task_fn,args=(chat_id,False), daemon=True).start()
             return
 
@@ -1014,7 +1167,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if command in ("streak", "/streak"):
             streak, max_streak = get_streak(storage, chat_id=chat_id)
             if streak == 0:
-                bot.send_message(chat_id, "📊 Non hai ancora iniziato nessuna streak. Scrivi 'ancora' per fare un esercizio!")
+                bot.send_message(chat_id, "📊 Non hai ancora iniziato nessuna streak. Scrivi 'traduzione' per fare un esercizio!")
             else:
                 msg = format_streak_message(streak, max_streak)
                 bot.send_message(chat_id, msg.strip())
@@ -1111,6 +1264,16 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 call.message, chat_id,
                 from_user=getattr(call, "from_user", None),
             )
+        if _mode(storage, chat_id) != LEZIONI_STATUS:
+            # Old lesson buttons tapped from idle/another mode:
+            # keyboard appears again for the lesson flow.
+            _set_mode(storage, chat_id, LEZIONI_STATUS)
+            bot.send_message(
+                chat_id,
+                "📚 Modalità lezioni. Tocca Chiudi lezioni "
+                "quando vuoi uscire.",
+                reply_markup=lezioni_keyboard(),
+            )
         handle_lesson_callback(bot, call, storage)
 
     # Personal-words wizard buttons (pw: prefix). Same
@@ -1199,10 +1362,9 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
         if action in ("traduzione", "ancora"):  # ancora: legacy callback from old buttons
             send_chat_action(bot, chat_id, "typing")
-            bot.send_message(
-                chat_id,
+            enter_traduzione(
+                bot, storage, chat_id,
                 "🔄 Avvio un nuovo esercizio...",
-                reply_markup=home_keyboard_for(storage, chat_id),
             )
             threading.Thread(
                 target=trigger_morning_task_fn,
@@ -1228,10 +1390,12 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 message_id=getattr(call.message, "message_id", None),
             )
         elif action == "lezioni":
-            send_lesson_list(bot, storage, chat_id)
+            enter_lezioni(bot, storage, chat_id)
         elif action == "context":
             send_context(bot, storage, chat_id)
         elif action == "conversation":
+            _leave_other_modes(
+                storage, chat_id, CONVERSATION_STATUS)
             send_chat_action(bot, chat_id, "typing")
             threading.Thread(
                 target=start_conversation,
