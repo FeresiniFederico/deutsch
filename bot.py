@@ -418,6 +418,17 @@ def send_daily_content(
     # history, lesson attempt) are left exactly as they
     # are; only the Comincia traduzione tap switches, via
     # the same cleanup the Traduzione button performs.
+    if is_auto and not in_other_mode:
+        # Re-read: user may have entered lezioni/conversation
+        # while the exercise was being generated/sent; never
+        # overwrite that newer status.
+        try:
+            raw = storage_service.get_user_status(chat_id)
+            now = raw.strip().upper() if isinstance(raw, str) else ""
+            if now and now != TRADUZIONE_STATUS:
+                in_other_mode = True
+        except Exception:
+            pass
     if not in_other_mode:
         try:
             storage_service.set_user_status(

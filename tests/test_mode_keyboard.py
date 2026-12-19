@@ -33,6 +33,8 @@ class FakeStorage:
         self.history = []
         self.abandoned = 0
         self.registered = []
+        self.wizard = None
+        self.lesson_session = None
 
     def ensure_user(self, chat_id, username=None, first_name=None):
         self.registered.append(chat_id)
@@ -60,7 +62,17 @@ class FakeStorage:
         self.history = list(messages)
 
     def get_active_lesson_session(self, chat_id):
-        return None
+        return self.lesson_session
+
+    def get_lesson_session(self, chat_id, session_id):
+        return self.lesson_session
+
+    def get_personal_word_wizard(self, chat_id):
+        return self.wizard
+
+    def clear_personal_word_wizard(self, chat_id):
+        self.wizard = None
+        return True
 
     def abandon_lesson_sessions(self, chat_id):
         self.abandoned += 1
@@ -169,6 +181,7 @@ class TestTraduzioneMode(unittest.TestCase):
 
     def test_solution_still_corrected_in_mode(self):
         storage = FakeStorage(status=TRADUZIONE_STATUS)
+        storage.exercise = "Traduci: vado a casa."
         bot, captured, _trigger = _handlers(storage)
         with patch(
                 "handlers.telegram.handle_student_solution") as solve, \
@@ -360,3 +373,109 @@ class TestOracleModeStatus(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStatusRoutingMatrix(unittest.TestCase):
+    """Status x free-text: each mode interprets text itself."""
+
+    def _run(self, storage, text):
+        bot, captured, trigger = _handlers(storage)
+        with patch("handlers.telegram.threading.Thread") as thread:
+            thread.side_effect = lambda target, args, daemon: MagicMock(
+                start=lambda: target(*args))
+            captured["message"](_message(text))
+        return bot, captured, trigger
+
+    def test_traduzione_answer_not_intercepted_by_stale_lesson(self):
+        storage = FakeStorage(status=TRADUZIONE_STATUS)
+        storage.exercise = "Traduci: vado a casa."
+        storage.lesson_session = {"session_id": 9, "state": "active"}
+        with patch("handlers.telegram.handle_lesson_text_answer",
+                   return_value=True) as lesson, \
+                patch("handlers.telegram.handle_student_solution") as solve:
+            self._run(storage, "Ich gehe nach Hause")
+        lesson.assert_not_called()
+        solve.assert_called_once()
+
+    def test_idle_text_not_intercepted_by_stale_lesson(self):
+        storage = FakeStorage(status="")
+        storage.lesson_session = {"session_id": 9, "state": "active"}
+        with patch("handlers.telegram.handle_lesson_text_answer",
+                   return_value=True) as lesson:
+            bot, _, _ = self._run(storage, "der Hund")
+        lesson.assert_not_called()
+        self.assertGreaterEqual(storage.abandoned, 1)
+        self.assertIn("Facciamo un po' di pratica?",
+                      bot.send_message.call_args.args[1])
+
+    def test_lezioni_text_without_session_not_traduzione(self):
+        storage = FakeStorage(status=LEZIONI_STATUS)
+        with patch("handlers.telegram.handle_lesson_text_answer",
+                   return_value=False), \
+                patch("handlers.telegram.handle_student_solution") as solve:
+            bot, _, _ = self._run(storage, "Ich gehe nach Hause")
+        solve.assert_not_called()
+        self.assertIn("Scegli un capitolo",
+                      bot.send_message.call_args.args[1])
+        self.assertEqual(storage.status, LEZIONI_STATUS)
+
+    def test_lezioni_text_with_session_is_lesson_answer(self):
+        storage = FakeStorage(status=LEZIONI_STATUS)
+        with patch("handlers.telegram.handle_lesson_text_answer",
+                   return_value=True) as lesson, \
+                patch("handlers.telegram.handle_student_solution") as solve:
+            self._run(storage, "der Hund")
+        lesson.assert_called_once()
+        solve.assert_not_called()
+
+    def test_traduzione_text_without_exercise_serves_next(self):
+        storage = FakeStorage(status=TRADUZIONE_STATUS)
+        storage.exercise = ""
+        with patch("handlers.telegram.handle_student_solution") as solve:
+            _, _, trigger = self._run(storage, "Ich gehe")
+        solve.assert_not_called()
+        trigger.assert_called_once()
+        self.assertEqual(storage.status, TRADUZIONE_STATUS)
+
+    def test_home_label_escapes_wizard(self):
+        storage = FakeStorage(status="")
+        storage.wizard = {"step": "add_word", "data": {},
+                          "expired": False}
+        storage.exercise = "Traduci: piove."
+        with patch("handlers.telegram.handle_personal_word_text",
+                   return_value=True) as wizard:
+            self._run(storage, "✏️ Traduzione")
+        wizard.assert_not_called()
+        self.assertIsNone(storage.wizard)
+        self.assertEqual(storage.status, TRADUZIONE_STATUS)
+
+    def test_slash_command_escapes_wizard_and_conversation(self):
+        storage = FakeStorage(status=CONVERSATION_STATUS)
+        storage.wizard = {"step": "add_word", "data": {},
+                          "expired": False}
+        storage.exercise = "Traduci: piove."
+        with patch("handlers.telegram.handle_personal_word_text",
+                   return_value=True) as wizard, \
+                patch("handlers.telegram.handle_conversation_reply") as reply:
+            self._run(storage, "/traduzione")
+        wizard.assert_not_called()
+        reply.assert_not_called()
+        self.assertEqual(storage.status, TRADUZIONE_STATUS)
+
+    def test_conversation_status_set_before_async_start(self):
+        storage = FakeStorage(status=LEZIONI_STATUS)
+        bot, captured, _ = _handlers(storage)
+        # Thread never runs: status must already be conversation.
+        with patch("handlers.telegram.threading.Thread") as thread:
+            thread.return_value = MagicMock()
+            captured["message"](_message("conversation"))
+        self.assertEqual(storage.status, CONVERSATION_STATUS)
+        self.assertGreaterEqual(storage.abandoned, 1)
+
+    def test_enter_traduzione_abandons_diverged_lesson_session(self):
+        storage = FakeStorage(status="")
+        storage.lesson_session = {"session_id": 9, "state": "active"}
+        storage.exercise = "Traduci: piove."
+        self._run(storage, "/traduzione")
+        self.assertEqual(storage.status, TRADUZIONE_STATUS)
+        self.assertGreaterEqual(storage.abandoned, 1)
