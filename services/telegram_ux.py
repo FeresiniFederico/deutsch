@@ -196,8 +196,11 @@ CONVERSATION_BUTTONS = (
     ("⏹ Chiudi conversazione", "stop"),
     ("💡 Aiuto", "hint"),
 )
-# The one button in traduzione mode: exit to idle.
-TRADUZIONE_BUTTONS = (("Traduco dopo", "traduzione_exit"),)
+# Traduzione mode: discard for a new exercise, or exit to idle.
+TRADUZIONE_BUTTONS = (
+    ("Nuovo esercizio", "traduzione_new"),
+    ("Traduco dopo", "traduzione_exit"),
+)
 # The one button in lezioni mode: exit to idle. Lesson
 # navigation itself is inline buttons + typed answers.
 LEZIONI_BUTTONS = (("Chiudi lezioni", "lezioni_exit"),)
@@ -256,9 +259,9 @@ def conversation_keyboard() -> ReplyKeyboardMarkup:
 
 
 def traduzione_keyboard() -> ReplyKeyboardMarkup:
-    """Traduzione mode: only the "Traduco dopo" exit button."""
+    """Traduzione mode: Nuovo esercizio above Traduco dopo."""
     return _reply_keyboard(
-        [[TRADUZIONE_BUTTONS[0][0]]],
+        [[TRADUZIONE_BUTTONS[0][0]], [TRADUZIONE_BUTTONS[1][0]]],
         "Scrivi la tua traduzione…",
     )
 
@@ -810,4 +813,69 @@ def update_progress_card(bot, storage, chat_id) -> bool:
                     "Pinning progress card for chat %s failed: %s",
                     chat_id, e,
                 )
+    return True
+
+
+def restore_progress_card(bot, storage, chat_id) -> bool:
+    """Send a fresh progress card and pin it, replacing the old.
+
+    Exit-to-idle must not merely edit the stored card in
+    place: if that message was unpinned (or the pin was
+    replaced), editing succeeds invisibly and the user sees
+    no pinned card at all -- Federico's PR #63 report. A
+    fresh send + pin makes the card visible again; the old
+    pin is removed after the new one is stored. Callers send
+    the ReplyKeyboardRemove message AFTER this, so keyboard
+    removal is the last markup the client receives.
+    """
+    persistent = getattr(storage, "supports_pinned_progress", False) is True
+    old_id = None
+    if persistent:
+        try:
+            old_id = storage.get_pinned_progress_message_id(chat_id)
+        except Exception:
+            old_id = None
+    if not old_id:
+        old_id = _progress_card_cache.get(chat_id)
+    try:
+        sent = bot.send_message(
+            chat_id, _progress_card_text(storage, chat_id),
+            parse_mode="HTML", reply_markup=progress_card_buttons(),
+        )
+    except Exception as e:
+        logger.warning(
+            "Progress card restore send failed for chat %s: %s",
+            chat_id, e,
+        )
+        return False
+    new_id = getattr(sent, "message_id", None)
+    if not new_id:
+        return True
+    _progress_card_cache[chat_id] = new_id
+    if persistent:
+        try:
+            storage.set_pinned_progress_message_id(chat_id, new_id)
+        except Exception as e:
+            logger.warning(
+                "Could not store pinned progress id for chat "
+                "%s: %s", chat_id, e,
+            )
+    try:
+        bot.pin_chat_message(
+            chat_id, new_id, disable_notification=True,
+        )
+    except Exception as e:
+        logger.warning(
+            "Pinning restored progress card for chat %s "
+            "failed: %s", chat_id, e,
+        )
+        return False
+    if old_id and old_id != new_id:
+        try:
+            bot.unpin_chat_message(chat_id, old_id)
+        except Exception as e:
+            logger.info(
+                "Unpinning old progress card for chat %s "
+                "failed (harmless): %s", chat_id, e,
+            )
     return True

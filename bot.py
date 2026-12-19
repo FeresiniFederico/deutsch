@@ -419,7 +419,7 @@ def send_daily_content(
         bot.send_message(
             chat_id,
             "✍️ Rispondi con la tua soluzione e te la correggo. "
-            "Se preferisci farlo dopo, tocca Traduco dopo.",
+            "Nuovo esercizio lo scarta; Traduco dopo esce.",
             reply_markup=traduzione_keyboard(),
         )
     except Exception as e:
