@@ -1,0 +1,259 @@
+"""Mode status + keyboard redesign.
+
+Traduzione/lezioni/conversation are DB modes (users.status);
+each shows only its exit reply keyboard. Idle (empty status)
+removes the reply keyboard: only the pinned progress card.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.stubs import install_stubs
+
+install_stubs()
+
+import unittest
+from unittest.mock import MagicMock, patch
+
+from services.storage import (
+    CONVERSATION_STATUS,
+    LEZIONI_STATUS,
+    TRADUZIONE_STATUS,
+)
+
+
+class FakeStorage:
+    """One status string, like the Oracle users row."""
+
+    supports_pinned_progress = False
+
+    def __init__(self, status=""):
+        self.status = status
+        self.history = []
+        self.abandoned = 0
+        self.registered = []
+
+    def ensure_user(self, chat_id, username=None, first_name=None):
+        self.registered.append(chat_id)
+        return False
+
+    def get_user_tier(self, chat_id):
+        return "free"
+
+    def get_user_status(self, chat_id):
+        return self.status
+
+    def set_user_status(self, chat_id, status):
+        self.status = status
+
+    def get_conversation_status(self, chat_id):
+        return CONVERSATION_STATUS if self.status == CONVERSATION_STATUS else ""
+
+    def set_conversation_status(self, chat_id, status):
+        self.status = status
+
+    def get_conversation_history(self, chat_id):
+        return list(self.history)
+
+    def set_conversation_history(self, chat_id, messages):
+        self.history = list(messages)
+
+    def get_active_lesson_session(self, chat_id):
+        return None
+
+    def abandon_lesson_sessions(self, chat_id):
+        self.abandoned += 1
+
+    def get_user_level(self, chat_id):
+        return "A2"
+
+    def get_streak(self, chat_id=None):
+        return (3, 5)
+
+    def is_admin(self, chat_id):
+        return False
+
+
+def _handlers(storage):
+    from handlers.telegram import register_handlers
+
+    bot = MagicMock()
+    captured = {"callbacks": []}
+
+    def message_handler(func=None):
+        def decorator(fn):
+            captured["message"] = fn
+            return fn
+        return decorator
+
+    def callback_handler(func=None):
+        def decorator(fn):
+            captured["callbacks"].append((func, fn))
+            return fn
+        return decorator
+
+    bot.message_handler.side_effect = message_handler
+    bot.callback_query_handler.side_effect = callback_handler
+    trigger = MagicMock()
+    register_handlers(
+        bot=bot, storage=storage, gemini=MagicMock(),
+        trigger_morning_task_fn=trigger,
+    )
+    return bot, captured, trigger
+
+
+def _message(text, chat_id=123):
+    message = MagicMock()
+    message.text = text
+    message.chat.id = chat_id
+    message.message_id = 1
+    message.from_user.username = "anna"
+    message.from_user.first_name = "Anna"
+    return message
+
+
+def _labels(markup):
+    labels = []
+    for row in getattr(markup, "keyboard", []) or []:
+        for button in row:
+            labels.append(
+                button.get("text") if isinstance(button, dict)
+                else getattr(button, "text", button))
+    return labels
+
+
+def _sent_markups(bot):
+    return [
+        c.kwargs.get("reply_markup")
+        for c in bot.send_message.call_args_list
+    ]
+
+
+class TestTraduzioneMode(unittest.TestCase):
+    def test_enter_then_traduco_dopo_exits_to_idle(self):
+        storage = FakeStorage()
+        bot, captured, trigger = _handlers(storage)
+        with patch("handlers.telegram.threading.Thread") as thread, \
+                patch("handlers.telegram.traduzione_keyboard",
+                      return_value="TRADUZIONE_KB"):
+            thread.side_effect = lambda target, args, daemon: MagicMock(
+                start=lambda: target(*args))
+            captured["message"](_message("traduzione"))
+        self.assertEqual(storage.status, TRADUZIONE_STATUS)
+        trigger.assert_called_once()
+        self.assertIn("TRADUZIONE_KB", _sent_markups(bot))
+
+        bot.reset_mock()
+        with patch("handlers.telegram.update_progress_card") as card, \
+                patch("handlers.telegram.remove_keyboard",
+                      return_value="REMOVE_KB"):
+            captured["message"](_message("Traduco dopo"))
+        self.assertEqual(storage.status, "")
+        card.assert_called_once()
+        # Exit message carries ReplyKeyboardRemove (no keyboard).
+        self.assertIn("REMOVE_KB", _sent_markups(bot))
+
+    def test_solution_still_corrected_in_mode(self):
+        storage = FakeStorage(status=TRADUZIONE_STATUS)
+        bot, captured, _trigger = _handlers(storage)
+        with patch(
+                "handlers.telegram.handle_student_solution") as solve, \
+                patch("handlers.telegram.threading.Thread") as thread:
+            thread.side_effect = lambda target, args, daemon: MagicMock(
+                start=lambda: target(*args))
+            captured["message"](_message("Ich gehe nach Hause"))
+        solve.assert_called_once()
+        self.assertEqual(storage.status, TRADUZIONE_STATUS)
+
+
+class TestLezioniMode(unittest.TestCase):
+    def test_enter_keyboard_then_chiudi_exits(self):
+        storage = FakeStorage()
+        bot, captured, _trigger = _handlers(storage)
+        with patch(
+                "handlers.telegram.send_lesson_list",
+                return_value=True) as lesson, \
+                patch("handlers.telegram.lezioni_keyboard",
+                      return_value="LEZIONI_KB"):
+            captured["message"](_message("/lezioni"))
+        lesson.assert_called_once()
+        self.assertEqual(storage.status, LEZIONI_STATUS)
+        self.assertIn("LEZIONI_KB", _sent_markups(bot))
+
+        with patch("handlers.telegram.update_progress_card"):
+            captured["message"](_message("Chiudi lezioni"))
+        self.assertEqual(storage.status, "")
+        self.assertEqual(storage.abandoned, 1)
+
+    def test_unavailable_lessons_fall_back_to_idle(self):
+        storage = FakeStorage()
+        bot, captured, _trigger = _handlers(storage)
+        with patch(
+                "handlers.telegram.send_lesson_list",
+                return_value=False), \
+                patch("handlers.telegram.update_progress_card"):
+            captured["message"](_message("/lezioni"))
+        self.assertEqual(storage.status, "")
+
+    def test_switch_lezioni_to_traduzione_abandons_session(self):
+        storage = FakeStorage(status=LEZIONI_STATUS)
+        bot, captured, _trigger = _handlers(storage)
+        with patch("handlers.telegram.threading.Thread") as thread:
+            thread.side_effect = lambda target, args, daemon: MagicMock(
+                start=lambda: target(*args))
+            captured["message"](_message("/traduzione"))
+        self.assertEqual(storage.status, TRADUZIONE_STATUS)
+        self.assertEqual(storage.abandoned, 1)
+
+
+class TestModeSwitches(unittest.TestCase):
+    def test_lezioni_from_conversation_clears_history(self):
+        storage = FakeStorage(status=CONVERSATION_STATUS)
+        storage.history = [{"role": "user", "text": "x"}]
+        bot, captured, _trigger = _handlers(storage)
+        with patch(
+                "handlers.telegram.send_lesson_list",
+                return_value=True):
+            captured["message"](_message("/lezioni"))
+        self.assertEqual(storage.status, LEZIONI_STATUS)
+        self.assertEqual(storage.history, [])
+
+    def test_start_resets_any_mode_to_idle(self):
+        storage = FakeStorage(status=TRADUZIONE_STATUS)
+        bot, captured, _trigger = _handlers(storage)
+        with patch("handlers.telegram.update_progress_card"):
+            captured["message"](_message("/start"))
+        self.assertEqual(storage.status, "")
+
+    def test_stop_exits_traduzione(self):
+        storage = FakeStorage(status=TRADUZIONE_STATUS)
+        bot, captured, _trigger = _handlers(storage)
+        with patch("handlers.telegram.update_progress_card"):
+            captured["message"](_message("stop"))
+        self.assertEqual(storage.status, "")
+
+
+class TestOracleModeStatus(unittest.TestCase):
+    def test_status_round_trip_all_modes(self):
+        from tests.test_oracle_storage import make_storage
+
+        storage, db = make_storage()
+        storage.ensure_user(1)
+        for status, db_value in [
+                (TRADUZIONE_STATUS, "traduzione"),
+                (LEZIONI_STATUS, "lezioni"),
+                (CONVERSATION_STATUS, "conversation")]:
+            storage.set_user_status(1, status)
+            self.assertEqual(db.users[1]["status"], db_value)
+            self.assertEqual(storage.get_user_status(1), status)
+        # Conversation wrapper only reports conversation mode.
+        storage.set_user_status(1, TRADUZIONE_STATUS)
+        self.assertEqual(storage.get_conversation_status(1), "")
+        storage.set_user_status(1, "")
+        self.assertEqual(db.users[1]["status"], "idle")
+        self.assertEqual(storage.get_user_status(1), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

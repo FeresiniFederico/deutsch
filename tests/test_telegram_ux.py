@@ -84,44 +84,26 @@ class TestCommandMenu(unittest.TestCase):
 
 
 class TestKeyboards(unittest.TestCase):
-    def test_home_labels_map_to_commands(self):
-        for label, command in ux.HOME_BUTTONS:
+    def test_legacy_home_labels_still_map(self):
+        # No home keyboard is sent anymore; labels from a
+        # keyboard rendered before the redesign keep working.
+        for label, command in ux._LEGACY_HOME_LABELS.items():
             self.assertEqual(ux.canonical_input(label), command)
         self.assertIsNone(ux.canonical_input("Ich bin müde."))
         self.assertEqual(ux.canonical_input("⏹ Stop"), "stop")
-        # Legacy streak button still works silently.
         self.assertEqual(ux.canonical_input("🔥 Streak"), "streak")
+        for lvl in ("A1", "A2", "B1", "B2", "C1", "C2"):
+            self.assertEqual(
+                ux.canonical_input(f"🎓 {lvl}"), "livello")
 
-    def test_home_keyboard_shows_actual_level(self):
-        class FakeButton:
-            def __init__(self, text):
-                self.text = text
-
-        class FakeMarkup:
-            def __init__(self, **kwargs):
-                self.keyboard = []
-
-            def row(self, *buttons):
-                self.keyboard.append(
-                    [{"text": b.text} for b in buttons])
-
-            def to_json(self):
-                return json.dumps({"keyboard": self.keyboard})
-
-        def labels(markup):
-            return [b["text"] for row in
-                    json.loads(markup.to_json())["keyboard"]
-                    for b in row]
-
-        with patch.object(ux, "KeyboardButton", FakeButton), \
-                patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup):
-            for lvl in ("A1", "A2", "B1", "B2", "C1", "C2"):
-                self.assertIn(f"🎓 {lvl}", labels(ux.home_keyboard(lvl)))
-                self.assertNotIn("🔥 Streak", labels(ux.home_keyboard(lvl)))
-                self.assertEqual(
-                    ux.canonical_input(f"🎓 {lvl}"), "livello")
-            self.assertIn("🎓 A1", labels(ux.home_keyboard()))
-            self.assertIn("🎓 A1", labels(ux.home_keyboard("bogus")))
+    def test_mode_exit_labels_map(self):
+        self.assertEqual(
+            ux.canonical_input("Traduco dopo"), "traduzione_exit")
+        self.assertEqual(
+            ux.canonical_input("Chiudi lezioni"), "lezioni_exit")
+        # Inside conversation they are ordinary replies.
+        self.assertIsNone(ux.canonical_input(
+            "Traduco dopo", in_conversation=True))
 
     def test_conversation_labels_only_stop_hint(self):
         self.assertEqual(
@@ -135,18 +117,13 @@ class TestKeyboards(unittest.TestCase):
                 "⏹ Chiudi conversazione", in_conversation=True),
             "stop",
         )
-        # Home labels are conversation replies inside the mode.
         self.assertIsNone(
             ux.canonical_input("📚 Lezioni", in_conversation=True),
         )
 
-    def test_keyboards_carry_labels_and_serialize(self):
-        # Fake mimics pyTelegramBotAPI: row() converts buttons to
-        # plain dicts, and to_json() is json.dumps of the markup.
-        # Regression: _reply_keyboard used to overwrite
-        # markup.keyboard with raw KeyboardButton objects, so
-        # every reply keyboard raised "KeyboardButton is not
-        # JSON serializable" in production (2026-12-17).
+    def test_mode_keyboards_labels_and_serialize(self):
+        # Fake mimics pyTelegramBotAPI row()/to_json (regression:
+        # raw KeyboardButton objects are not JSON serializable).
         class FakeButton:
             def __init__(self, text):
                 self.text = text
@@ -163,23 +140,42 @@ class TestKeyboards(unittest.TestCase):
             def to_json(self):
                 return json.dumps({"keyboard": self.keyboard})
 
+        class FakeRemove:
+            def to_dict(self):
+                return {"remove_keyboard": True}
+
         with patch.object(ux, "KeyboardButton", FakeButton), \
-                patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup):
-            for markup, expected in [
-                (ux.home_keyboard(), "📚 Lezioni"),
-                (ux.conversation_keyboard(), "⏹ Chiudi conversazione"),
-                (ux.umlaut_keyboard(), "ß"),
-            ]:
+                patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup), \
+                patch.object(ux, "ReplyKeyboardRemove", FakeRemove):
+            cases = [
+                (ux.conversation_keyboard(),
+                 ["⏹ Chiudi conversazione", "💡 Aiuto"]),
+                (ux.traduzione_keyboard(), ["Traduco dopo"]),
+                (ux.lezioni_keyboard(), ["Chiudi lezioni"]),
+                (ux.umlaut_keyboard(), ["ä", "ö", "ü", "ß",
+                                         "Ä", "Ö", "Ü"]),
+            ]
+            for markup, expected in cases:
                 parsed = json.loads(markup.to_json())
                 labels = [
                     b["text"]
                     for row in parsed["keyboard"] for b in row
                 ]
-                self.assertIn(expected, labels)
+                self.assertEqual(labels, expected)
+            # Idle removes the keyboard; modes show only theirs.
             self.assertEqual(
-                _keyboard_labels(ux.conversation_keyboard()),
-                ["⏹ Chiudi conversazione", "💡 Aiuto"],
-            )
+                ux.keyboard_for_status("").to_dict(),
+                {"remove_keyboard": True})
+            self.assertEqual(
+                _keyboard_labels(ux.keyboard_for_status("TRADUZIONE")),
+                ["Traduco dopo"])
+            self.assertEqual(
+                _keyboard_labels(ux.keyboard_for_status("LEZIONI")),
+                ["Chiudi lezioni"])
+            self.assertEqual(
+                _keyboard_labels(
+                    ux.keyboard_for_status("CONVERSATION")),
+                ["⏹ Chiudi conversazione", "💡 Aiuto"])
 
 
 class TestWelcome(unittest.TestCase):
@@ -189,7 +185,7 @@ class TestWelcome(unittest.TestCase):
         storage.get_streak.return_value = (streak, 9)
         return storage
 
-    def test_new_user_welcome_preview_buttons_home_keyboard(self):
+    def test_new_user_welcome_preview_buttons_no_keyboard(self):
         bot = MagicMock()
         self.assertTrue(ux.send_welcome(
             bot, self._storage(level="A1"), 42, created=True))
@@ -222,8 +218,10 @@ class TestWelcome(unittest.TestCase):
             self.assertIn("ux:livello", callbacks)
             self.assertIn(
                 ux.WEBSITE_URL, [b.get("url") for b in buttons])
-        # Second message carries the home reply keyboard.
-        _args2, kwargs2 = bot.send_message.call_args_list[1]
+        # Second message removes the reply keyboard (idle:
+        # pinned progress card only).
+        args2, kwargs2 = bot.send_message.call_args_list[1]
+        self.assertIn("scheda progressi fissata", args2[1])
         self.assertIsNotNone(kwargs2["reply_markup"])
 
     def test_returning_user_level_and_streak(self):
@@ -240,7 +238,7 @@ class TestWelcome(unittest.TestCase):
         message = MagicMock()
         ux.send_welcome(
             bot, self._storage(), 42, created=True, message=message)
-        # Plain fallback + home keyboard message still sent.
+        # Plain fallback + keyboard-removal message still sent.
         self.assertEqual(bot.send_message.call_count, 2)
 
 

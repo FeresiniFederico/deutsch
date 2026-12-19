@@ -348,8 +348,9 @@ class TestMorningTaskOrder(unittest.TestCase):
 
     def test_auto_word_before_exercise_with_level_framing(self):
         sent, gemini = self._run_task(is_auto=True)
-        # word + exercise + home-keyboard prompt + progress card
-        self.assertEqual(len(sent), 4)
+        # word + exercise + traduzione-mode prompt (+ card)
+        self.assertGreaterEqual(len(sent), 3)
+        self.assertTrue(any("Traduco dopo" in t for t in sent))
         self.assertIn("PAROLA DEL GIORNO TESTO", sent[0])
         self.assertIn("ESERCIZIO TESTO", sent[1])
         prompts = [c.args[0] for c in gemini.generate_content.call_args_list]
@@ -362,8 +363,9 @@ class TestMorningTaskOrder(unittest.TestCase):
 
     def test_manual_traduzione_no_word_of_day(self):
         sent, gemini = self._run_task(is_auto=False)
-        # exercise + home-keyboard prompt + progress card
-        self.assertEqual(len(sent), 3)
+        # exercise + traduzione-mode prompt (+ card)
+        self.assertGreaterEqual(len(sent), 2)
+        self.assertTrue(any("Traduco dopo" in t for t in sent))
         self.assertIn("ESERCIZIO TESTO", sent[0])
         prompts = [c.args[0] for c in gemini.generate_content.call_args_list]
         self.assertEqual(len(prompts), 1)

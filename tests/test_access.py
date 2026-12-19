@@ -135,7 +135,7 @@ class TestAccessGuard(unittest.TestCase):
     def test_free_chat_can_use_current_features(self):
         bot, trigger = dispatch("traduzione", FixedTierAccess(AccessTier.FREE))
         time.sleep(0.3)
-        self.assertTrue(any("traduzione" in r for r in bot.replies))
+        self.assertTrue(any("traduzione" in t for _c, t in bot.sent))
         trigger.assert_called_once()
 
     def test_paying_chat_also_passes_the_guard(self):

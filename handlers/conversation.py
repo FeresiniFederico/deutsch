@@ -17,9 +17,11 @@ Flow:
   Gemini replies as a German teacher correcting the user's
   sentence, plus the fake person's next sentence as audio with
   hidden translation.
-- ``stop`` ends the mode. The automatic daily exercise also
-  ends it when it is sent (see bot.run_morning_task); a manual
-  ``traduzione`` run does not.
+- ``stop`` ends the mode: status back to idle, reply
+  keyboard removed, only the pinned progress card remains.
+  The automatic daily exercise also ends it when sent (see
+  bot.run_morning_task), moving the chat to traduzione mode;
+  a manual ``traduzione`` run inside the mode is a reply.
 - Only the last 7 messages are kept in the stored history
   (enforced by the storage implementations).
 
@@ -39,8 +41,9 @@ from services.storage import CONVERSATION_STATUS, StorageService
 from services.tts import create_audio_buffer
 from services.telegram_ux import (
     conversation_keyboard,
-    home_keyboard_for,
+    remove_keyboard,
     send_chat_action,
+    update_progress_card,
 )
 
 logger = logging.getLogger(__name__)
@@ -207,7 +210,7 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         bot.send_message(
             chat_id,
             "⚠️ Non sono riuscito ad avviare la conversazione. Riprova con 'conversation'.",
-            reply_markup=home_keyboard_for(storage, chat_id),
+            reply_markup=remove_keyboard(),
         )
 
 
@@ -325,7 +328,7 @@ def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
         bot.send_message(
             chat_id,
             "💬 Nessuna conversazione attiva. Scrivi 'conversation' per iniziarne una!",
-            reply_markup=home_keyboard_for(storage, chat_id),
+            reply_markup=remove_keyboard(),
         )
         return False
     storage.set_conversation_status(chat_id, "")
@@ -334,8 +337,9 @@ def stop_conversation(bot, chat_id, storage: StorageService) -> bool:
         chat_id,
         "👋 Conversazione terminata. Ottimo lavoro! "
         "Scrivi 'conversation' quando vuoi fare un'altra chiacchierata in tedesco.",
-        reply_markup=home_keyboard_for(storage, chat_id),
+        reply_markup=remove_keyboard(),
     )
+    update_progress_card(bot, storage, chat_id)
     logger.info("Conversation mode stopped for chat %s.", chat_id)
     return True
 

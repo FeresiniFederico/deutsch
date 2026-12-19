@@ -36,9 +36,10 @@ from services.word_of_day import (
     take_pool_word,
 )
 from services.exercise_text import clean_exercise_text
+from services.storage import TRADUZIONE_STATUS
 from services.telegram_ux import (
-    home_keyboard,
     setup_bot_commands,
+    traduzione_keyboard,
     update_progress_card,
 )
 
@@ -385,12 +386,23 @@ def send_daily_content(
             chat_id, e,
         )
 
+    # The exercise puts the chat in traduzione mode (DB
+    # status, either instance): typed text is the solution,
+    # the only reply button is "Traduco dopo" (exit to idle).
+    # Automatic send also ends any conversation in progress
+    # first (history cleared); manual traduzione inside a
+    # conversation never reaches here (it is a reply there).
     if is_auto:
-        # Sending the automatic daily exercise ends any
-        # conversation in progress (a manual "traduzione" run does
-        # not -- and in conversation mode "ancora" is treated
-        # as a conversation reply anyway).
         exit_conversation_for_daily_exercise(storage_service, chat_id)
+    try:
+        if storage_service.get_user_status(chat_id) == "LEZIONI":
+            storage_service.abandon_lesson_sessions(chat_id)
+        storage_service.set_user_status(chat_id, TRADUZIONE_STATUS)
+    except Exception as e:
+        logger.warning(
+            "Could not set traduzione status for chat %s: %s",
+            chat_id, e,
+        )
 
     try:
         save_last_run_date(storage_service, today_str, chat_id=chat_id)
@@ -400,20 +412,20 @@ def send_daily_content(
             chat_id, e,
         )
 
-    # Guided navigation after the exercise: home reply keyboard
-    # (so nobody has to remember command words) and the pinned
-    # progress card refreshed with the new streak. Best-effort:
-    # the exercise is already delivered.
+    # Traduzione-mode keyboard: only "Traduco dopo". The
+    # pinned progress card is refreshed too. Best-effort: the
+    # exercise is already delivered.
     try:
         bot.send_message(
             chat_id,
-            "✍️ Rispondi con la tua soluzione e te la correggo, "
-            "oppure scegli cosa fare:",
-            reply_markup=home_keyboard(content.level),
+            "✍️ Rispondi con la tua soluzione e te la correggo. "
+            "Se preferisci farlo dopo, tocca Traduco dopo.",
+            reply_markup=traduzione_keyboard(),
         )
     except Exception as e:
         logger.warning(
-            "Home keyboard send failed for chat %s: %s", chat_id, e,
+            "Traduzione keyboard send failed for chat %s: %s",
+            chat_id, e,
         )
     update_progress_card(bot, storage_service, chat_id)
 

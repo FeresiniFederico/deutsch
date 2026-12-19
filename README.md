@@ -351,10 +351,11 @@ hidden translation. The last 7 messages are kept as history
 per user through the storage service so Gemini can stay in
 character.
 
-The mode ends on `stop` or when the automatic daily exercise
-is sent; a manual `traduzione` run does not end it. Status and
-history are cleared on exit, so each conversation starts
-clean.
+The mode ends on `stop` (idle, keyboard removed) or when the
+automatic daily exercise is sent, which moves the chat to
+traduzione mode; a manual `traduzione` inside the mode is a
+conversation reply. History is cleared on exit, so each
+conversation starts clean.
 
 The storage interface is chat_id-aware
 (`get/set_conversation_status`, `get/set_conversation_history`)
@@ -550,20 +551,22 @@ breaks the exercise, conversation or correction flow.
   promotion needs no restart). Scopes only control what the
   menu shows; `/logs` authorization still checks the DB role
   on every call.
-- **Reply keyboards**: a persistent home keyboard
-  (📚 Lezioni · ✏️ Esercizio · 🎧 Audio · 💬 Conversazione ·
-  ✨ Parola · 🃏 Flashcards · 🎓 <livello attuale> · ❓ Aiuto) after
-  `/start`, help, the morning/`traduzione` exercise and the end of
-  a conversation, so nobody has to remember command words.
-  During a conversation the home keyboard is replaced by
-  ⏹ Chiudi conversazione / 💡 Aiuto, re-sent with every bot
-  message so it stays pinned; tapping it ends the conversation
-  and restores the home keyboard;
-  Hint deterministically reveals the last assistant sentence +
-  translation from stored history (no AI call). Inside
-  conversation mode home labels are conversation replies, like
-  every other command word. An umlaut keyboard helper
-  (ä/ö/ü/ß) exists for future fill-in-the-blank exercises.
+- **Mode keyboards**: exactly one mode at a time, stored in
+  `users.status` (DB, so either instance routes the same):
+  `conversation`, `traduzione` (daily/`traduzione` exercise)
+  or `lezioni`. Each mode shows only its exit reply keyboard
+  below the chat — ⏹ Chiudi conversazione / 💡 Aiuto,
+  **Traduco dopo**, **Chiudi lezioni** respectively. Exiting
+  (or `/start`, or `stop`) returns to idle: empty status,
+  `ReplyKeyboardRemove`, and only the pinned progress card
+  remains as home. There is no home reply keyboard anymore;
+  legacy home labels stay recognised silently. Switching
+  modes cleans up the one left (conversation history cleared,
+  lesson attempt abandoned); the `/parola` wizard and context
+  search keep their own DB state and precedence. Hint
+  deterministically reveals the last assistant sentence +
+  translation from stored history (no AI call). An umlaut
+  keyboard helper (ä/ö/ü/ß) exists for future exercises.
 - **Flashcards with buttons**: `flashcards` samples a set
   deterministically from the word-list context
   (`German = Italian` / `- German — Italian` lines, common

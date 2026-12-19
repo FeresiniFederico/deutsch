@@ -61,8 +61,14 @@ class PersonalWordsUnavailableError(RuntimeError):
     """Wizard table missing (deploy ahead of migration 0018)."""
 
 
-# Status value stored while a chat is in conversation mode.
+# Mode status values (users.status, lowercase in DB). Empty
+# string / "idle" means no mode: no reply keyboard, only the
+# pinned progress card. Exactly one mode at a time, stored in
+# DB so either instance routes the next message the same way.
 CONVERSATION_STATUS = "CONVERSATION"
+TRADUZIONE_STATUS = "TRADUZIONE"
+LEZIONI_STATUS = "LEZIONI"
+MODE_STATUSES = (CONVERSATION_STATUS, TRADUZIONE_STATUS, LEZIONI_STATUS)
 
 # Only the last messages of a conversation are kept, so the
 # history stays small and the Gemini prompt stays focused.
@@ -584,7 +590,20 @@ class StorageService(ABC):
     def update_last_run_date(self, date_str: str, chat_id=None) -> None:
         """Stores ``date_str`` as the last daily-run date."""
 
-    # -- Conversation mode -------------------------------------------
+    # -- Mode status -------------------------------------------------
+    # get/set_user_status are the general mode API; the
+    # conversation pair stays as a narrow wrapper for existing
+    # callers/test doubles. Defaults route through the
+    # conversation pair so simple fakes storing one status
+    # string keep working for every mode.
+
+    def get_user_status(self, chat_id: int | str) -> str:
+        """Current mode status (``MODE_STATUSES``) or "" (idle)."""
+        return self.get_conversation_status(chat_id)
+
+    def set_user_status(self, chat_id: int | str, status: str) -> None:
+        """Stores mode status (empty string = idle, no mode)."""
+        self.set_conversation_status(chat_id, status)
 
     @abstractmethod
     def get_conversation_status(self, chat_id: int | str) -> str:

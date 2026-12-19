@@ -12,11 +12,15 @@ Covered:
   scopes) plus a per-chat admin scope that also lists ``/logs``,
   and the commands menu button. Scopes only control what the
   menu shows; authorization stays in the handlers (DB role).
-- Reply keyboards: a home keyboard (so nobody has to remember
-  command words), a conversation keyboard (Stop / Hint) and an
-  umlaut keyboard helper for future fill-in-the-blank exercises.
-  Buttons send their label as a normal message; the handler maps
-  labels back to canonical commands via :func:`canonical_input`.
+- Reply keyboards exist only inside a mode: conversation
+  (Chiudi conversazione / Aiuto), traduzione (only
+  "Traduco dopo", the exit) and lezioni (only "Chiudi
+  lezioni"). Idle has no reply keyboard at all
+  (``ReplyKeyboardRemove``): navigation is the pinned
+  progress card's inline buttons plus the command menu.
+  Buttons send their label as a normal message; the handler
+  maps labels back via :func:`canonical_input`. Legacy home
+  labels stay recognised silently for old keyboards.
 - Chat actions (``typing`` / ``upload_voice`` /
   ``upload_document``) before slow AI/TTS/PDF work.
 - Reactions on correct answers and streak milestones, and
@@ -50,6 +54,7 @@ from telebot.types import (
     KeyboardButton,
     LinkPreviewOptions,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
 )
 
 logger = logging.getLogger(__name__)
@@ -73,7 +78,7 @@ PUBLIC_COMMANDS = (
     ("context", "Mostra il contesto di apprendimento"),
     ("streak", "La tua streak di giorni consecutivi"),
     ("conversation", "Conversazione in tedesco con audio"),
-    ("stop", "Termina la conversazione in corso"),
+    ("stop", "Esci dalla modalità in corso"),
 )
 
 # Admin chats additionally see /logs. Display only: the handler
@@ -170,35 +175,38 @@ def setup_admin_commands(bot, chat_id) -> bool:
 
 # ------------------------------------------------------------ reply keyboards
 
-HOME_BUTTONS = (
-    ("📚 Lezioni", "lezioni"),
-    ("✏️ Traduzione", "traduzione"),
-    ("🎧 Audio", "audio"),
-    ("💬 Conversazione", "conversation"),
-    ("✨ Parola", "word"),
-    ("🃏 Flashcards", "flashcards"),
-    ("🎓 A1", "livello"),
-    ("❓ Aiuto", "help"),
-)
+# Legacy home-keyboard labels: no home keyboard is sent
+# anymore (idle = no reply keyboard, pinned card only), but a
+# keyboard rendered before this change must keep working.
+_LEGACY_HOME_LABELS = {
+    "📚 Lezioni": "lezioni",
+    "✏️ Traduzione": "traduzione",
+    "🎧 Audio": "audio",
+    "💬 Conversazione": "conversation",
+    "✨ Parola": "word",
+    "🃏 Flashcards": "flashcards",
+    "❓ Aiuto": "help",
+    "🔥 Streak": "streak",
+    "⏹ Stop": "stop",
+}
+for _lvl in ("A1", "A2", "B1", "B2", "C1", "C2"):
+    _LEGACY_HOME_LABELS[f"🎓 {_lvl}"] = "livello"
 
 CONVERSATION_BUTTONS = (
     ("⏹ Chiudi conversazione", "stop"),
     ("💡 Aiuto", "hint"),
 )
+# The one button in traduzione mode: exit to idle.
+TRADUZIONE_BUTTONS = (("Traduco dopo", "traduzione_exit"),)
+# The one button in lezioni mode: exit to idle. Lesson
+# navigation itself is inline buttons + typed answers.
+LEZIONI_BUTTONS = (("Chiudi lezioni", "lezioni_exit"),)
 
-# Labels that mean the same outside conversation mode. Inside a
-# conversation only Stop/Hint are commands; every other label is
-# a conversation reply, exactly like the command words today.
-_LABEL_TO_COMMAND = {label: command for label, command in HOME_BUTTONS}
-# Actual-level button: every CEFR label opens the level picker.
-for _lvl in ("A1", "A2", "B1", "B2", "C1", "C2"):
-    _LABEL_TO_COMMAND[f"🎓 {_lvl}"] = "livello"
-# Old streak button still recognised silently after deploy.
-_LABEL_TO_COMMAND["🔥 Streak"] = "streak"
-_LABEL_TO_COMMAND["⏹ Chiudi conversazione"] = "stop"
-# Old label still recognised so a keyboard rendered before the
-# rename keeps working after deploy.
-_LABEL_TO_COMMAND["⏹ Stop"] = "stop"
+_LABEL_TO_COMMAND = dict(_LEGACY_HOME_LABELS)
+for _buttons in (CONVERSATION_BUTTONS, TRADUZIONE_BUTTONS,
+                 LEZIONI_BUTTONS):
+    for _label, _command in _buttons:
+        _LABEL_TO_COMMAND[_label] = _command
 
 
 def canonical_input(text: str, *, in_conversation: bool = False) -> str | None:
@@ -230,44 +238,75 @@ def _reply_keyboard(rows, placeholder: str) -> ReplyKeyboardMarkup:
     return markup
 
 
-def home_keyboard(level: str | None = None) -> ReplyKeyboardMarkup:
-    """Persistent home navigation, shown after /start and mornings.
-
-    The level button displays the user's actual German level
-    (e.g. "🎓 A2") and opens the /livello picker when tapped.
-    """
-    lvl = (level or "A1").strip().upper()
-    if lvl not in ("A1", "A2", "B1", "B2", "C1", "C2"):
-        lvl = "A1"
-    labels = [
-        f"🎓 {lvl}" if command == "livello" else label
-        for label, command in HOME_BUTTONS
-    ]
-    rows = [labels[i:i + 2] for i in range(0, len(labels), 2)]
-    return _reply_keyboard(rows, "Scegli cosa fare, o scrivi la soluzione…")
-
-
-def home_keyboard_for(storage, chat_id) -> ReplyKeyboardMarkup:
-    """Home keyboard labelled with the user's stored level."""
-    try:
-        level = storage.get_user_level(chat_id)
-    except Exception:
-        level = None
-    return home_keyboard(level)
+def remove_keyboard() -> ReplyKeyboardRemove:
+    """Idle: reply keyboard disappears, pinned card only."""
+    return ReplyKeyboardRemove()
 
 
 def conversation_keyboard() -> ReplyKeyboardMarkup:
     """Fixed close button while a conversation is running.
 
-    Persistent + resized (see _reply_keyboard) and re-sent with
-    every bot message in conversation mode, so the close button
-    stays fixed below the keyboard for the whole conversation.
-    Close gets its own full-width row; Aiuto sits below it.
+    Persistent + resized and re-sent with every bot message in
+    conversation mode. Close full-width; Aiuto below it.
     """
     return _reply_keyboard(
         [[CONVERSATION_BUTTONS[0][0]], [CONVERSATION_BUTTONS[1][0]]],
         "Rispondi in tedesco…",
     )
+
+
+def traduzione_keyboard() -> ReplyKeyboardMarkup:
+    """Traduzione mode: only the "Traduco dopo" exit button."""
+    return _reply_keyboard(
+        [[TRADUZIONE_BUTTONS[0][0]]],
+        "Scrivi la tua traduzione…",
+    )
+
+
+def lezioni_keyboard() -> ReplyKeyboardMarkup:
+    """Lezioni mode: only the "Chiudi lezioni" exit button."""
+    return _reply_keyboard(
+        [[LEZIONI_BUTTONS[0][0]]],
+        "Scegli un capitolo o scrivi la risposta…",
+    )
+
+
+def keyboard_for_status(status: str):
+    """Reply keyboard matching a mode status (idle = removed)."""
+    status = (status or "").strip().upper()
+    if status == "CONVERSATION":
+        return conversation_keyboard()
+    if status == "TRADUZIONE":
+        return traduzione_keyboard()
+    if status == "LEZIONI":
+        return lezioni_keyboard()
+    return remove_keyboard()
+
+
+def keyboard_for(storage, chat_id):
+    """Mode keyboard for the user's stored status.
+
+    Generic messages (help, level confirmation) carry this so
+    they never resurrect a home keyboard in idle nor strip the
+    exit button inside a mode. Storage failure: remove, the
+    safe idle default.
+    """
+    status = ""
+    try:
+        value = storage.get_user_status(chat_id)
+        if isinstance(value, str):
+            status = value
+    except Exception:
+        pass
+    if status.strip().upper() not in (
+            "CONVERSATION", "TRADUZIONE", "LEZIONI"):
+        try:
+            if storage.get_conversation_status(
+                    chat_id) == "CONVERSATION":
+                status = "CONVERSATION"
+        except Exception:
+            pass
+    return keyboard_for_status(status)
 
 
 def umlaut_keyboard() -> ReplyKeyboardMarkup:
@@ -487,8 +526,8 @@ def send_welcome(bot, storage, chat_id, created: bool,
 
     Telegram allows one reply_markup per message, so the
     welcome carries the inline buttons (and the website link
-    preview above the text) and a short follow-up carries the
-    persistent 8-button home reply keyboard.
+    preview above the text) and a short follow-up removes any
+    reply keyboard: idle navigation is the pinned card.
     """
     try:
         level = (storage.get_user_level(chat_id) or "A1").upper()
@@ -522,8 +561,10 @@ def send_welcome(bot, storage, chat_id, created: bool,
         bot.send_message(chat_id, text)
     bot.send_message(
         chat_id,
-        "⌨️ Qui sotto trovi sempre i pulsanti principali.",
-        reply_markup=home_keyboard(level),
+        "📌 La scheda progressi fissata in alto è la tua "
+        "home: da lì parti con lezioni, traduzione e "
+        "conversazione.",
+        reply_markup=remove_keyboard(),
     )
     return True
 
