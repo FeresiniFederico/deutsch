@@ -577,7 +577,8 @@ class StorageService(ABC):
         serves the next exercise instead of resending the
         solved one. Default stores an empty current exercise;
         backends must make the empty latest row win over
-        older exercises.
+        older exercises. Oracle overrides this: '' is NULL
+        there, so it marks answered_at instead.
         """
         self.update_exercise("", chat_id)
 
