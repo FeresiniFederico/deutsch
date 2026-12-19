@@ -33,7 +33,7 @@ class FakeDB:
         }
         # Legacy deprecated table rows: code must never read them.
         self.words = []          # (chat_id, word, translation, seq)
-        self.user_exercises = []  # (chat_id, custom_content, seq)
+        self.user_exercises = []  # [chat_id, custom_content, seq, answered]
         self.sessions = []       # dicts
         self.messages = []       # dicts
         self.current_schemas = []  # ALTER SESSION ... values seen
@@ -124,15 +124,32 @@ class FakeCursor:
         # branch: touching the deprecated per-word table or
         # mutating the common list from user code must fail.
         elif s.startswith("SELECT UE.CUSTOM_CONTENT"):
-            rows = [(c, None) for cid, c, seq in
+            rows = [(c, None, "answered" if answered else None)
+                    for cid, c, seq, answered in
                     sorted(db.user_exercises, key=lambda x: -x[2])
                     if cid == p["chat_id"]]
             self.rows = rows[:1]
         elif s.startswith("SELECT E.CONTENT FROM USERS"):
             self.rows = []
         elif s.startswith("INSERT INTO USER_EXERCISES"):
+            # Oracle semantics: '' is NULL, so an empty marker
+            # violates ck_ue_content. Reproduce it: fakes that
+            # accept "" hid the broken clear for weeks.
+            if not p["custom_content"]:
+                raise Exception(
+                    "ORA-02290: check constraint ck_ue_content")
             db.user_exercises.append(
-                (p["chat_id"], p["custom_content"], db.next_seq()))
+                [p["chat_id"], p["custom_content"],
+                 db.next_seq(), False])
+        elif s.startswith("UPDATE USER_EXERCISES SET ANSWERED_AT"):
+            rows = [r for r in db.user_exercises
+                    if r[0] == p["chat_id"]]
+            if rows:
+                latest = max(rows, key=lambda x: x[2])
+                if not latest[3]:
+                    latest[3] = True
+        elif s.startswith("UPDATE USERS SET CURRENT_EXERCISE_ID"):
+            pass  # legacy pointer cleared; fake has none
         elif s.startswith("SELECT STREAK, MAX_STREAK FROM USERS"):
             u = db.users[p["chat_id"]]
             self.rows = [(u["streak"], u["max_streak"])]
@@ -355,6 +372,14 @@ class TestPerUserIsolation(unittest.TestCase):
         storage.update_exercise("Esercizio due", chat_id=2)
         self.assertEqual(storage.get_exercise(1), "Esercizio uno")
         self.assertEqual(storage.get_exercise(2), "Esercizio due")
+        # Clear marks answered_at (Oracle '' = NULL made the
+        # old empty-row marker fail ck_ue_content silently):
+        # solved exercise must not resurrect, other user safe.
+        storage.clear_current_exercise(1)
+        self.assertEqual(storage.get_exercise(1), "")
+        self.assertEqual(storage.get_exercise(2), "Esercizio due")
+        storage.update_exercise("Esercizio tre", chat_id=1)
+        self.assertEqual(storage.get_exercise(1), "Esercizio tre")
 
         storage.update_streak(5, 9, chat_id=1)
         self.assertEqual(storage.get_streak(1), (5, 9))

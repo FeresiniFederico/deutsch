@@ -768,20 +768,17 @@ def handle_student_solution(
             level=_user_level(storage, chat_id),
         )
         correction_reply = gemini.generate_content(prompt)
+        # Claim/clear BEFORE sending the correction: a message
+        # typed the moment the correction appears must not be
+        # corrected against the solved exercise again. Only
+        # clear if still the same exercise (Nuovo esercizio/
+        # morning may have replaced it while Gemini thought).
+        # A clear failure propagates to the visible error
+        # reply below instead of being swallowed.
+        if exercise_context and \
+                storage.get_exercise(chat_id) == exercise_context:
+            storage.clear_current_exercise(chat_id)
         send_long_message(bot=bot, chat_id=chat_id, text=correction_reply, parse_mode="HTML")
-        # Solved: next /traduzione advances instead of
-        # resending this exercise.
-        try:
-            # Async correction: only clear if still the same
-            # exercise (Nuovo esercizio/morning may have
-            # replaced it while Gemini was thinking).
-            if storage.get_exercise(chat_id) == exercise_context:
-                storage.clear_current_exercise(chat_id)
-        except Exception as e:
-            logger.warning(
-                "Could not clear solved exercise for chat %s: %s",
-                chat_id, e,
-            )
 
         # Update streak: the student actually did the exercise today
         from datetime import datetime
@@ -805,24 +802,17 @@ def handle_student_solution(
                 )
         update_progress_card(bot, storage, chat_id)
 
-        # One-tap next exercise: the Traduzione inline button
-        # right under the correction (callback ux:traduzione).
-        try:
-            markup = InlineKeyboardMarkup()
-            markup.row(InlineKeyboardButton(
-                "✏️ Traduzione — nuovo esercizio",
-                callback_data=f"{PROGRESS_CALLBACK_PREFIX}traduzione",
-            ))
-            bot.send_message(
-                chat_id,
-                "Vuoi continuare con un nuovo esercizio?",
-                reply_markup=markup,
-            )
-        except Exception as e:
-            logger.warning(
-                "Traduzione button send failed for chat %s: %s",
-                chat_id, e,
-            )
+        # Final message carries the traduzione reply keyboard
+        # as last markup: typing the answer replaced the
+        # button area with the system keyboard, and only a
+        # ReplyKeyboardMarkup message brings Nuovo esercizio /
+        # Traduco dopo back. No inline continue button: Nuovo
+        # esercizio already does that, with an exit beside it.
+        bot.send_message(
+            chat_id,
+            "Vuoi continuare con un nuovo esercizio?",
+            reply_markup=traduzione_keyboard(),
+        )
 
         if on_correction_done is not None:
             try:
@@ -837,9 +827,16 @@ def handle_student_solution(
         logger.error("Error correcting student solution: %s", e)
         err_msg = f"⚠️ Errore nell'elaborazione della richiesta: {e}"
         if reply_to_message_id:
-            bot.send_message(chat_id, err_msg, reply_to_message_id=reply_to_message_id)
+            bot.send_message(
+                chat_id, err_msg,
+                reply_to_message_id=reply_to_message_id,
+                reply_markup=traduzione_keyboard(),
+            )
         else:
-            bot.send_message(chat_id, err_msg)
+            bot.send_message(
+                chat_id, err_msg,
+                reply_markup=traduzione_keyboard(),
+            )
 
 
 def send_payment_request(
@@ -1170,7 +1167,9 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             try:
                 storage.clear_current_exercise(chat_id)
             except Exception as e:
-                logger.warning(
+                # force_new below overwrites current anyway;
+                # log loudly, never silently.
+                logger.error(
                     "Could not discard exercise for chat %s: %s",
                     chat_id, e,
                 )

@@ -2022,7 +2022,8 @@ class OracleStorage(StorageService):
             return ""
         self.ensure_user(cid)
         row = self._query_one(
-            "SELECT ue.custom_content, e.content FROM user_exercises ue "
+            "SELECT ue.custom_content, e.content, ue.answered_at "
+            "FROM user_exercises ue "
             "LEFT JOIN exercises e ON e.exercise_id = ue.exercise_id "
             "WHERE ue.chat_id = :chat_id "
             "ORDER BY ue.sent_at DESC, ue.user_exercise_id DESC "
@@ -2030,9 +2031,11 @@ class OracleStorage(StorageService):
             {"chat_id": cid},
         )
         if row is not None:
-            # Latest row wins, including the empty solved/
-            # discarded marker from clear_current_exercise:
-            # never resurrect an older exercise.
+            # Latest row wins. An answered/discarded latest
+            # row means no current exercise: never resurrect
+            # an older one.
+            if len(row) > 2 and row[2] is not None:
+                return ""
             return _text(row[0]).strip() or _text(row[1]).strip()
         row = self._query_one(
             "SELECT e.content FROM users u "
@@ -2053,6 +2056,34 @@ class OracleStorage(StorageService):
         # New current exercise: cached audio belongs to the old
         # one. Hash mismatch would already miss, clearing keeps
         # the row honest.
+        self.clear_audio_cache(cid)
+
+    def clear_current_exercise(self, chat_id=None) -> None:
+        """Mark latest exercise answered/discarded.
+
+        Oracle treats '' as NULL, so the base class empty-row
+        marker violates ck_ue_content (exercise_id/custom_
+        content both NULL) and every clear failed silently.
+        answered_at is the valid marker; get_exercise returns
+        "" when the latest row carries it.
+        """
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        self._write(
+            "UPDATE user_exercises SET answered_at = SYSTIMESTAMP "
+            "WHERE user_exercise_id = ("
+            "SELECT MAX(user_exercise_id) FROM user_exercises "
+            "WHERE chat_id = :chat_id) "
+            "AND answered_at IS NULL",
+            {"chat_id": cid},
+        )
+        # Legacy pointer must not resurrect an exercise when
+        # no user_exercises row exists.
+        self._write(
+            "UPDATE users SET current_exercise_id = NULL, "
+            "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
         self.clear_audio_cache(cid)
 
     # -- Streak / daily routine ------------------------------------------

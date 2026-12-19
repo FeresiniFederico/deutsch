@@ -203,7 +203,13 @@ class TestNextText(unittest.TestCase):
 
 
 class TestTraduzioneButtonAndLesson(unittest.TestCase):
-    def test_correction_offers_traduzione_button(self):
+    def test_correction_ends_with_traduzione_keyboard(self):
+        # Typing the answer replaced the button area with the
+        # system keyboard; the final correction message must
+        # carry the traduzione reply keyboard (Nuovo esercizio
+        # / Traduco dopo) as last markup, no inline button.
+        # Exercise is claimed/cleared before the correction is
+        # sent, so a fast follow-up is not re-corrected.
         from handlers.telegram import handle_student_solution
         bot = MagicMock()
         storage = MagicMock()
@@ -211,18 +217,31 @@ class TestTraduzioneButtonAndLesson(unittest.TestCase):
         storage.get_user_level.return_value = "A2"
         gemini = MagicMock()
         gemini.generate_content.return_value = "CORREZIONE"
+        order = []
+        storage.clear_current_exercise.side_effect = (
+            lambda cid: order.append("clear"))
+        bot.send_message.side_effect = (
+            lambda *a, **k: order.append(("send", a, k)))
         with patch("handlers.telegram.get_streak",
                    return_value=(1, 1)), \
              patch("handlers.telegram.save_last_run_date"), \
              patch("handlers.telegram.update_progress_card"), \
-             patch("handlers.telegram.InlineKeyboardButton") as btn:
+             patch("handlers.telegram.send_long_message",
+                   side_effect=lambda **k: order.append("correction")), \
+             patch("handlers.telegram.traduzione_keyboard",
+                   return_value="TRADUZIONE_KB") as kb:
             handle_student_solution(
                 bot, 1, "soluzione", storage, gemini,
                 on_correction_done=lambda cid: None)
-        btn.assert_called_once()
-        self.assertIn("Traduzione", btn.call_args.args[0])
-        self.assertEqual(btn.call_args.kwargs["callback_data"],
-                         "ux:traduzione")
+        self.assertLess(order.index("clear"),
+                        order.index("correction"))
+        sends = [o for o in order if isinstance(o, tuple)]
+        last_kwargs = sends[-1][2]
+        # Labels themselves are serialization-tested in
+        # test_telegram_ux; here: keyboard is last markup.
+        kb.assert_called()
+        self.assertEqual(last_kwargs["reply_markup"],
+                         "TRADUZIONE_KB")
 
 
 class TestExerciseOnlyText(unittest.TestCase):
