@@ -86,6 +86,7 @@ PUBLIC_COMMANDS = (
 # still checks the DB role value (>= 9999) before answering.
 ADMIN_COMMANDS = PUBLIC_COMMANDS + (
     ("logs", "Ultime righe di log del bot (solo admin)"),
+    ("warnings", "Warning prompt salvati (solo admin)"),
 )
 
 

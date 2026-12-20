@@ -144,6 +144,29 @@ class StorageService(ABC):
         """True when the chat's role value reaches admin."""
         return self.get_user_role_value(chat_id) >= ADMIN_ROLE_VALUE
 
+    # -- Prompt warnings -------------------------------------------
+    # Scores >= 4 from traduzione/conversation/lezioni inputs
+    # (services/warnings.py). Default in-memory list for test
+    # doubles; Oracle persists to prompt_warnings (migration
+    # 0022).
+
+    def record_prompt_warning(self, chat_id, source: str,
+                              warning_level: int, context: str,
+                              reply: str) -> None:
+        rows = getattr(self, "_prompt_warnings", None)
+        if rows is None:
+            rows = self._prompt_warnings = []
+        rows.append({
+            "warning_id": len(rows) + 1, "chat_id": chat_id,
+            "source": source, "warning_level": warning_level,
+            "context_text": context, "reply_text": reply,
+            "created_at": None,
+        })
+
+    def list_prompt_warnings(self, limit: int = 500) -> list[dict]:
+        rows = getattr(self, "_prompt_warnings", [])
+        return list(reversed(rows))[:limit]
+
     def list_admin_chat_ids(self) -> list[int]:
         """Chat ids whose role value reaches admin (menu scope).
 

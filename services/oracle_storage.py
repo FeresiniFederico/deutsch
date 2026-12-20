@@ -512,6 +512,48 @@ class OracleStorage(StorageService):
                 "registration guard write did not read back")
         return previous
 
+    def record_prompt_warning(self, chat_id, source: str,
+                              warning_level: int, context: str,
+                              reply: str) -> None:
+        """Stores one >=4 warning (migration 0022 table).
+
+        Raises when the table is missing (deploy ahead of the
+        migration); services/warnings.py logs it and the
+        customer reply is unaffected.
+        """
+        self._write(
+            "INSERT INTO prompt_warnings "
+            "(chat_id, source, warning_level, context_text, "
+            "reply_text) VALUES (:chat_id, :source, "
+            ":warning_level, :context_text, :reply_text)",
+            {
+                "chat_id": self._require_chat_id(chat_id),
+                "source": str(source)[:32],
+                "warning_level": int(warning_level),
+                "context_text": context or "",
+                "reply_text": reply or "",
+            },
+        )
+
+    def list_prompt_warnings(self, limit: int = 500) -> list[dict]:
+        """Newest stored warnings first, capped for the export."""
+        limit = max(1, min(500, int(limit)))
+        rows = self._query_all(
+            "SELECT warning_id, chat_id, source, warning_level, "
+            "context_text, reply_text, created_at FROM ("
+            "SELECT * FROM prompt_warnings "
+            "ORDER BY created_at DESC, warning_id DESC) "
+            "WHERE ROWNUM <= :limit",
+            {"limit": limit},
+        )
+        return [{
+            "warning_id": row[0], "chat_id": row[1],
+            "source": row[2], "warning_level": row[3],
+            "context_text": _text(row[4]),
+            "reply_text": _text(row[5]),
+            "created_at": row[6],
+        } for row in rows]
+
     def apply_subscription_event(
         self, *, provider, event_id, event_type, chat_id=None,
         plan=None, status="active", tier=None,

@@ -709,6 +709,18 @@ row is not registered and every message/button tap gets
 "Le registrazioni al servizio sono chiuse momentaneamente";
 existing users are unaffected.
 
+## Prompt warnings (admin-only)
+
+Traduzione corrections and conversation replies ask Gemini for
+a structured `warning` score 1-5 in the same JSON reply (1 =
+genuine attempt, 4 = clear manipulation/injection attempt,
+5 = malicious); typed lesson answers get one small async
+classification call after the deterministic feedback. The
+customer reply never changes. Scores >= 4 are stored with the
+exercise/context and the user's reply in `prompt_warnings`
+(migration 0022); `/warnings` (admin role only, also in the
+admin command menu) exports the newest 500 as a text file.
+
 ## Temporary `/logs` command (admin-only, remove after debugging)
 
 `/logs [n]` sends the last `n` journald lines of the bot
