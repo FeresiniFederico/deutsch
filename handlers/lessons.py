@@ -13,6 +13,7 @@ unlocking, free jumping between topics.
 import json
 import logging
 import re
+import threading
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -27,7 +28,9 @@ from services.lessons import (
     parse_payload,
     shuffled_indices,
 )
+from prompts.templates import Prompts
 from services.storage import LessonsUnavailableError
+from services.warnings import record_warning_if_needed
 
 logger = logging.getLogger(__name__)
 
@@ -347,7 +350,37 @@ def _answer(bot, storage, chat_id, session, exercise, correct,
     return True
 
 
-def handle_lesson_text_answer(bot, storage, chat_id, text) -> bool:
+def assess_lesson_warning(storage, gemini, chat_id, exercise,
+                          text) -> None:
+    """Scores a typed lesson answer 1-5; stores it when >= 4.
+
+    Lessons are corrected deterministically, so unlike
+    traduzione/conversation there is no Gemini reply to piggyback
+    on: this is one small extra classification call, run in a
+    daemon thread after the feedback so the lesson flow and its
+    latency are unchanged. Any failure is logged only.
+    """
+    try:
+        context = (
+            f"Tipo esercizio: {exercise.get('exercise_type')}\n"
+            f"{exercise.get('prompt_it') or ''}\n"
+            f"Dati esercizio: {json.dumps(exercise.get('payload') or {}, ensure_ascii=False)[:2000]}")
+        raw = gemini.generate_content(
+            Prompts.lesson_warning(context, text))
+        # Same tolerant JSON extraction as conversation replies.
+        from handlers.conversation import parse_gemini_json
+        data = parse_gemini_json(raw) or {}
+        record_warning_if_needed(
+            storage, chat_id, "lezioni", context, text,
+            data.get("warning"))
+    except Exception:
+        logger.exception(
+            "Lesson warning assessment failed for chat %s.",
+            chat_id)
+
+
+def handle_lesson_text_answer(bot, storage, chat_id, text,
+                              gemini=None) -> bool:
     """Consumes a typed answer when a text exercise is current.
 
     Returns False when no lesson run is waiting for text, so the
@@ -367,8 +400,15 @@ def handle_lesson_text_answer(bot, storage, chat_id, text) -> bool:
     if exercise is None or exercise["exercise_type"] not in TEXT_TYPES:
         return False
     correct = check_text(exercise["payload"], text)
-    return _answer(
+    answered = _answer(
         bot, storage, chat_id, session, exercise, correct, None)
+    if answered and gemini is not None:
+        threading.Thread(
+            target=assess_lesson_warning,
+            args=(storage, gemini, chat_id, exercise, text),
+            daemon=True,
+        ).start()
+    return answered
 
 
 def handle_lesson_callback(bot, call, storage) -> bool:

@@ -39,6 +39,7 @@ class TestCommandMenu(unittest.TestCase):
         self.assertNotIn("lesson", names)
         self.assertIn("progress", names)
         self.assertNotIn("logs", names)
+        self.assertNotIn("warnings", names)
         for command, description in ux.PUBLIC_COMMANDS:
             self.assertRegex(command, r"^[a-z0-9_]{1,32}$")
             self.assertTrue(1 <= len(description) <= 256)
@@ -46,7 +47,8 @@ class TestCommandMenu(unittest.TestCase):
     def test_admin_commands_add_logs(self):
         names = [c for c, _d in ux.ADMIN_COMMANDS]
         self.assertIn("logs", names)
-        self.assertEqual(names[:-1], [c for c, _d in ux.PUBLIC_COMMANDS])
+        self.assertIn("warnings", names)
+        self.assertEqual(names[:-2], [c for c, _d in ux.PUBLIC_COMMANDS])
 
     def test_setup_registers_scopes_language_admin_and_menu(self):
         bot = MagicMock()

@@ -20,6 +20,7 @@ from services.storage import (
 )
 from handlers.conversation import (
     handle_conversation_hint,
+    parse_gemini_json,
     handle_conversation_reply,
     start_conversation,
     stop_conversation,
@@ -48,6 +49,11 @@ from services.payment import PaymentService
 from services.gemini import GeminiService
 from services.tts import create_audio_buffer
 from state import get_streak, format_streak_message, save_last_run_date
+from services.warnings import (
+    handle_warnings_command,
+    is_warnings_command,
+    record_warning_if_needed,
+)
 from services.admin_logs import (
     DEFAULT_RATE_LIMITER,
     handle_logs_command,
@@ -767,7 +773,20 @@ def handle_student_solution(
             student_answer=solution_text,
             level=_user_level(storage, chat_id),
         )
-        correction_reply = gemini.generate_content(prompt)
+        raw_reply = gemini.generate_content(prompt)
+        # Structured reply: {"correction": ..., "warning": 1-5}.
+        # Plain-text fallback keeps the exact old behaviour when
+        # Gemini does not return JSON (warning then unknown).
+        data = parse_gemini_json(raw_reply)
+        if data is not None and str(
+                data.get("correction") or "").strip():
+            correction_reply = str(data["correction"]).strip()
+            record_warning_if_needed(
+                storage, chat_id, "traduzione",
+                exercise_context, solution_text,
+                data.get("warning"))
+        else:
+            correction_reply = raw_reply
         # Claim/clear BEFORE sending the correction: a message
         # typed the moment the correction appears must not be
         # corrected against the solved exercise again. Only
@@ -982,6 +1001,13 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                     storage, "get_user_role_value", lambda chat_id: 0
                 ),
             )
+            return
+
+        # Admin-only /warnings export (services/warnings.py),
+        # like /logs: any mode, non-admins silent, never listed
+        # in public help (admin command-menu scope only).
+        if is_warnings_command(text):
+            handle_warnings_command(bot, chat_id, text, storage)
             return
 
         # Admin-only registration guard. Slash and plain forms,
@@ -1398,7 +1424,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # lezioni text must never fall through to traduzione
         # correction.
         if mode == LEZIONI_STATUS:
-            if handle_lesson_text_answer(bot, storage, chat_id, text):
+            if handle_lesson_text_answer(bot, storage, chat_id, text, gemini=gemini):
                 return
             bot.send_message(
                 chat_id,

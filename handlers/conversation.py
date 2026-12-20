@@ -40,6 +40,7 @@ from prompts.templates import Prompts
 from services.gemini import GeminiService
 from services.storage import CONVERSATION_STATUS, StorageService
 from services.tts import create_audio_buffer
+from services.warnings import record_warning_if_needed
 from services.telegram_ux import (
     conversation_keyboard,
     keyboard_for,
@@ -258,6 +259,10 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
             storage.set_conversation_history(chat_id, history)
             return
 
+        record_warning_if_needed(
+            storage, chat_id, "conversation",
+            json.dumps(history, ensure_ascii=False), text,
+            data.get("warning"))
         correction = str(data.get("correction_it") or "").strip()
         next_de = str(data.get("next_sentence_de") or "").strip()
         next_it = str(data.get("next_sentence_it") or "").strip()
