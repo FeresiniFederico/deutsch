@@ -56,7 +56,7 @@ class TestBotModules(unittest.TestCase):
         standard_prompt = Prompts.daily_exercise(context=context)
         # The daily prompt was rewritten (historical-inspiration version);
         # assert on its current stable wording, not the old phrase.
-        self.assertIn("Write a short, coherent paragraph in Italian", standard_prompt)
+        self.assertIn("Scrivi un breve testo IN ITALIANO", standard_prompt)
         self.assertIn(context, standard_prompt)
         self.assertNotIn("ECCO IL RIASSUNTO", standard_prompt)
         self.assertNotIn("Context Update", standard_prompt)

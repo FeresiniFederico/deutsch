@@ -34,7 +34,16 @@ from services.word_of_day import (
     send_word_message,
     take_pool_word,
 )
-from services.exercise_text import clean_exercise_text
+from services.exercise_text import (
+    clean_exercise_text,
+    is_probably_german,
+    parse_exercise_reply,
+)
+from services.word_list import (
+    EXERCISE_WORD_COUNT,
+    format_word_entries,
+    sample_context_words,
+)
 from services.storage import TRADUZIONE_STATUS
 from services.telegram_ux import (
     comincia_traduzione_markup,
@@ -113,26 +122,63 @@ def generate_daily_content(
         )
         level = None
 
-    prompt = Prompts.daily_exercise(
-        context=context_text, level=level,
+    # Only 20 sampled words go to the LLM, never the whole
+    # context: the full list is large and mostly German, which
+    # made Gemini write the exercise in German instead of
+    # Italian (Federico, 2026-12-20). Unparseable context
+    # (no word = translation lines) falls back to its first
+    # 20 non-empty lines, so the prompt stays bounded anyway.
+    sampled = sample_context_words(
+        context_text, count=EXERCISE_WORD_COUNT)
+    if sampled:
+        words_block = format_word_entries(sampled)
+    else:
+        words_block = "\n".join(
+            line for line in str(context_text).splitlines()
+            if line.strip()
+        )[:2000]
+    logger.info(
+        "Exercise prompt for chat %s: %d sampled words "
+        "(context %d chars).",
+        chat_id, len(sampled), len(str(context_text)),
     )
-    gemini_reply = gemini_service.generate_content(prompt)
-    if not gemini_reply or not str(gemini_reply).strip():
-        raise ValueError(
-            f"Gemini returned an empty exercise for chat {chat_id}"
-        )
 
-    exercise_text = str(gemini_reply).strip()
-    # Legacy Friday marker, if a model emits it anyway: never
-    # show or store anything after it.
-    exercise_text = exercise_text.partition(
-        "--- ECCO IL RIASSUNTO ---")[0].strip()
-    # Only the text to translate, no headers/introduction
-    # (prompt rule + deterministic stripper safety net).
-    exercise_text = clean_exercise_text(exercise_text)
+    # Structured JSON reply, validated: a clearly German (or
+    # empty/unparseable) text is retried once with an explicit
+    # correction note and the same sampled words; a second
+    # failure raises, so callers notify / record the failure
+    # instead of sending a German "exercise".
+    exercise_text = ""
+    retry_note = ""
+    for attempt in (1, 2):
+        prompt = Prompts.daily_exercise(
+            context=words_block, level=level,
+            retry_note=retry_note,
+        )
+        gemini_reply = gemini_service.generate_content(prompt)
+        candidate = parse_exercise_reply(
+            str(gemini_reply or "").partition(
+                "--- ECCO IL RIASSUNTO ---")[0])
+        candidate = clean_exercise_text(candidate)
+        if candidate and not is_probably_german(candidate):
+            exercise_text = candidate
+            break
+        logger.warning(
+            "Exercise attempt %d for chat %s rejected "
+            "(empty or German text): %.120r",
+            attempt, chat_id, candidate,
+        )
+        retry_note = (
+            "Il tentativo precedente non era valido: il testo "
+            "era in tedesco o vuoto. Scrivi il testo IN "
+            "ITALIANO, usando le traduzioni italiane delle "
+            "parole elencate, e rispondi solo con il JSON "
+            "richiesto."
+        )
     if not exercise_text:
         raise ValueError(
-            f"Gemini returned no exercise text for chat {chat_id}"
+            f"Gemini returned no Italian exercise text "
+            f"for chat {chat_id}"
         )
 
     # Word of the day: generated after the exercise so a Gemini

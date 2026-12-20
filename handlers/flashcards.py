@@ -23,11 +23,12 @@ carry only ``fc:<session>:<index>:<revealed>:<action>``.
 import html
 import logging
 import random
-import re
 import threading
 import uuid
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from services.word_list import parse_word_list  # noqa: F401  (re-exported)
 
 
 logger = logging.getLogger(__name__)
@@ -45,59 +46,9 @@ _sessions_lock = threading.Lock()
 _MAX_MEMORY_SESSIONS = 200
 
 
-# -- Parsing ------------------------------------------------------
-
-_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
-_BULLET_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+\s*[.)])\s*")
-# Separator preference: "=" first (personal list, verb principal
-# parts keep their hyphens), then em/en dash (common lists),
-# then a spaced hyphen. Unspaced hyphens inside words never split.
-_SEPARATORS = ("=", "\u2014", "\u2013", " - ")
-_MAX_ENTRY_CHARS = 120
-
-
-def _clean(text) -> str:
-    if not isinstance(text, str):
-        return ""
-    text = _TAG_RE.sub("", text)
-    return text.strip().strip("*_`").strip()
-
-
-def _split_entry(line: str) -> tuple[str, str] | None:
-    for sep in _SEPARATORS:
-        if sep in line:
-            german, italian = line.split(sep, 1)
-            german, italian = _clean(german), _clean(italian)
-            if german and italian:
-                return german, italian
-            return None
-    return None
-
-
-def parse_word_list(context: str | None) -> list[dict]:
-    """Cards from a word-list context, front=Italian, back=German.
-
-    Malformed lines (headers, prose, missing side, overlong
-    entries) are ignored. Duplicates collapse by German term,
-    later entries winning, so a personal entry overrides the
-    common list's translation of the same word. Grammar notes
-    in parentheses are kept as part of the German side.
-    """
-    entries: dict[str, dict] = {}
-    for raw in (context or "").splitlines():
-        line = _BULLET_RE.sub("", raw).strip()
-        if not line or line.endswith(":"):
-            continue
-        pair = _split_entry(line)
-        if pair is None:
-            continue
-        german, italian = pair
-        if len(german) > _MAX_ENTRY_CHARS or len(italian) > _MAX_ENTRY_CHARS:
-            continue
-        entries[german.casefold()] = {
-            "front": italian, "back": german, "example": "",
-        }
-    return list(entries.values())
+# Parsing lives in services/word_list.py (shared with the
+# traduzione exercise sampler); parse_word_list is re-exported
+# above for existing importers.
 
 
 def sample_cards(cards: list[dict], count: int = DEFAULT_CARDS,

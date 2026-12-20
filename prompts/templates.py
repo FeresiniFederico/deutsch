@@ -179,45 +179,88 @@ CRITICAL INSTRUCTIONS:
 """
 
     @staticmethod
-    def daily_exercise(context: str, level: str | None = None) -> str:
-        """Prompt to generate the daily German exercise."""
+    def daily_exercise(context: str, level: str | None = None,
+                       retry_note: str = "") -> str:
+        """Structured prompt for the traduzione exercise.
+
+        ``context`` is NOT the whole learning context: the
+        caller samples 20 ``German = Italian`` entries from it
+        (services/word_list.sample_context_words) and passes
+        only those. Sending the full, mostly German word list
+        made Gemini too often write the exercise itself in
+        German instead of Italian (Federico, 2026-12-20).
+
+        The prompt is structured (role / task / words / rules /
+        example / output schema) and written in Italian, and
+        the reply must be JSON only; the caller parses it and
+        rejects a clearly German text, retrying once with
+        ``retry_note`` set.
+        """
         today_without_year = date.today().strftime("%B %d")
-        # Rotate historical periods daily so the model explores different centuries
+        # Rotate historical periods daily so the model explores
+        # different centuries.
         eras = [
-          "Antiquity or the Early Middle Ages (before 1000 AD)",
-          "the High or Late Middle Ages (11th–15th century)",
-          "the Renaissance or Early Modern period (16th–17th century)",
-          "the 18th century (1701–1800)",
-          "the 19th century (1801–1900)",
-          "the early 20th century (1901–1945)",
-          "the late 20th or 21st century (1946–present)",
+          "l'Antichità o l'Alto Medioevo (prima del 1000)",
+          "il Basso Medioevo (XI-XV secolo)",
+          "il Rinascimento o la prima età moderna (XVI-XVII secolo)",
+          "il XVIII secolo (1701-1800)",
+          "il XIX secolo (1801-1900)",
+          "la prima metà del XX secolo (1901-1945)",
+          "la seconda metà del XX secolo o il XXI secolo (dal 1946)",
         ]
         suggested_era = eras[date.today().timetuple().tm_yday % len(eras)]
-        
         lvl = Prompts.normalise_level(level)
-        base_prompt = f"""
+        retry = f"\n*** ATTENZIONE ***\n{retry_note}\n" if retry_note else ""
+        return f"""
 {Prompts.teacher_sentence(lvl)}
+{retry}
+*** Compito ***
+Scrivi un breve testo IN ITALIANO che lo studente dovrà
+tradurre in tedesco. Il testo è l'esercizio: deve essere in
+italiano, NON in tedesco. Circa 5-6 frasi coerenti, adatte a
+uno studente di livello {lvl} che prepara l'esame di
+certificazione {lvl}: frasi anche complesse, con subordinate,
+ma vocabolario e grammatica da livello {lvl}.
 
-*** Task ***
-Write a short, coherent paragraph in Italian (approximately 4 sentences) for me to translate into German. The text must be a good translation exercise for a {lvl} German language student preparing for the {lvl} certificate exam. Use the following context to write the text:
-** CONTEXT START**
+*** Parole da usare ***
+Queste sono le parole che lo studente sta imparando, nel
+formato "parola tedesca = traduzione italiana". Usa nel testo
+italiano le TRADUZIONI ITALIANE di tutte queste parole (anche
+in forma flessa: plurale, coniugata, ecc.), in modo naturale:
+<parole_da_usare>
 {context}
-** CONTEXT END **
+</parole_da_usare>
 
-*** Topic & Historical Inspiration ***
-- Base the story on a real historical event that occurred on {today_without_year} in a past year (same month and day, different year).
-- **Time Period Focus:** Prioritize an event from **{suggested_era}** on {today_without_year}. (Only fall back to an adjacent century if no notable event is recorded for that exact date in that era.)
-- Briefly weave the historical year and event into the narrative so the context is clear.
+*** Ispirazione storica ***
+- Basa la storia su un evento storico reale avvenuto il
+  {today_without_year} di un anno passato (stesso giorno e
+  mese, anno diverso), preferibilmente di questo periodo:
+  {suggested_era}.
+  Se per quella data non c'è un evento notevole di quel
+  periodo, usa un secolo vicino.
+- Inserisci nel racconto l'anno e l'evento, in modo chiaro.
 
-*** Vocabulary & Grammar Constraints ***
-- **80% Review:** Reuse as many words, verbs, and grammatical rules from the Learning Context above as possible.
-- **20% New Vocabulary:** Introduce roughly 20% new words. For every word in the Italian text, immediately provide its German equivalent in parentheses, following this exact format:
-  `[...] Italian word (German Translation) [...]`
-German translation of verbs must be in the Infinitiv form, and adjectives and nouns neither konjugated, nor declinated.
-- **Sentence Structure:** Use complex sentences with subordinate clauses and apply the grammar rules listed in the Learning Context.
-- **Output Rule (strict):** Reply with ONLY and EXCLUSIVELY the Italian text to translate (with the German equivalents in parentheses as specified above). No title, no header, no introduction, no greeting, no "Ecco l'esercizio", no explanation before or after, no markdown headings or code fences. The very first character of your reply must be the first character of the exercise text. Do NOT include the full German translation.
+*** Regole vincolanti ***
+1. Il testo è IN ITALIANO. Nessuna frase in tedesco.
+2. Il tedesco può comparire SOLO tra parentesi, subito dopo
+   una parola italiana nuova (non presente nell'elenco):
+   al massimo 5 parole nuove, formato "parola (equivalente
+   tedesco)", verbi all'infinito, sostantivi e aggettivi
+   senza declinazione.
+3. Non includere la traduzione tedesca del testo.
+4. Niente titolo, introduzione, saluto o spiegazioni.
+
+*** Esempio (solo come modello di forma) ***
+{{"italian_text": "Ieri mattina sono andato al mercato con mia sorella perché volevamo comprare il pane fresco. La piazza era piena di gente e il sole splendeva (scheinen) sulle case vecchie della città.", "used_words": ["der Markt", "die Schwester", "das Brot"]}}
+
+*** Formato di risposta ***
+Rispondi SOLO con un oggetto JSON valido, senza markdown e
+senza testo fuori dal JSON, con esattamente queste chiavi:
+{{
+  "italian_text": "Il testo in italiano da tradurre, circa 5-6 frasi, con al massimo 5 equivalenti tedeschi tra parentesi per le parole nuove",
+  "used_words": ["le parole tedesche dell'elenco la cui traduzione italiana hai usato nel testo"]
+}}
 """
-        return base_prompt
 
     @staticmethod
     def exercise_correction(exercise_context: str, student_answer: str, level: str | None = None) -> str:

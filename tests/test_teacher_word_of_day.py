@@ -71,8 +71,8 @@ class TestTeacherSentence(unittest.TestCase):
         prompt = Prompts.daily_exercise(
             "der Hund = il cane", level="A2",
         )
-        between = prompt.split("** CONTEXT START**")[1].split(
-            "** CONTEXT END **")[0]
+        between = prompt.split("<parole_da_usare>")[1].split(
+            "</parole_da_usare>")[0]
         self.assertIn("der Hund = il cane", between)
         self.assertNotIn("insegnante", between)
 
