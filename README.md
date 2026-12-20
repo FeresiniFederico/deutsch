@@ -699,6 +699,16 @@ a conversation reply. Button taps arrive as `callback_query`
 updates, so the webhook registration must include them in
 `allowed_updates` (see Registration above).
 
+## Registration guard (admin-only)
+
+`/registeroff` closes new registrations; `/registeron` reopens
+them (no-op if already open). Only chats with DB admin role can
+run either. State is one `app_settings` row (migration 0021),
+shared by both instances. While closed, a chat with no `users`
+row is not registered and every message/button tap gets
+"Le registrazioni al servizio sono chiuse momentaneamente";
+existing users are unaffected.
+
 ## Temporary `/logs` command (admin-only, remove after debugging)
 
 `/logs [n]` sends the last `n` journald lines of the bot

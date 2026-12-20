@@ -39,6 +39,7 @@ class FakeDB:
         self.current_schemas = []  # ALTER SESSION ... values seen
         self.seq = 0
         self.roles = {"user": 100, "admin": 9999}
+        self.settings = {}
 
     def next_seq(self):
         self.seq += 1
@@ -70,6 +71,11 @@ class FakeCursor:
             u = db.users.get(p["chat_id"])
             self.rows = ([(db.roles[u["role_code"]],)]
                          if u and u.get("role_code") in db.roles else [])
+        elif s.startswith("SELECT SETTING_VALUE FROM APP_SETTINGS"):
+            v=db.settings.get("registration_open")
+            self.rows=[(v,)] if v is not None else []
+        elif s.startswith("MERGE INTO APP_SETTINGS"):
+            db.settings["registration_open"]=p["setting_value"]
         elif s.startswith("SELECT TIER, TIER_EXPIRES_AT FROM USERS"):
             u = db.users.get(p["chat_id"])
             self.rows = [(u["tier"], u["tier_expires_at"])] if u else []
@@ -651,6 +657,18 @@ class TestUserRoles(unittest.TestCase):
         self.assertTrue(storage.is_admin(111))
         self.assertEqual(storage.get_user_role_value(999), 0)
         self.assertFalse(storage.is_admin(999))
+
+    def test_registration_guard_persists_in_app_settings(self):
+        storage, db = make_storage()
+        self.assertTrue(storage.is_registration_open())
+        self.assertTrue(storage.set_registration_open(False))
+        self.assertFalse(storage.is_registration_open())
+        self.assertFalse(storage.set_registration_open(False))
+        self.assertFalse(storage.set_registration_open(True))
+        self.assertTrue(storage.is_registration_open())
+        storage.ensure_user(111)
+        self.assertTrue(storage.is_user_registered(111))
+        self.assertFalse(storage.is_user_registered(222))
 
 if __name__ == "__main__":
     unittest.main()

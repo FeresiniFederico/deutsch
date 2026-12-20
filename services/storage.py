@@ -101,6 +101,20 @@ class StorageService(ABC):
         """
         return False
 
+    def is_user_registered(self, chat_id) -> bool:
+        """True when chat_id already has a users row."""
+        return False
+
+    def is_registration_open(self) -> bool:
+        """Global new-registration guard (default: open)."""
+        return getattr(self, "_registration_open", True)
+
+    def set_registration_open(self, open_: bool) -> bool:
+        """Sets guard; returns previous state. Oracle persists it."""
+        previous = self.is_registration_open()
+        self._registration_open = bool(open_)
+        return previous
+
     def get_user_tier(self, chat_id) -> str:
         """Returns "free" / "paying" / "blocked" for ``chat_id``."""
         return "free"
