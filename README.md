@@ -513,6 +513,14 @@ repository):
   (website, `/healthz` and scheduler keep working) but the
   webhook endpoint fails closed with `503` and a critical log
   line until the secret is set and the bot restarted.
+- `GEN_API_KEY` — Gemini API key(s). One key, or several keys
+  separated by commas (`GEN_API_KEY=key1,key2,key3`): the same
+  variable in `.env` / the Vault secret value, so adding a key
+  needs no code or config change beyond appending it to the
+  list. Keys are kept in memory and used round-robin -- an
+  in-memory counter advances on every Gemini call attempt, per
+  instance (each of the two instances rotates independently).
+  Logs show only the key position (`key 2/3`), never a key.
 - `TELEGRAM_WEBHOOK_URL` — public URL registered with Telegram
   (default `https://144-24-237-80.sslip.io/telegram/webhook`).
 

@@ -218,6 +218,23 @@ def _env_timezone() -> ZoneInfo:
         return ZoneInfo("Europe/Zurich")
 
 
+def parse_api_keys(value: str) -> tuple:
+    """Split a comma-separated API-key list into individual keys.
+
+    ``GEN_API_KEY`` keeps its historical name and location
+    (.env / Vault secret value); it may now hold several Gemini
+    keys separated by commas -- a comma can never be part of a
+    Gemini API key, so a single key parses to a one-item tuple
+    unchanged. Whitespace around entries is ignored and empty
+    entries (leading/trailing/doubled commas) are dropped.
+    Order is preserved; duplicates are kept as given.
+    """
+    return tuple(
+        part.strip() for part in (value or "").split(",")
+        if part.strip()
+    )
+
+
 @dataclass(frozen=True)
 class Settings:
     # Telegram
@@ -300,8 +317,17 @@ class Settings:
     oracle_db_dsn_secret_ocid: str = _env("ORACLE_DB_DSN_SECRET_OCID", "")
     oracle_wallet_password_secret_ocid: str = _env("ORACLE_WALLET_PASSWORD_SECRET_OCID", "")
 
-    # Google GenAI
+    # Google GenAI. GEN_API_KEY may hold ONE key (historical
+    # form) or several keys separated by commas, e.g.
+    # GEN_API_KEY=key1,key2,key3 -- same variable in .env / the
+    # Vault secret value, no other change needed to add keys.
+    # services/gemini.py round-robins over gen_api_keys.
     gen_api_key: str = os.getenv("GEN_API_KEY", "")
+
+    @property
+    def gen_api_keys(self) -> tuple:
+        """Individual Gemini keys parsed from GEN_API_KEY."""
+        return parse_api_keys(self.gen_api_key)
 
     # Payments (services/payment.py)
     # PAYMENT_PROVIDER selects the implementation: "fake" (default,

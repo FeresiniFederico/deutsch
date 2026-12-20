@@ -992,7 +992,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 known_secrets=(
                     settings.telegram_token,
                     settings.telegram_webhook_secret,
-                    settings.gen_api_key,
+                    *settings.gen_api_keys,
                     settings.oracle_db_password,
                     settings.oracle_wallet_password,
                     settings.stripe_api_key,
