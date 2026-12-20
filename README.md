@@ -714,8 +714,8 @@ existing users are unaffected.
 Traduzione corrections and conversation replies ask Gemini for
 a structured `warning` score 1-5 in the same JSON reply (1 =
 genuine attempt, 4 = clear manipulation/injection attempt,
-5 = malicious); typed lesson answers get one small async
-classification call after the deterministic feedback. The
+5 = malicious); typed lesson answers are deterministic, never
+reach Gemini and are not scored. The
 customer reply never changes. Scores >= 4 are stored with the
 exercise/context and the user's reply in `prompt_warnings`
 (migration 0022); `/warnings` (admin role only, also in the

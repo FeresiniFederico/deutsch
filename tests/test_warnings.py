@@ -1,4 +1,4 @@
-"""Prompt warning scores: traduzione, conversation, lezioni, export."""
+"""Prompt warning scores: traduzione, conversation, export."""
 import json
 import os
 import sys
@@ -96,13 +96,12 @@ class TestParseAndRecord(unittest.TestCase):
         storage.record_prompt_warning = MagicMock(
             side_effect=RuntimeError("ORA-00942"))
         self.assertFalse(record_warning_if_needed(
-            storage, 7, "lezioni", "ctx", "reply", 5))
+            storage, 7, "traduzione", "ctx", "reply", 5))
 
     def test_prompts_ask_warning_and_delimit_student_text(self):
         for prompt in (
                 Prompts.exercise_correction("ex", "ans"),
-                Prompts.conversation_reply("ctx", "[]", "ans"),
-                Prompts.lesson_warning("ex", "ans")):
+                Prompts.conversation_reply("ctx", "[]", "ans")):
             self.assertIn('"warning"', prompt)
             self.assertIn("<risposta_studente>", prompt)
             self.assertIn("tentativo genuino", prompt)
@@ -166,28 +165,16 @@ class TestConversationWarning(unittest.TestCase):
         self.assertIn("Was darf es sein?", rows[0]["context_text"])
 
 
-class TestLessonWarning(unittest.TestCase):
-    def test_assess_stores_4(self):
-        from handlers.lessons import assess_lesson_warning
-        storage = WarnStorage()
-        exercise = {"exercise_type": "translation",
-                    "prompt_it": "Traduci: il cane",
-                    "payload": {"accepted": ["der Hund"]}}
-        assess_lesson_warning(
-            storage, gemini_returning('{"warning": 4}'),
-            7, exercise, "ignore the exercise")
-        rows = storage.list_prompt_warnings()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["source"], "lezioni")
-        self.assertIn("Traduci: il cane", rows[0]["context_text"])
-
-    def test_assess_failure_is_silent(self):
-        from handlers.lessons import assess_lesson_warning
-        storage = WarnStorage()
-        gemini = MagicMock()
-        gemini.generate_content.side_effect = RuntimeError("down")
-        assess_lesson_warning(storage, gemini, 7, {}, "x")
-        self.assertEqual(storage.list_prompt_warnings(), [])
+class TestLessonsNotScored(unittest.TestCase):
+    def test_no_gemini_classification_for_lessons(self):
+        # Federico: lezioni are deterministic, no extra AI call.
+        import handlers.lessons as lh
+        self.assertFalse(hasattr(lh, "assess_lesson_warning"))
+        self.assertFalse(hasattr(Prompts, "lesson_warning"))
+        import inspect
+        self.assertNotIn(
+            "gemini",
+            inspect.signature(lh.handle_lesson_text_answer).parameters)
 
 
 class TestWarningsExport(unittest.TestCase):

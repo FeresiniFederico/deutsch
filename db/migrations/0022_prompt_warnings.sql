@@ -1,6 +1,6 @@
 -- Migration 0022_prompt_warnings
--- Prompt-abuse warning scores >= 4 from traduzione correction,
--- conversation replies and lesson text answers: exercise/context
+-- Prompt-abuse warning scores >= 4 from traduzione correction
+-- and conversation replies: exercise/context
 -- plus the user's reply, for admin analysis via /warnings.
 -- Scores 1-3 are never stored. Idempotent; apply as ADMIN.
 -- Deploying ahead is safe: storing fails logged, replies are
@@ -15,8 +15,7 @@ DECLARE n NUMBER; BEGIN
       chat_id       NUMBER NOT NULL,
       source        VARCHAR2(32) NOT NULL
                       CONSTRAINT ck_pw_source CHECK
-                        (source IN ('traduzione','conversation',
-                                    'lezioni')),
+                        (source IN ('traduzione','conversation')),
       warning_level NUMBER(1) NOT NULL
                       CONSTRAINT ck_pw_level CHECK
                         (warning_level BETWEEN 4 AND 5),
@@ -41,5 +40,5 @@ MERGE INTO schema_migrations m USING (SELECT '0022_prompt_warnings' v FROM dual)
   ON (m.version = s.v)
   WHEN NOT MATCHED THEN INSERT (version, description)
     VALUES ('0022_prompt_warnings',
-      'prompt_warnings table for >=4 prompt-abuse scores (traduzione/conversation/lezioni), admin /warnings export.');
+      'prompt_warnings table for >=4 prompt-abuse scores (traduzione/conversation), admin /warnings export.');
 COMMIT;
