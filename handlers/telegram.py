@@ -1424,7 +1424,7 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         # lezioni text must never fall through to traduzione
         # correction.
         if mode == LEZIONI_STATUS:
-            if handle_lesson_text_answer(bot, storage, chat_id, text, gemini=gemini):
+            if handle_lesson_text_answer(bot, storage, chat_id, text):
                 return
             bot.send_message(
                 chat_id,

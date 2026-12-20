@@ -4,8 +4,8 @@ Every free-text input that reaches Gemini (traduzione
 correction, conversation reply) carries a structured
 ``warning`` field in the same JSON reply, so scoring costs no
 extra AI call. Lesson text answers are checked
-deterministically, so they get one small async classification
-call after the feedback is already sent (handlers/lessons.py).
+deterministically and never reach Gemini, so they are not
+scored.
 
 Scale (also stated in the prompts, prompts/templates.py):
 1 = genuine attempt, 2 = mostly genuine / minor off-topic,
