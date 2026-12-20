@@ -248,9 +248,10 @@ class TestExerciseOnlyText(unittest.TestCase):
     def test_prompt_strict_output_rule(self):
         prompt = Prompts.daily_exercise("ctx", level="A2")
         if True:
-            self.assertIn("ONLY and EXCLUSIVELY", prompt)
-            self.assertIn("No title, no header, no introduction",
-                          prompt)
+            self.assertIn("IN ITALIANO", prompt)
+            self.assertIn("NON in tedesco", prompt)
+            self.assertIn('"italian_text"', prompt)
+            self.assertIn("SOLO con un oggetto JSON", prompt)
 
     def test_strip_headers_keep_exercise(self):
         self.assertEqual(

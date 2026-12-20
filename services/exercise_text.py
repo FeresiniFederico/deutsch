@@ -59,3 +59,72 @@ def clean_exercise_text(reply: str) -> str:
     # Never return empty when the model did send something:
     # an over-eager strip must not lose the exercise.
     return cleaned or text
+
+
+# -- Structured reply parsing + language validation ---------------
+# The traduzione prompt asks for JSON only
+# ({"italian_text": ..., "used_words": [...]}). Parsing is
+# tolerant: a plain-text Italian reply is still accepted, but a
+# reply that is clearly German is rejected so the caller can
+# retry once instead of sending the student a German text to
+# "translate" into German (Federico, 2026-12-20).
+
+import json as _json
+
+_ITALIAN_STOPWORDS = frozenset(
+    "il lo la i gli le un uno una di a da in con su per tra fra "
+    "e o ma che non si è sono era erano ha hanno aveva come "
+    "anche più molto poco quando dove perché questo questa "
+    "quello quella mio suo loro noi voi io tu lui lei nel "
+    "nella dei delle del della al alla dal dalla sul sulla "
+    "dopo prima poi già ancora sempre ogni altro altra".split()
+)
+_GERMAN_STOPWORDS = frozenset(
+    "der die das den dem des ein eine einen einem einer und "
+    "oder aber ist sind war waren hat haben hatte als auch "
+    "nicht sich es er sie wir ihr ich du man von zu mit auf "
+    "für im am vom zum zur bei nach vor über unter durch "
+    "wenn weil dass da so noch schon sehr mehr wie wo wer "
+    "mein sein ihre dieser diese einem keine kein".split()
+)
+_PAREN_RE = re.compile(r"\([^)]*\)")
+_WORD_RE = re.compile(r"[a-zàèéìòùäöüß']+")
+
+
+def parse_exercise_reply(reply: str) -> str:
+    """Exercise text from a structured (JSON) or plain reply.
+
+    Returns "" when the reply carries no usable text (empty,
+    or JSON without a non-empty ``italian_text``).
+    """
+    text = (reply or "").strip()
+    if not text:
+        return ""
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*\n?", "", text)
+        text = re.sub(r"\n?```\s*$", "", text).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = _json.loads(text[start:end + 1])
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            italian = data.get("italian_text")
+            return italian.strip() if isinstance(italian, str) else ""
+    return clean_exercise_text(text)
+
+
+def is_probably_german(text: str) -> bool:
+    """True when the text reads as German, not Italian.
+
+    Parenthetical German equivalents (allowed for new words)
+    are ignored. Stopword counts only: a clearly German
+    paragraph has several German function words and more of
+    them than Italian ones; short/neutral text passes.
+    """
+    body = _PAREN_RE.sub(" ", (text or "").casefold())
+    words = _WORD_RE.findall(body)
+    italian = sum(w in _ITALIAN_STOPWORDS for w in words)
+    german = sum(w in _GERMAN_STOPWORDS for w in words)
+    return german >= 3 and german > italian

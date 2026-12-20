@@ -32,7 +32,7 @@ import re
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from handlers.flashcards import _BULLET_RE, _split_entry
+from services.word_list import _BULLET_RE, _split_entry
 from handlers.personal_words import start_personal_word_edit
 from services.storage import PersonalWordsUnavailableError
 
