@@ -465,6 +465,53 @@ class OracleStorage(StorageService):
                 cid, e,
             )
 
+    def is_user_registered(self, chat_id) -> bool:
+        cid = self._resolve_chat_id(chat_id)
+        if cid is None:
+            return False
+        return self._query_one(
+            "SELECT chat_id FROM users WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        ) is not None
+
+    def is_registration_open(self) -> bool:
+        """DB-persistent guard shared by both instances.
+
+        Missing row/table (deploy ahead of migration 0021)
+        means open, preserving current behaviour.
+        """
+        try:
+            row = self._query_one(
+                "SELECT setting_value FROM app_settings "
+                "WHERE setting_key = 'registration_open'", {},
+            )
+        except Exception as e:
+            logger.warning(
+                "Registration guard unreadable, assuming open: %s", e)
+            return True
+        return row is None or str(row[0]).lower() not in (
+            "0", "false", "off", "closed")
+
+    def set_registration_open(self, open_: bool) -> bool:
+        previous = self.is_registration_open()
+        value = "true" if open_ else "false"
+        self._write(
+            "MERGE INTO app_settings s USING "
+            "(SELECT 'registration_open' k FROM dual) src "
+            "ON (s.setting_key = src.k) "
+            "WHEN MATCHED THEN UPDATE SET "
+            "setting_value = :setting_value, "
+            "updated_at = SYSTIMESTAMP "
+            "WHEN NOT MATCHED THEN INSERT "
+            "(setting_key, setting_value) "
+            "VALUES ('registration_open', :setting_value)",
+            {"setting_value": value},
+        )
+        if self.is_registration_open() is not bool(open_):
+            raise RuntimeError(
+                "registration guard write did not read back")
+        return previous
+
     def apply_subscription_event(
         self, *, provider, event_id, event_type, chat_id=None,
         plan=None, status="active", tier=None,

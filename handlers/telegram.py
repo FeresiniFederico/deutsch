@@ -916,6 +916,31 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         registered_chats.add(chat_id)
         return created
 
+    REGISTRATION_CLOSED_MESSAGE = (
+        "Le registrazioni al servizio sono chiuse momentaneamente")
+
+    def registration_blocked(chat_id) -> bool:
+        """New chat while admin guard is off; existing unaffected."""
+        if chat_id in registered_chats:
+            return False
+        try:
+            if getattr(storage, "is_user_registered", lambda c: True)(chat_id):
+                registered_chats.add(chat_id)
+                return False
+            return not getattr(storage, "is_registration_open", lambda: True)()
+        except Exception:
+            logger.exception(
+                "Registration guard check failed for chat %s; "
+                "allowing request.", chat_id)
+            return False
+
+    def blocked_callback(call, chat_id) -> bool:
+        if not registration_blocked(chat_id):
+            return False
+        bot.answer_callback_query(call.id)
+        bot.send_message(chat_id, REGISTRATION_CLOSED_MESSAGE)
+        return True
+
     @bot.message_handler(func=lambda msg: bool(msg.text and msg.text.strip()))
     def on_text_message(message: Message):
         text = message.text.strip()
@@ -957,6 +982,52 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                     storage, "get_user_role_value", lambda chat_id: 0
                 ),
             )
+            return
+
+        # Admin-only registration guard. Slash and plain forms,
+        # @botname suffix accepted. Non-admins: silent (new chats
+        # get the closed warning below when guard is off).
+        if command_token in ("/registeroff", "/registeron") or \
+                command in ("registeroff", "registeron"):
+            try:
+                admin = storage.is_admin(chat_id)
+            except Exception:
+                logger.exception(
+                    "Admin check failed for chat %s; denying.", chat_id)
+                admin = False
+            if admin:
+                open_ = command_token == "/registeron" or \
+                    command == "registeron"
+                try:
+                    previous = storage.set_registration_open(open_)
+                except Exception:
+                    logger.exception(
+                        "Could not set registration guard.")
+                    bot.send_message(
+                        chat_id,
+                        "⚠️ Non sono riuscito a modificare lo stato "
+                        "delle registrazioni.")
+                    return
+                if open_ and previous:
+                    text_reply = "🔓 Le registrazioni sono già aperte."
+                elif open_:
+                    text_reply = "🔓 Registrazioni riaperte."
+                elif not previous:
+                    text_reply = "🔒 Le registrazioni sono già chiuse."
+                else:
+                    text_reply = (
+                        "🔒 Registrazioni chiuse. I nuovi utenti "
+                        "non potranno registrarsi; quelli esistenti "
+                        "non sono interessati.")
+                bot.send_message(chat_id, text_reply)
+                return
+            if registration_blocked(chat_id):
+                bot.send_message(
+                    chat_id, REGISTRATION_CLOSED_MESSAGE)
+            return
+
+        if registration_blocked(chat_id):
+            bot.send_message(chat_id, REGISTRATION_CLOSED_MESSAGE)
             return
 
         # Access guard: blocked chats get no feature (and are not
@@ -1401,6 +1472,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
             bot.answer_callback_query(call.id)
             return
+        if blocked_callback(call, chat_id):
+            return
         handle_demo_callback(bot, call)
 
     # Flashcard buttons (fc: prefix): show/hide one solution
@@ -1421,6 +1494,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
             bot.answer_callback_query(call.id)
             return
+        if blocked_callback(call, chat_id):
+            return
         handle_flashcard_callback(bot, call, storage)
 
     # Lesson chapter/exercise buttons (lesson: prefix).
@@ -1438,6 +1513,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 chat_id,
             )
             bot.answer_callback_query(call.id)
+            return
+        if blocked_callback(call, chat_id):
             return
         if chat_id not in registered_chats:
             ensure_registered(
@@ -1490,6 +1567,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             )
             bot.answer_callback_query(call.id)
             return
+        if blocked_callback(call, chat_id):
+            return
         # Only the chat owner may edit its personal words: in a
         # private chat the tapping user id equals chat_id.
         from_id = getattr(
@@ -1522,6 +1601,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
         if access.get_tier(chat_id) is AccessTier.BLOCKED:
             bot.answer_callback_query(call.id)
             return
+        if blocked_callback(call, chat_id):
+            return
         if chat_id not in registered_chats:
             ensure_registered(
                 call.message, chat_id,
@@ -1546,6 +1627,8 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
                 chat_id,
             )
             bot.answer_callback_query(call.id)
+            return
+        if blocked_callback(call, chat_id):
             return
         action = call.data[len(PROGRESS_CALLBACK_PREFIX):]
         bot.answer_callback_query(call.id)
