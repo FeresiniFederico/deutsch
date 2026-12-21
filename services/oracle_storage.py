@@ -1432,10 +1432,18 @@ class OracleStorage(StorageService):
         """Atomic claim row for today's pool generation (0016).
 
         INSERT wins; ORA-00001 means another instance owns it.
-        A claim older than 10 minutes (owner crashed before
-        storing the pool) is taken over with a conditional
-        UPDATE pinned to the old claimed_at, so two would-be
-        rescuers cannot both win. Missing table (deploy ahead
+        A claim older than 10 minutes (owner crashed or its
+        generation failed before storing the pool) is taken
+        over with a conditional UPDATE on the age alone: the
+        first rescuer refreshes claimed_at, so a second
+        rescuer's UPDATE no longer matches the age condition
+        and cannot also win. Do not pin the UPDATE to the old
+        claimed_at value read back into Python -- binding that
+        naive datetime back never compares equal to the stored
+        TIMESTAMP in Oracle (verified live 2026-12-21: the
+        equality matched 0 rows for a 22-hour-old claim, so
+        takeover never fired and a failed midnight generation
+        blocked the pool all day). Missing table (deploy ahead
         of migration 0016): log and proceed as before.
         """
         params = {
@@ -1461,22 +1469,14 @@ class OracleStorage(StorageService):
                 return True
             if not _is_unique_violation(exc):
                 raise
-        row = self._query_one(
-            "SELECT claimed_at FROM word_pool_claims "
-            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD')",
-            {"date_str": date_str},
-        )
-        if row is None:
-            return False
         taken = self._write(
             "UPDATE word_pool_claims "
             "SET claimed_at = SYSTIMESTAMP, "
             "claimed_by = :claimed_by "
             "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD') "
-            "AND claimed_at = :old_claimed_at "
             "AND claimed_at < SYSTIMESTAMP "
             "- NUMTODSINTERVAL(10, 'MINUTE')",
-            {**params, "old_claimed_at": row[0]},
+            params,
         )
         return taken == 1
 
