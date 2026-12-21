@@ -214,18 +214,26 @@ different words once** — shared by everyone,
 level-independent — in one batch Gemini call and stores them
 in `word_of_day_pool`. Each user walks the pool with
 `users.word_of_day_index` (1..20, wrapping): the morning
-word and every manual **`word`** / `/word` ask increment the
-index and serve the next pre-generated entry instantly. A
-day therefore costs one batch call total instead of two
-Gemini calls per user per word; the tradeoff is that users
-share the same 20 words (in different order/position). The
-message carries Italian translation, etymology, derivations
-and examples. Manual `traduzione` does not send a word. If the
-pool is missing/stale (midnight job failed, deploy ahead of
-the migration), the ask ensures the pool
-first and otherwise falls back to the old single-word
-on-demand generation — never silent, and a word failure
-never blocks the exercise. The morning word/date are still
+word increments the index and serves the next pre-generated
+entry instantly. The morning send therefore costs one batch
+call total instead of two Gemini calls per user; the tradeoff
+is that users share the same 20 words (in different
+order/position). The message carries Italian translation,
+etymology, derivations and examples. Manual `traduzione`
+does not send a word. If the pool is missing/stale (midnight
+job failed, deploy ahead of the migration), the morning ask
+ensures the pool first and otherwise falls back to the old
+single-word on-demand generation — never silent, and a word
+failure never blocks the exercise.
+
+The manual **`word`** / `/word` command does not use the
+morning pool: the system picks one entry uniformly at random
+from the user's merged common + personal context and asks
+Gemini only to build the explanation for that selected word.
+Gemini does not choose the word. This costs one Gemini call
+per manual ask; if the context somehow has no parseable
+entries, the old Gemini-picks-a-word path remains as a
+fallback so the command still answers. The morning word/date are still
 recorded per user (`users.last_word_of_day` +
 `last_word_of_day_date`, migration `0006_word_of_day`) so a
 morning retry does not send a second word; a manual word
