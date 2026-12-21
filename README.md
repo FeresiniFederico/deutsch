@@ -672,9 +672,19 @@ breaks the exercise, conversation or correction flow.
   `German = translation` lines, parsed with the flashcards
   parser). Add asks the German word then the translation,
   previews `German = translation` (Salva / Correggi /
-  Annulla) and appends the normalized line; a duplicate
-  German word (case-insensitive) offers Aggiorna traduzione /
-  Mantieni esistente instead of appending twice. Edit/delete
+  Annulla) and appends the normalized line. Before adding,
+  the word is checked (case-insensitive) against both the
+  personal list and the common level list, and the proposed
+  translation against the translations already stored after
+  the `=` (comma-separated, regex token match): if that
+  translation already exists for the word, nothing is
+  written and the user is told the word already exists; if
+  the word is only in the common list with a different
+  translation, the new line is added to the personal list;
+  if it is already personal with a different translation,
+  the new translation is merged into the personal line
+  after the `=`, comma-separated (`A = Ab, Ac`). The check
+  runs again at save time. Edit/delete
   are search-first: type a word (or part of it), the
   `(.*)query(.*)` case-insensitive matches (query escaped,
   matched literally; max 20, refine if more) come back as

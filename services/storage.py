@@ -544,6 +544,12 @@ class StorageService(ABC):
         raise PersonalWordsUnavailableError(
             "personal words not available")
 
+    def get_common_context(self, chat_id) -> str:
+        """The common level word list for the user's level only
+        (no personal blob merged in), for the /parola duplicate
+        check. Default: no common list known."""
+        return ""
+
     def set_personal_context(self, chat_id, text: str) -> None:
         """Replaces the personal word-list blob with ``text``."""
         raise PersonalWordsUnavailableError(

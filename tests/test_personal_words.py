@@ -38,11 +38,14 @@ class FakeStorage:
     """In-memory DB double; two instances can share one backing
     dict to simulate the two bot instances sharing Oracle."""
 
-    def __init__(self, backing=None, personal=""):
+    def __init__(self, backing=None, personal="", common=""):
         self.db = backing if backing is not None else {
-            "personal": {}, "wizard": {}}
+            "personal": {}, "wizard": {}, "common": {}}
+        self.db.setdefault("common", {})
         if personal:
             self.db["personal"][123] = personal
+        if common:
+            self.db["common"][123] = common
 
     # telegram wiring surface
     def ensure_user(self, chat_id, username=None, first_name=None):
@@ -63,6 +66,9 @@ class FakeStorage:
 
     def set_personal_context(self, chat_id, text):
         self.db["personal"][chat_id] = text
+
+    def get_common_context(self, chat_id):
+        return self.db.get("common", {}).get(chat_id, "")
 
     def get_personal_word_wizard(self, chat_id):
         state = self.db["wizard"].get(chat_id)
@@ -288,32 +294,90 @@ class TestAddWizard(WizardTestCase):
             self.storage.get_personal_context(123),
             "der Hund = il cane")
 
-    def test_duplicate_update_replaces_effective_line(self):
+    def test_personal_duplicate_merges_translation_comma(self):
+        # Federico example 2: common A=Aa, personal A=Ab,
+        # adding A=Ac merges the personal line to A=Ab, Ac.
+        self.storage.db["common"][123] = "der Hund = il cane"
         self.storage.db["personal"][123] = (
-            "der Hund = il cane\ndie Katze = il gatto")
+            "der Hund = il cagnolino\ndie Katze = il gatto")
         self.open_add()
         self.type_text("Der Hund")
-        self.type_text("il cagnolino")
-        self.assertIn("già nelle tue parole", self.last_text())
-        self.assertIn("der Hund = il cane", self.last_text())
-        labels = [label for label, _ in self.buttons()]
-        self.assertTrue(any("Aggiorna traduzione" in l for l in labels))
-        self.assertTrue(any("Mantieni esistente" in l for l in labels))
-        self.tap("Aggiorna traduzione")
+        self.type_text("il cucciolo")
+        self.assertIn("già nelle tue parole personali",
+                      self.last_text())
+        self.assertIn("der Hund = il cagnolino, il cucciolo",
+                      self.last_text())
+        self.tap("Salva")
         self.assertEqual(
             self.storage.get_personal_context(123),
-            "der Hund = il cagnolino\ndie Katze = il gatto")
+            "der Hund = il cagnolino, il cucciolo\n"
+            "die Katze = il gatto")
         self.assertIsNone(self.storage.get_personal_word_wizard(123))
+        self.assertIn("Traduzione aggiunta", self.last_text())
 
-    def test_duplicate_keep_leaves_list_unchanged(self):
-        self.storage.db["personal"][123] = "der Hund = il cane"
+    def test_common_only_different_translation_added_personal(self):
+        # Federico example 1: common A=Ag, personal empty,
+        # adding A=Ab puts A=Ab in the personal list.
+        self.storage.db["common"][123] = "der Hund = il cane"
         self.open_add()
         self.type_text("der Hund")
         self.type_text("il cagnolino")
-        self.tap("Mantieni esistente")
+        self.assertIn("contesto comune", self.last_text())
+        self.assertIn("der Hund = il cagnolino", self.last_text())
+        self.tap("Salva")
         self.assertEqual(
             self.storage.get_personal_context(123),
-            "der Hund = il cane")
+            "der Hund = il cagnolino")
+
+    def test_existing_translation_personal_or_common_no_write(self):
+        for where in ("personal", "common"):
+            with self.subTest(where=where):
+                self.setUp()
+                self.storage.db[where][123] = (
+                    "der Hund = il cane, il cagnolino")
+                self.open_add()
+                self.type_text("der Hund")
+                self.type_text("Il Cagnolino")
+                self.assertIn("esiste già", self.last_text())
+                self.assertEqual(
+                    self.storage.get_personal_context(123),
+                    "der Hund = il cane, il cagnolino"
+                    if where == "personal" else "")
+                self.assertIsNone(
+                    self.storage.get_personal_word_wizard(123))
+
+    def test_translation_regex_special_chars_match_literally(self):
+        self.assertTrue(pw.translation_exists(
+            "c++, ecc.", "c++"))
+        self.assertTrue(pw.translation_exists(
+            "c++, ecc.", "ecc."))
+        self.assertFalse(pw.translation_exists(
+            "c++, eccx", "ecc."))
+        self.assertFalse(pw.translation_exists(
+            "il cagnolino", "cane"))
+        # Whole stored value containing a comma still matches.
+        self.assertTrue(pw.translation_exists(
+            "il contributo, la quota", "il contributo, la quota"))
+
+    def test_save_recheck_merges_word_appeared_while_previewing(self):
+        self.open_add()
+        self.type_text("der Hund")
+        self.type_text("il cucciolo")
+        # Appears in personal between preview and Salva.
+        self.storage.db["personal"][123] = "der Hund = il cane"
+        self.tap("Salva")
+        self.assertEqual(
+            self.storage.get_personal_context(123),
+            "der Hund = il cane, il cucciolo")
+
+    def test_save_recheck_existing_translation_no_write(self):
+        self.open_add()
+        self.type_text("der Hund")
+        self.type_text("il cane")
+        self.storage.db["common"][123] = "der Hund = il cane"
+        self.tap("Salva")
+        self.assertIn("esiste già", self.last_text())
+        self.assertEqual(self.storage.get_personal_context(123), "")
         self.assertIsNone(self.storage.get_personal_word_wizard(123))
 
     def test_cancel_by_text_and_by_button(self):
