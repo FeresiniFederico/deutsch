@@ -36,6 +36,7 @@ from services.word_of_day import (
 )
 from services.exercise_text import (
     clean_exercise_text,
+    has_enough_german_glosses,
     is_probably_german,
     parse_exercise_reply,
 )
@@ -143,11 +144,13 @@ def generate_daily_content(
         chat_id, len(sampled), len(str(context_text)),
     )
 
-    # Structured JSON reply, validated: a clearly German (or
-    # empty/unparseable) text is retried once with an explicit
-    # correction note and the same sampled words; a second
-    # failure raises, so callers notify / record the failure
-    # instead of sending a German "exercise".
+    # Structured JSON reply, validated: a clearly German,
+    # empty/unparseable, or sparsely glossed text is retried
+    # once with an explicit correction note and the same
+    # sampled words; a second failure raises, so callers
+    # notify / record the failure instead of sending a German
+    # "exercise" or one missing the German equivalents after
+    # its nouns, verbs and adjectives.
     exercise_text = ""
     retry_note = ""
     for attempt in (1, 2):
@@ -160,24 +163,42 @@ def generate_daily_content(
             str(gemini_reply or "").partition(
                 "--- ECCO IL RIASSUNTO ---")[0])
         candidate = clean_exercise_text(candidate)
-        if candidate and not is_probably_german(candidate):
+        if candidate and not is_probably_german(candidate) \
+                and has_enough_german_glosses(candidate):
             exercise_text = candidate
             break
+        if candidate and not is_probably_german(candidate):
+            reason = "too few German glosses"
+            retry_note = (
+                "Il tentativo precedente non era valido: "
+                "mancavano quasi tutti gli equivalenti "
+                "tedeschi tra parentesi. Riscrivi il testo IN "
+                "ITALIANO mettendo l'equivalente tedesco tra "
+                "parentesi dopo OGNI sostantivo (articolo + "
+                "nominativo singolare), OGNI verbo "
+                "(infinito) e OGNI aggettivo (forma base), "
+                "senza limite di numero, e rispondi solo con "
+                "il JSON richiesto."
+            )
+        else:
+            reason = "empty or German text"
+            retry_note = (
+                "Il tentativo precedente non era valido: il "
+                "testo era in tedesco o vuoto. Scrivi il testo "
+                "IN ITALIANO, usando le traduzioni italiane "
+                "delle parole elencate, con l'equivalente "
+                "tedesco tra parentesi dopo ogni sostantivo, "
+                "verbo e aggettivo, e rispondi solo con il "
+                "JSON richiesto."
+            )
         logger.warning(
             "Exercise attempt %d for chat %s rejected "
-            "(empty or German text): %.120r",
-            attempt, chat_id, candidate,
-        )
-        retry_note = (
-            "Il tentativo precedente non era valido: il testo "
-            "era in tedesco o vuoto. Scrivi il testo IN "
-            "ITALIANO, usando le traduzioni italiane delle "
-            "parole elencate, e rispondi solo con il JSON "
-            "richiesto."
+            "(%s): %.120r",
+            attempt, chat_id, reason, candidate,
         )
     if not exercise_text:
         raise ValueError(
-            f"Gemini returned no Italian exercise text "
+            f"Gemini returned no valid Italian exercise text "
             f"for chat {chat_id}"
         )
 
