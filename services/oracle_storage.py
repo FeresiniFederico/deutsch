@@ -2015,24 +2015,16 @@ class OracleStorage(StorageService):
 
     # -- Context --------------------------------------------------------
 
-    def _merged_context(self, cid: int) -> str:
-        """Common level word list + full personal word-list blob.
+    def _common_context(self, level: str) -> str:
+        """Effective common word list for ``level``.
 
-        Both are single strings (no row per word): the common
-        list from ``context_levels.context_text`` for the user's
-        level, and ``users.personal_context`` appended in full
-        (no cap) under "Parole personali:" when non-empty. An
-        empty/placeholder/missing common list falls back to the
-        built-in default word list for the level, so this never
-        returns empty.
+        The stored ``context_levels.context_text``, or the
+        built-in default when the stored list is
+        empty/placeholder/missing: never empty, so a missing
+        DB seed can never silence the bot (2026-12-14 incident:
+        an empty context made run_morning_task skip sending
+        the exercise silently).
         """
-        row = self._query_one(
-            "SELECT level_code, personal_context FROM users "
-            "WHERE chat_id = :chat_id",
-            {"chat_id": cid},
-        )
-        level = _text(row[0]).strip() if row else "A1"
-        personal = _text(row[1]).strip() if row and len(row) > 1 else ""
         row = self._query_one(
             "SELECT context_text FROM context_levels "
             "WHERE level_code = :level_code",
@@ -2040,11 +2032,6 @@ class OracleStorage(StorageService):
         )
         common = _text(row[0]).strip() if row else ""
         if not common or common.startswith(_PLACEHOLDER_PREFIX):
-            # Never return an empty learning context: an empty
-            # context used to make run_morning_task skip sending
-            # the exercise silently. Fall back to the built-in
-            # default word list for this level and say so in
-            # the log.
             logger.warning(
                 "Common word list for level %s is %s in "
                 "context_levels; using built-in default word "
@@ -2054,6 +2041,31 @@ class OracleStorage(StorageService):
                 "a placeholder" if common else "empty/missing",
             )
             common = default_level_context(level)
+        return common
+
+    def get_common_context(self, chat_id) -> str:
+        """Common level list only, for the /parola duplicate
+        check (personal blob not merged in)."""
+        cid = self._require_chat_id(chat_id)
+        self.ensure_user(cid)
+        return self._common_context(self.get_user_level(cid))
+
+    def _merged_context(self, cid: int) -> str:
+        """Common level word list + full personal word-list blob.
+
+        Both are single strings (no row per word): the common
+        list from ``context_levels.context_text`` for the user's
+        level, and ``users.personal_context`` appended in full
+        (no cap) under "Parole personali:" when non-empty.
+        """
+        row = self._query_one(
+            "SELECT level_code, personal_context FROM users "
+            "WHERE chat_id = :chat_id",
+            {"chat_id": cid},
+        )
+        level = _text(row[0]).strip() if row else "A1"
+        personal = _text(row[1]).strip() if row and len(row) > 1 else ""
+        common = self._common_context(level)
         if personal:
             return common + "\n\nParole personali:\n" + personal
         return common

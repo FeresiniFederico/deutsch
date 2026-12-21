@@ -158,6 +158,79 @@ def find_duplicate(personal: str | None, german: str) -> dict | None:
     return None
 
 
+def translation_exists(existing: str | None,
+                       candidate: str) -> bool:
+    """True when ``candidate`` is already one of the translations
+    stored after ``=`` (comma/semicolon separated), matched with
+    a regex over the whole token, case-insensitive. The
+    candidate is escaped, so regex characters in a translation
+    (``c++``, ``ecc.``) match literally. A whole-value match
+    also counts, for stored translations that themselves
+    contain a comma."""
+    existing = " ".join((existing or "").split())
+    candidate = " ".join((candidate or "").split())
+    if not existing or not candidate:
+        return False
+    if existing.casefold() == candidate.casefold():
+        return True
+    pattern = re.compile(
+        r"(?:^|[,;])\s*" + re.escape(candidate) + r"\s*(?=$|[,;])",
+        re.IGNORECASE)
+    return bool(pattern.search(existing))
+
+
+def _translation_tokens(text: str) -> list[str]:
+    return [
+        token.strip()
+        for token in re.split(r"[,;]", text or "")
+        if token.strip()
+    ]
+
+
+def classify_add(personal, common, german, translation) -> dict:
+    """Decides what adding ``german = translation`` means.
+
+    Checked against both the personal list and the common
+    level list (effective entry per list, case-insensitive):
+
+    - ``exists``: every proposed translation token is already
+      stored for this word in personal and/or common; nothing
+      is written, the user is told the word already exists.
+    - ``merge``: the word is in the personal list with a
+      different translation; the new translation is appended
+      after the ``=``, comma-separated (``A = Ab, Ac``).
+    - ``append``: the word is absent, or only in the common
+      list with a different translation; ``A = Ab`` is added
+      to the personal list.
+    """
+    personal_entry = find_duplicate(personal, german)
+    common_entry = find_duplicate(common, german)
+    existing = [
+        entry["italian"]
+        for entry in (personal_entry, common_entry) if entry
+    ]
+    missing = [
+        token for token in _translation_tokens(translation)
+        if not any(translation_exists(value, token)
+                   for value in existing)
+    ]
+    result = {
+        "personal_entry": personal_entry,
+        "common_entry": common_entry,
+        "missing": missing,
+    }
+    if not missing:
+        result["action"] = "exists"
+    elif personal_entry:
+        result["action"] = "merge"
+        result["merged_translation"] = (
+            personal_entry["italian"] + ", " + ", ".join(missing))
+    else:
+        result["action"] = "append"
+        result["add_translation"] = ", ".join(missing)
+    return result
+
+
 def append_personal_line(personal: str | None, line: str) -> str:
     existing = (personal or "").rstrip("\r\n")
     if not existing.strip():
@@ -329,9 +402,23 @@ def _prompt_screen(step: str, data: dict):
 
 def _preview_screen(step: str, data: dict):
     german, translation = data["german"], data["translation"]
-    text = (
-        "Controlla la nuova parola:\n\n"
-        f"<b>{_esc(format_line(german, translation))}</b>")
+    if data.get("action") == "merge":
+        text = (
+            "Questa parola è già nelle tue parole personali:\n\n"
+            f"<b>{_esc(format_line(data.get('existing_german', german), data.get('existing_translation', '')))}</b>\n\n"
+            "Aggiungo la nuova traduzione a quella esistente:\n\n"
+            f"<b>{_esc(format_line(data.get('existing_german', german), data.get('merged_translation', translation)))}</b>")
+    elif data.get("common_translation"):
+        text = (
+            "Questa parola è già nel contesto comune, ma con "
+            "una traduzione diversa:\n\n"
+            f"<b>{_esc(format_line(data.get('common_german', german), data['common_translation']))}</b>\n\n"
+            "La aggiungo alle tue parole personali così:\n\n"
+            f"<b>{_esc(format_line(german, data.get('add_translation', translation)))}</b>")
+    else:
+        text = (
+            "Controlla la nuova parola:\n\n"
+            f"<b>{_esc(format_line(german, translation))}</b>")
     rows = [[
         ("✅ Salva", _cb("save")),
         ("✏️ Correggi", _cb("fix")),
@@ -341,18 +428,55 @@ def _preview_screen(step: str, data: dict):
 
 
 def _duplicate_screen(data: dict):
+    # Only reached by a wizard started before the merge logic
+    # shipped (add_duplicate state); saving merges the new
+    # translation into the existing personal line.
     text = (
         "⚠️ Questa parola è già nelle tue parole personali:\n\n"
         f"<b>{_esc(format_line(data['existing_german'], data['existing_translation']))}</b>\n\n"
         f"Nuova traduzione proposta: <b>{_esc(data['translation'])}</b>\n\n"
-        "Vuoi aggiornare la traduzione esistente?"
+        "La aggiungo a quella esistente, separata da una virgola?"
     )
     rows = [
-        [("🔄 Aggiorna traduzione", _cb("dup_update"))],
+        [("✅ Aggiungi traduzione", _cb("dup_update"))],
         [("Mantieni esistente", _cb("dup_keep"))],
         _CANCEL_ROW,
     ]
     return text, rows
+
+
+def _already_exists_text(german, classification) -> str:
+    lines = []
+    personal_entry = classification.get("personal_entry")
+    common_entry = classification.get("common_entry")
+    if personal_entry:
+        lines.append(
+            "nelle tue parole personali: <b>"
+            + _esc(format_line(personal_entry["german"],
+                               personal_entry["italian"]))
+            + "</b>")
+    if common_entry:
+        lines.append(
+            "nel contesto comune: <b>"
+            + _esc(format_line(common_entry["german"],
+                               common_entry["italian"]))
+            + "</b>")
+    where = "\n".join(lines) or f"<b>{_esc(german)}</b>"
+    return (
+        "⚠️ Questa parola esiste già con questa traduzione, "
+        f"quindi non l'ho aggiunta di nuovo:\n\n{where}")
+
+
+def _common_context(storage, chat_id) -> str:
+    """Common level word list for the duplicate check.
+
+    Storages without the method (older doubles) read as no
+    common list; a real read failure propagates so the wizard
+    shows a visible error instead of saving unchecked."""
+    getter = getattr(storage, "get_common_context", None)
+    if getter is None:
+        return ""
+    return getter(chat_id) or ""
 
 
 def _results_token(mode: str, query: str,
@@ -641,24 +765,35 @@ def handle_personal_word_text(bot, storage, chat_id, text) -> bool:
                 return True
             german = data.get("german", "")
             personal = storage.get_personal_context(chat_id)
-            duplicate = find_duplicate(personal, german)
-            if duplicate:
-                new_data = {
-                    "german": german,
-                    "translation": translation,
-                    "existing_german": duplicate["german"],
-                    "existing_translation": duplicate["italian"],
-                }
-                _set_state(
-                    storage, chat_id, "add_duplicate", new_data)
-                _render(bot, storage, chat_id, "add_duplicate",
-                        new_data)
-            else:
-                new_data = {
-                    "german": german, "translation": translation}
-                _set_state(storage, chat_id, "add_preview", new_data)
-                _render(bot, storage, chat_id, "add_preview",
-                        new_data)
+            common = _common_context(storage, chat_id)
+            classification = classify_add(
+                personal, common, german, translation)
+            if classification["action"] == "exists":
+                clear_wizard(storage, chat_id)
+                _send(bot, chat_id,
+                      _already_exists_text(german, classification))
+                return True
+            new_data = {
+                "german": german,
+                "translation": translation,
+                "action": classification["action"],
+            }
+            if classification["personal_entry"]:
+                new_data["existing_german"] = (
+                    classification["personal_entry"]["german"])
+                new_data["existing_translation"] = (
+                    classification["personal_entry"]["italian"])
+                new_data["merged_translation"] = (
+                    classification["merged_translation"])
+            if classification["common_entry"]:
+                new_data["common_german"] = (
+                    classification["common_entry"]["german"])
+                new_data["common_translation"] = (
+                    classification["common_entry"]["italian"])
+                new_data["add_translation"] = (
+                    classification.get("add_translation", translation))
+            _set_state(storage, chat_id, "add_preview", new_data)
+            _render(bot, storage, chat_id, "add_preview", new_data)
             return True
         if step == "edit_right":
             translation, error = validate_entry(
@@ -855,28 +990,53 @@ def handle_personal_word_callback(bot, call, storage) -> bool:
             if not _line_is_parseable(german, translation):
                 _toast(bot, call, "Parola non valida: correggila.")
                 return True
+            # Re-check at save time: the lists may have changed
+            # while previewing (another instance, another chat
+            # session), so the preview classification is never
+            # trusted for the write itself.
             personal = storage.get_personal_context(chat_id)
-            if find_duplicate(personal, german):
-                # Appeared while previewing: re-route to the
-                # duplicate choice instead of appending twice.
-                duplicate = find_duplicate(personal, german)
-                new_data = {
-                    "german": german, "translation": translation,
-                    "existing_german": duplicate["german"],
-                    "existing_translation": duplicate["italian"],
-                }
-                _set_state(
-                    storage, chat_id, "add_duplicate", new_data)
-                _toast(bot, call)
-                _render(bot, storage, chat_id, "add_duplicate",
-                        new_data, message_id)
-                return True
-            new_blob = append_personal_line(
-                personal, format_line(german, translation))
+            common = _common_context(storage, chat_id)
+            classification = classify_add(
+                personal, common, german, translation)
             _toast(bot, call)
+            if classification["action"] == "exists":
+                clear_wizard(storage, chat_id)
+                _send(bot, chat_id,
+                      _already_exists_text(german, classification),
+                      None, message_id)
+                return True
+            if classification["action"] == "merge":
+                entry = classification["personal_entry"]
+                merged = classification["merged_translation"]
+                if not _line_is_parseable(entry["german"], merged):
+                    _send(bot, chat_id,
+                          "⚠️ La parola modificata non è valida. "
+                          "Ricomincia con /parola.",
+                          None, message_id)
+                    clear_wizard(storage, chat_id)
+                    return True
+                new_blob = replace_duplicate_line(
+                    personal, entry["german"],
+                    format_line(entry["german"], merged))
+                if new_blob is None:
+                    clear_wizard(storage, chat_id)
+                    _send(bot, chat_id,
+                          "⚠️ La parola non è più nella lista. "
+                          "Ricomincia con /parola.",
+                          None, message_id)
+                    return True
+                _save_new_blob(
+                    bot, storage, chat_id, new_blob,
+                    "✅ Traduzione aggiunta: "
+                    f"<b>{_esc(format_line(entry['german'], merged))}</b>",
+                    message_id)
+                return True
+            add_translation = classification["add_translation"]
+            new_blob = append_personal_line(
+                personal, format_line(german, add_translation))
             _save_new_blob(
                 bot, storage, chat_id, new_blob,
-                f"✅ Salvata: <b>{_esc(format_line(german, translation))}</b>",
+                f"✅ Salvata: <b>{_esc(format_line(german, add_translation))}</b>",
                 message_id)
             return True
         if action == "dup_keep" and step == "add_duplicate":
@@ -889,27 +1049,46 @@ def handle_personal_word_callback(bot, call, storage) -> bool:
                 None, message_id)
             return True
         if action == "dup_update" and step == "add_duplicate":
-            german = data["existing_german"]
+            # Wizard started before the merge logic shipped:
+            # same classification as a fresh save, so the new
+            # translation merges instead of replacing.
+            german = data.get("german") or data["existing_german"]
             translation = data["translation"]
-            if not _line_is_parseable(german, translation):
-                _toast(bot, call, "Traduzione non valida.")
-                return True
             personal = storage.get_personal_context(chat_id)
-            new_blob = replace_duplicate_line(
-                personal, german, format_line(german, translation))
+            common = _common_context(storage, chat_id)
+            classification = classify_add(
+                personal, common, german, translation)
+            _toast(bot, call)
+            if classification["action"] == "exists":
+                clear_wizard(storage, chat_id)
+                _send(bot, chat_id,
+                      _already_exists_text(german, classification),
+                      None, message_id)
+                return True
+            if classification["action"] == "merge":
+                entry = classification["personal_entry"]
+                merged = classification["merged_translation"]
+                new_blob = replace_duplicate_line(
+                    personal, entry["german"],
+                    format_line(entry["german"], merged))
+                success = (
+                    "✅ Traduzione aggiunta: "
+                    f"<b>{_esc(format_line(entry['german'], merged))}</b>")
+            else:
+                add_translation = classification["add_translation"]
+                new_blob = append_personal_line(
+                    personal, format_line(german, add_translation))
+                success = (
+                    "✅ Salvata: "
+                    f"<b>{_esc(format_line(german, add_translation))}</b>")
             if new_blob is None:
                 clear_wizard(storage, chat_id)
-                _toast(bot, call)
                 _send(bot, chat_id,
                       "⚠️ La parola non è più nella lista. "
                       "Ricomincia con /parola.", None, message_id)
                 return True
-            _toast(bot, call)
             _save_new_blob(
-                bot, storage, chat_id, new_blob,
-                f"✅ Traduzione aggiornata: "
-                f"<b>{_esc(format_line(german, translation))}</b>",
-                message_id)
+                bot, storage, chat_id, new_blob, success, message_id)
             return True
         if step in _RESULTS_STEPS:
             mode = "edit" if step == "edit_results" else "delete"
