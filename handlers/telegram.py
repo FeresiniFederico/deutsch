@@ -720,12 +720,13 @@ def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageSer
 
 
 def handle_word_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'word': one random German word for the DB level.
+    """Handles 'word': one random context word, explained.
 
-    Any word is fine, in the learning context or not. The
-    explanation carries translation, etymology, derivations
-    and examples. Repeatable. A failure always replies with a
-    retry message — a manual command must never stay silent.
+    The system picks an entry from the merged common +
+    personal context; Gemini only builds the explanation
+    (translation, etymology, derivations and examples).
+    Repeatable. A failure always replies with a retry message
+    — a manual command must never stay silent.
     """
     send_chat_action(bot, chat_id, "typing")
     try:

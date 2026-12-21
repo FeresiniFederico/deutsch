@@ -135,15 +135,23 @@ class TestWordPool(unittest.TestCase):
         self.assertEqual(
             take_pool_word(storage, gemini, 2, TODAY)[0], "Wort1")
 
-    def test_manual_word_uses_pool_no_generation(self):
+    def test_manual_word_picks_context_not_morning_pool(self):
         storage = FakePoolStorage()
         storage.save_word_pool(TODAY, pool_entries())
         gemini = MagicMock()
+        gemini.generate_content.return_value = "MSG CONTEXT"
         bot = MagicMock()
         self.assertTrue(send_manual_word(
-            bot, 1, storage, gemini, today_str=TODAY))
-        gemini.generate_content.assert_not_called()
-        self.assertIn("MSG 1", bot.send_message.call_args.args[1])
+            bot, 1, storage, gemini))
+        # One explanation call for the system-picked context
+        # entry; the shared morning pool is not consumed.
+        gemini.generate_content.assert_called_once()
+        prompt = gemini.generate_content.call_args.args[0]
+        self.assertIn("Parola tedesca: der Hund", prompt)
+        self.assertNotIn("Scelta di una parola", prompt)
+        self.assertIn("MSG CONTEXT", bot.send_message.call_args.args[1])
+        self.assertEqual({}, storage.index)
+        self.assertEqual(("der Hund", None), storage.last_word[1])
 
     def test_pool_prompt_level_independent(self):
         prompt = Prompts.word_pool(20)

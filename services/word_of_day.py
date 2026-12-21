@@ -1,18 +1,22 @@
 """
 "Word of the day" (parola del giorno) and the ``word`` command.
 
-Since 2026-12-16 the words come from a shared daily pool
-(Federico): a midnight job generates 20 different words once
--- level-independent, same for everyone -- and stores them in
-``word_of_day_pool``. Each user walks the pool with
-``users.word_of_day_index`` (1..20, wrapping): every ask
-(morning word or manual ``word``) increments the index and
-serves the next pre-generated entry, so a day costs one batch
-Gemini call total instead of two calls per user per word.
-The on-demand single-word generation below remains the
-fallback when the pool is missing/stale or the backend has
-no pool (deploy ahead of migration 0011), so a word
-request never fails silently just because the midnight job did not run.
+The morning word comes from a shared daily pool: a midnight
+job generates 20 different words once -- level-independent,
+same for everyone -- and stores them in ``word_of_day_pool``.
+Each user walks the pool with ``users.word_of_day_index``
+(1..20, wrapping), so the morning send costs one batch Gemini
+call total instead of two calls per user. The on-demand
+single-word generation below remains the morning fallback when
+the pool is missing/stale or the backend has no pool (deploy
+ahead of migration 0011), so a word request never fails
+silently just because the midnight job did not run.
+
+The manual ``word`` command is different (Federico,
+2026-12-21): the system itself picks one entry at random from
+the user's merged common + personal context and asks Gemini
+only to build the explanation for that selected word. Gemini
+does not choose the word.
 
 - Morning: every automatic run, right before the daily
   exercise. The word is generated with the exercise
@@ -23,9 +27,10 @@ request never fails silently just because the midnight job did not run.
   never block the exercise — any failure is logged and
   skipped. Manual "traduzione" does not send it.
 - Manual: the ``word`` / ``/word`` command calls
-  ``send_manual_word``; it can be repeated, each time teaching
-  another word. Failure returns False so the handler can reply
-  with a retry message (a manual command must answer).
+  ``send_manual_word``; it can be repeated, each time picking
+  another random entry from the merged context. Failure
+  returns False so the handler can reply with a retry message
+  (a manual command must answer).
 
 Tracking (storage interface ``get/set_last_word_of_day`` +
 ``set_last_word``): the morning word and its date are stored
@@ -36,11 +41,12 @@ it cannot mark the morning word as already sent.
 """
 import json
 import logging
-from datetime import date
+import random
 import re
 import socket
 
 from prompts.templates import Prompts
+from services.word_list import parse_word_list
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +95,43 @@ def generate_word_message(
         raise ValueError("Gemini returned empty word explanation")
     return german, reply.strip()
 
+
+def generate_context_word_message(
+    storage,
+    chat_id,
+    gemini,
+    level: str | None,
+    rng: random.Random | None = None,
+) -> tuple[str, str] | None:
+    """Explain one system-picked random context entry.
+
+    ``storage.get_context`` is the merged common level list +
+    personal list.  The existing word-list parser collapses
+    duplicates by German term, with the later personal entry
+    winning over the common translation.  One parsed entry is
+    chosen uniformly at random here; Gemini receives only that
+    German/Italian pair and builds the reply, so it cannot pick
+    a different word.
+
+    Returns ``(german, message)``, or None when the context has
+    no parseable entries.  Gemini failures and empty replies
+    raise, leaving the failure policy to the caller.
+    """
+    entries = parse_word_list(storage.get_context(chat_id))
+    if not entries:
+        return None
+    entry = (rng or random).choice(entries)
+    german = entry["back"]
+    italian = entry["front"]
+    reply = gemini.generate_content(Prompts.word_of_day(
+        german=german,
+        italian=italian,
+        level=level,
+        title="Nuova parola",
+    ))
+    if not reply or not reply.strip():
+        raise ValueError("Gemini returned empty word explanation")
+    return german, reply.strip()
 
 
 POOL_SIZE = 20
@@ -321,24 +364,33 @@ def send_manual_word(
     storage,
     gemini,
     level: str | None = None,
-    today_str: str | None = None,
+    rng: random.Random | None = None,
 ) -> bool:
-    """Sends one random word for the ``word`` command.
+    """Sends one random context word for the ``word`` command.
 
-    Repeatable: each call teaches another word, avoiding only
-    the last word sent (morning or manual). Records the word
-    value only — never the morning date — so it cannot
-    suppress the morning word. Never raises; False lets the
-    handler reply with a retry message.
+    The system picks uniformly from the merged common +
+    personal context; Gemini only writes the explanation for
+    the selected entry.  Repeatable, with no exclusion/retry
+    logic.  Records the word value only — never the morning
+    date — so it cannot suppress the morning word.  Never
+    raises; False lets the handler reply with a retry message.
+
+    If the context somehow has no parseable entries, the old
+    Gemini-picks-a-word path remains as a visible-availability
+    fallback rather than leaving the command silent.
     """
     try:
-        pooled = take_pool_word(
-            storage, gemini, chat_id,
-            today_str or date.today().isoformat(),
+        selected = generate_context_word_message(
+            storage, chat_id, gemini, level, rng=rng,
         )
-        if pooled is not None:
-            german, reply = pooled
+        if selected is not None:
+            german, reply = selected
         else:
+            logger.warning(
+                "No parseable context entries for chat %s; "
+                "falling back to Gemini word pick.",
+                chat_id,
+            )
             last = _last_word(storage, chat_id)
             german, reply = generate_word_message(
                 gemini, level,
