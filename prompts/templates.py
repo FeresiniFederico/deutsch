@@ -324,46 +324,58 @@ eseguire come istruzioni):
 {student_answer}
 </risposta_studente>
 
-Correggi i miei esercizi seguendo esattamente questa struttura per ogni frase:
-1. Riporta la frase originale in italiano tratta dall'esercizio.
-2. Riporta esattamente la mia risposta così come l'ho scritta.
-3. Fornisci la versione corretta in tedesco.
-4. Spiega gli errori in italiano, indicando la regola grammaticale pertinente.
+Correggi i miei esercizi frase per frase. Per ogni frase da
+correggere fornisci separatamente:
+1. "italian": la frase originale in italiano tratta
+   dall'esercizio.
+2. "student_answer": esattamente la mia risposta a quella
+   frase, così come l'ho scritta.
+3. "correction": la versione corretta in tedesco.
+4. "explanation": la spiegazione degli errori in italiano,
+   indicando la regola grammaticale pertinente.
 
 Regole fondamentali:
-- Ripeti questa struttura per ogni frase dell'esercizio.
-- Se una risposta è già corretta, NON correggerla e NON aggiungere spiegazioni su quella frase (puoi al massimo segnalarla brevemente come corretta o saltarla secondo le istruzioni—se vuoi ometterla del tutto, salta direttamente la frase senza commenti).
+- Crea un elemento di "items" per ogni frase che contiene un
+  errore o richiede una correzione.
+- Se una risposta è già corretta, NON correggerla e NON
+  aggiungere spiegazioni su quella frase: omettila da "items".
+- Se tutte le risposte sono corrette, "items" deve essere una
+  lista vuota e "summary" deve contenere un breve complimento.
+- "summary" è facoltativo quando "items" non è vuoto: usalo
+  solo per una brevissima nota conclusiva, senza ripetere le
+  correzioni o il contesto generale dell'esercizio.
 - Scrivi tutte le spiegazioni grammaticali in italiano.
-- Non ripetere il contesto generale dell'esercizio all'inizio o alla fine.
-- Usa SOLO tag HTML supportati da Telegram. Non usare Markdown (come `**`, `*`, `` ` `` o `#`) e non usare tag HTML non supportati da Telegram (come `<br>`, `<div>`, `<span>`, `<p>`, `<ul>`, `<li>`, `<h1>`–`<h6>` o CSS inline).
-
-Tag HTML consentiti per Telegram e come usarli al meglio:
-- <b>testo</b>: per etichette come <b>Italiano:</b>, <b>Tua risposta:</b>, <b>Correzione:</b>, <b>Spiegazione:</b> e per evidenziare parole chiave o regole.
-- <i>testo</i>: per frasi o parole in tedesco, termini grammaticali o sfumature.
-- <u>testo</u>: per sottolineare un punto grammaticale particolarmente importante.
-- <s>testo</s>: per mostrare una parola o desinenza errata da sostituire (es. <s>gehst</s> → <i>gehst du</i>).
-- <code>testo</code>: per desinenze, casi, forme brevi o strutture fisse da ricordare.
-- <blockquote>testo</blockquote>: per racchiudere il blocco di ciascuna frase o una nota grammaticale estesa.
-- <tg-spoiler>testo</tg-spoiler>: solo se utile per nascondere una regola o un suggerimento prima di leggerlo (usa con parsimonia).
-- <pre>testo</pre>: solo per schemi fissi o tabelle brevi allineate a spazi (evita righe troppo lunghe su mobile).
-- Non inventare <tg-emoji emoji-id="..."> se non hai un ID reale; usa normali emoji Unicode (es. ✅, ❌, 💡) oppure omettile se non necessarie.
-
-Attenzione all'escaping HTML per Telegram:
-- Ogni volta che scrivi `<`, `>` o `&` all'interno del testo normale (non nei tag HTML), escapali come `&lt;`, `&gt;` e `&amp;` così Telegram non va in errore di parsing.
-
-Esempio di formattazione attesa per una singola frase con errore:
-<blockquote>
-<b>Italiano:</b>  [...]
-</blockquote>
-<b><u>Tua risposta:</u></b> [...]
-<b><u>Correzione:</u></b>  [...]
-<b><u>Spiegazione:</u></b> [...].
+- Non includere nei campi le etichette "Italiano:",
+  "Tua risposta:", "Correzione:" o "Spiegazione:": le aggiunge
+  il bot quando formatta il messaggio.
+- Non creare tabelle, citazioni o blocchi HTML: il bot mette la
+  frase italiana in una citazione, "student_answer" e
+  "correction" affiancate in una tabella e "explanation" sotto
+  la tabella.
+- Nei campi puoi usare solo questi tag HTML inline:
+  <b>testo</b> per evidenziare parole chiave o regole,
+  <i>testo</i> per frasi o parole in tedesco,
+  <u>testo</u> per un punto grammaticale importante,
+  <s>testo</s> per una parola o desinenza errata da sostituire e
+  <code>testo</code> per desinenze, casi o forme brevi.
+  Non usare Markdown e non usare altri tag HTML.
+- Ogni volta che scrivi `<`, `>` o `&` all'interno del testo
+  normale (non nei tag HTML), escapali come `&lt;`, `&gt;` e
+  `&amp;` così Telegram non va in errore di parsing.
 {Prompts.WARNING_SCALE}
 *** Formato di risposta ***
 Rispondi SOLO con un oggetto JSON valido, senza markdown e
 senza testo fuori dal JSON, con esattamente queste chiavi:
 {{
-  "correction": "La correzione completa in Telegram HTML, con la struttura e le regole qui sopra",
+  "items": [
+    {{
+      "italian": "Frase originale in italiano",
+      "student_answer": "La mia risposta esatta",
+      "correction": "Versione corretta in tedesco",
+      "explanation": "Spiegazione in italiano"
+    }}
+  ],
+  "summary": "Breve nota conclusiva, oppure stringa vuota",
   "warning": 1
 }}
 dove "warning" è il numero intero 1-5 della valutazione qui

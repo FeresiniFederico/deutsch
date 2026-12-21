@@ -240,6 +240,15 @@ title, header or introduction — and
 `services/exercise_text.py` deterministically strips any
 header/intro lines that still slip through.
 
+**Correction comparison table.** Gemini returns each corrected
+sentence as structured items (Italian sentence, student answer,
+correction, explanation). The bot renders the Italian sentence
+in a quote, the student answer and correction side by side in a
+native Telegram rich-message table, and the explanation below
+the table. If rich delivery is unavailable or definitely
+rejected, the same items fall back to the previous stacked
+Tua risposta / Correzione / Spiegazione text layout.
+
 **Traduzione button + always-ready text.** After a correction,
 an inline **✏️ Traduzione** button offers the next exercise in
 one tap. The **`text`** command follows the next-exercise

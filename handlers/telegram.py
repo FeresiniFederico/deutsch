@@ -59,6 +59,10 @@ from services.admin_logs import (
     handle_logs_command,
     parse_logs_command,
 )
+from services.correction_format import (
+    parse_correction_payload,
+    send_correction,
+)
 from services.word_of_day import send_manual_word
 from handlers.demo_quiz import handle_demo_callback, start_demo_quiz
 from handlers.flashcards import (
@@ -774,11 +778,23 @@ def handle_student_solution(
             level=_user_level(storage, chat_id),
         )
         raw_reply = gemini.generate_content(prompt)
-        # Structured reply: {"correction": ..., "warning": 1-5}.
-        # Plain-text fallback keeps the exact old behaviour when
-        # Gemini does not return JSON (warning then unknown).
+        # Structured reply:
+        # {"items": [...], "summary": ..., "warning": 1-5}.
+        # The bot renders each item deterministically: Italian
+        # quote, student answer/correction table, explanation.
+        # The previous {"correction": ...} shape and plain text
+        # remain fallbacks when Gemini does not return the new
+        # structured items (warning is then unknown for plain
+        # text).
         data = parse_gemini_json(raw_reply)
-        if data is not None and str(
+        correction_payload = parse_correction_payload(data)
+        correction_reply = None
+        if correction_payload is not None:
+            record_warning_if_needed(
+                storage, chat_id, "traduzione",
+                exercise_context, solution_text,
+                data.get("warning"))
+        elif data is not None and str(
                 data.get("correction") or "").strip():
             correction_reply = str(data["correction"]).strip()
             record_warning_if_needed(
@@ -797,7 +813,17 @@ def handle_student_solution(
         if exercise_context and \
                 storage.get_exercise(chat_id) == exercise_context:
             storage.clear_current_exercise(chat_id)
-        send_long_message(bot=bot, chat_id=chat_id, text=correction_reply, parse_mode="HTML")
+        if correction_payload is not None:
+            send_correction(
+                bot,
+                chat_id,
+                correction_payload,
+                lambda text: send_long_message(
+                    bot=bot, chat_id=chat_id, text=text,
+                    parse_mode="HTML"),
+            )
+        else:
+            send_long_message(bot=bot, chat_id=chat_id, text=correction_reply, parse_mode="HTML")
 
         # Update streak: the student actually did the exercise today
         from datetime import datetime
