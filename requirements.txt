@@ -1,4 +1,4 @@
-pyTelegramBotAPI>=4.14
+pyTelegramBotAPI>=4.36
 google-genai>=1.0
 gTTS>=2.5
 APScheduler>=3.10
