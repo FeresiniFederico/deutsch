@@ -365,47 +365,60 @@ class StorageService(ABC):
         """Deletes dedupe rows older than ``days``; returns count."""
         return 0
 
-    # -- Word-of-the-day pool (migration 0011) --------------------
-    # Shared words generated once at midnight: five sampled from
-    # every available CEFR context level, shuffled. Each user has
-    # an index that increments per ask and wraps over the pool.
+    # -- Shared word queue (migration 0025) -----------------------
+    # About 100 pre-generated words consumed by all customers via
+    # one monotonic served counter (never reset). Refill appends
+    # the next batch at 20 remaining; consumed rows are pruned
+    # keeping the last 100 as an emergency reservoir.
     # Defaults: unsupported (single-word generation fallback).
 
-    supports_word_pool: bool = False
+    supports_word_queue: bool = False
 
     def get_level_contexts(self) -> dict[str, str]:
         """Raw common word lists by CEFR level.
 
-        Placeholder/empty levels may be present; the pool
+        Placeholder/empty levels may be present; the queue
         builder skips levels with no parseable entries. Default:
         no level contexts known.
         """
         return {}
 
-    def get_word_pool(self, date_str: str) -> list[dict]:
-        """Pool entries for one day [{idx, word, message}], by idx."""
+    def get_word_queue_status(self) -> dict:
+        """{counter, max_id, remaining, total} for the queue."""
+        return {"counter": 0, "max_id": 0, "remaining": 0,
+                "total": 0}
+
+    def get_word_queue_words(self) -> list[str]:
+        """Words currently retained in the queue (dedupe input)."""
         return []
 
-    def claim_word_pool(self, date_str: str,
-                        claimed_by: str = "") -> bool:
-        """Atomically claims today's pool generation (0016).
+    def claim_word_queue_refill(self, claimed_by: str = "") -> bool:
+        """Atomically claims queue refill generation.
 
-        True when this instance may generate, False when another
-        instance holds a fresh claim. Default True (test
-        doubles without a pool never reach this).
+        True when this instance may generate (no claim or claim
+        older than the lease), False when another instance holds
+        a fresh claim. Default True.
         """
         return True
 
-    def save_word_pool(self, date_str: str, entries: list[dict]) -> None:
-        """Replaces one day's pool with ``entries`` (idx assigned
-        1..N in order). Default: no-op."""
+    def append_word_queue(self, entries: list[dict]) -> None:
+        """Appends entries [{level, word, message}] to the queue."""
         return None
 
-    def take_next_pool_word(self, chat_id, date_str: str) -> dict | None:
-        """Increments the user's index (wrapping over today's
-        pool size) and returns that pool entry
-        {idx, word, message}, or None when the pool/entry is
-        missing. Default: None."""
+    def prune_word_queue(self, keep_behind: int = 100) -> int:
+        """Deletes consumed rows older than the reservoir window."""
+        return 0
+
+    def take_next_queue_word(self) -> dict | None:
+        """Advances the global counter by one if a fresh row
+        exists and returns {id, word, message, remaining};
+        None when the queue is exhausted or empty. The counter
+        never advances past the last generated row."""
+        return None
+
+    def take_reservoir_queue_word(self) -> dict | None:
+        """Random retained row {id, word, message} without
+        advancing the counter; None when the queue is empty."""
         return None
 
     # -- Always-ready next text (migration 0011) ------------------

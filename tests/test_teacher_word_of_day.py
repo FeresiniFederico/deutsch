@@ -188,40 +188,38 @@ class TestSendWordOfDay(unittest.TestCase):
 class TestManualWord(unittest.TestCase):
     def _pool_storage(self, last=None):
         storage = make_storage(last=last)
-        storage.supports_word_pool = True
-        storage.take_next_pool_word.return_value = {
-            "idx": 3, "word": "der Bahnhof",
+        storage.supports_word_queue = True
+        storage.take_next_queue_word.return_value = {
+            "id": 3, "remaining": 97, "word": "der Bahnhof",
             "message": "🌅 <b>Parola del giorno: der Bahnhof</b>",
         }
         return storage
 
-    def test_manual_word_serves_pool_no_gemini(self):
+    def test_manual_word_serves_queue_no_gemini(self):
         bot = MagicMock()
         gemini = MagicMock()
         storage = self._pool_storage(last=("die Wolke", "2026-12-15"))
-        ok = send_manual_word(
-            bot, 123, storage, gemini, "B1",
-            today_str="2026-12-21")
+        ok = send_manual_word(bot, 123, storage, gemini, "B1")
         self.assertTrue(ok)
         bot.send_message.assert_called_once()
         gemini.generate_content.assert_not_called()
-        storage.take_next_pool_word.assert_called_once_with(
-            123, "2026-12-21")
+        storage.take_next_queue_word.assert_called_once_with()
         # Value recorded, morning date untouched.
         storage.set_last_word.assert_called_once_with(
             "der Bahnhof", 123)
         storage.set_last_word_of_day.assert_not_called()
 
-    def test_manual_word_pool_missing_falls_back(self):
+    def test_manual_word_queue_empty_falls_back(self):
         bot = MagicMock()
         storage = make_storage(last=("die Wolke", "2026-12-14"))
-        storage.supports_word_pool = True
-        storage.take_next_pool_word.return_value = None
+        storage.supports_word_queue = True
+        storage.take_next_queue_word.return_value = None
+        storage.get_word_queue_status.return_value = {
+            "counter": 0, "max_id": 0, "remaining": 0, "total": 0}
         storage.get_level_contexts.return_value = {}
         gemini = gemini_picking([("der Blitz", "il fulmine")])
         self.assertTrue(send_manual_word(
-            bot, 123, storage, gemini, "A1",
-            today_str="2026-12-21"))
+            bot, 123, storage, gemini, "A1"))
         pick_prompt = gemini.generate_content.call_args_list[0].args[0]
         self.assertIn("Scelta di una parola", pick_prompt)
         storage.set_last_word.assert_called_once_with(
@@ -230,14 +228,13 @@ class TestManualWord(unittest.TestCase):
     def test_manual_word_failure_returns_false(self):
         bot, gemini = MagicMock(), MagicMock()
         storage = make_storage()
-        storage.supports_word_pool = True
-        storage.take_next_pool_word.return_value = None
+        storage.supports_word_queue = True
+        storage.take_next_queue_word.return_value = None
+        storage.get_word_queue_status.return_value = {
+            "counter": 0, "max_id": 0, "remaining": 0, "total": 0}
         storage.get_level_contexts.return_value = {}
         gemini.generate_content.side_effect = RuntimeError("quota")
-        ok = send_manual_word(
-            bot, 123, storage, gemini, "A1",
-            today_str="2026-12-21",
-        )
+        ok = send_manual_word(bot, 123, storage, gemini, "A1")
         self.assertFalse(ok)
         bot.send_message.assert_not_called()
 
@@ -266,9 +263,9 @@ class TestWordCommandRouting(unittest.TestCase):
         storage.get_user_level.return_value = "A1"
         storage.get_last_word_of_day.return_value = None
         storage.get_user_tier.return_value = "free"
-        storage.supports_word_pool = True
-        storage.take_next_pool_word.return_value = {
-            "idx": 1, "word": "der Bahnhof",
+        storage.supports_word_queue = True
+        storage.take_next_queue_word.return_value = {
+            "id": 1, "remaining": 99, "word": "der Bahnhof",
             "message": "🌅 <b>Parola del giorno: der Bahnhof</b>",
         }
         gemini = MagicMock()
@@ -320,8 +317,10 @@ class TestWordCommandRouting(unittest.TestCase):
         storage.get_context.return_value = CONTEXT
         storage.get_user_level.return_value = "A1"
         storage.get_last_word_of_day.return_value = None
-        storage.supports_word_pool = True
-        storage.take_next_pool_word.return_value = None
+        storage.supports_word_queue = True
+        storage.take_next_queue_word.return_value = None
+        storage.get_word_queue_status.return_value = {
+            "counter": 0, "max_id": 0, "remaining": 0, "total": 0}
         storage.get_level_contexts.return_value = {}
         gemini.generate_content.side_effect = RuntimeError("quota")
         handle_word_command(bot, 123, storage, gemini)

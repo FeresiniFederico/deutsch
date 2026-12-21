@@ -682,16 +682,15 @@ class TestCorrectionNoPdf(unittest.TestCase):
 
 
 class TestSchedulerAndCatchUp(BotTestCase):
-    def test_midnight_pool_and_sweeper_jobs_no_4am(self):
+    def test_no_midnight_pool_job_sweeper_only(self):
+        # Word queue refills from serving traffic; no midnight
+        # job and no 04:00 pre-generation remain.
         scheduler = MagicMock()
         self.bot_module.schedule_daily_jobs(scheduler)
         calls = scheduler.add_job.call_args_list
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 2)
         by_id = {c.kwargs["id"]: c for c in calls}
-        self.assertEqual(
-            (by_id["word_pool_midnight"].kwargs["hour"],
-             by_id["word_pool_midnight"].kwargs["minute"]),
-            (0, 0))
+        self.assertNotIn("word_pool_midnight", by_id)
         cleanup = by_id["processed_updates_cleanup"]
         self.assertEqual(
             (cleanup.kwargs["hour"], cleanup.kwargs["minute"]),

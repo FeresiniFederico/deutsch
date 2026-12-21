@@ -720,13 +720,14 @@ def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageSer
 
 
 def handle_word_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'word': next pre-generated pool word.
+    """Handles 'word': next pre-generated queue word.
 
-    Today's pool holds five sampled words from every available
-    context level, shuffled, with explanations pre-generated in
-    one batch call; serving one costs no Gemini call.
-    Repeatable. A failure always replies with a retry message
-    — a manual command must never stay silent.
+    The shared queue holds about 100 words sampled evenly from
+    every available context level, shuffled, explanations
+    pre-generated in batch calls; serving one advances the
+    global counter and costs no Gemini call. Repeatable. A
+    failure always replies with a retry message — a manual
+    command must never stay silent.
     """
     send_chat_action(bot, chat_id, "typing")
     try:
