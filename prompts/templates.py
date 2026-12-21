@@ -144,34 +144,44 @@ Regole:
 
 
     @staticmethod
-    def word_pool(count: int = 20) -> str:
-        """One batch prompt generating the shared daily word pool.
+    def word_pool(entries: list[dict]) -> str:
+        """One batch prompt explaining the shared daily word pool.
 
-        The pool is level-independent and shared by every user
-        (Federico, 2026-12-16): a midnight job generates
-        ``count`` words once, each user walks the pool with a
-        per-user index. One Gemini call instead of two calls
-        per user per word. Gemini answers a JSON array only;
-        services/word_of_day.py parses/validates it.
+        The system has already selected the words: five sampled
+        from every available CEFR context level, then shuffled
+        (Federico, 2026-12-21). Gemini must not choose, replace
+        or reorder words; it only builds one explanation message
+        per selected entry. One Gemini call per day instead of
+        one call per user per word. Gemini answers a JSON array
+        only; services/word_of_day.py parses/validates it.
         """
+        selected = "\n".join(
+            f"{i}. [{entry['level']}] {entry['german']} = "
+            f"{entry['italian']}"
+            for i, entry in enumerate(entries, start=1)
+        )
+        count = len(entries)
         return f"""
 Sei un insegnante di tedesco per studenti italiani di ogni
 livello.
 
 *** Pool giornaliero di parole ***
-Scegli {count} parole tedesche DIVERSE tra loro, utili nella
-vita quotidiana in un paese di lingua tedesca. Mescola
-sostantivi, verbi, aggettivi ed espressioni comuni. Le parole
-sono condivise da studenti di ogni livello: niente termini
-rari o specialistici.
+Il sistema ha già scelto queste {count} parole dai contesti di
+apprendimento dei diversi livelli e le ha mescolate. Non
+scegliere altre parole, non sostituirle e non cambiarne
+l'ordine. Per ciascuna parola scrivi soltanto la spiegazione.
+
+Parole selezionate:
+{selected}
 
 Rispondi SOLO con un array JSON valido di esattamente {count}
-oggetti, senza markdown e senza testo fuori dal JSON. Ogni
-oggetto ha esattamente queste chiavi:
+oggetti, nello stesso ordine delle parole selezionate, senza
+markdown e senza testo fuori dal JSON. Ogni oggetto ha
+esattamente queste chiavi:
 {{
-  "german": "La parola tedesca (con articolo der/die/das se è un sostantivo, infinito se è un verbo)",
-  "italian": "Traduzione italiana breve",
-  "message": "La spiegazione completa per Telegram HTML, con esattamente questa struttura:\n🌅 <b>Parola del giorno: PAROLA</b>\n🇮🇹 <b>Significato:</b> traduzione (articolo e plurale se sostantivo, forme principali se verbo)\n📜 <b>Etimologia:</b> origine in 1-2 frasi; se incerta, dillo invece di inventarla.\n🌱 <b>Derivati e famiglia di parole:</b> 3 parole derivate o composte con traduzione italiana.\n💬 <b>Esempi:</b>\n1. Frase tedesca semplice — traduzione italiana.\n2. Seconda frase tedesca — traduzione italiana."
+  "german": "Esattamente la parola tedesca selezionata",
+  "italian": "Esattamente la traduzione italiana selezionata",
+  "message": "La spiegazione completa per Telegram HTML, con esattamente questa struttura:\n🌅 <b>Parola del giorno: PAROLA</b>\n🇮🇹 <b>Significato:</b> traduzione (articolo e plurale se sostantivo, forme principali se verbo)\n📜 <b>Etimologia:</b> origine in 1-2 frasi; se incerta, dillo invece di inventarla.\n🌱 <b>Derivati e famiglia di parole:</b> 3 parole derivate o composte con traduzione italiana.\n💬 <b>Esempi:</b>\n1. Frase tedesca semplice, adatta al livello indicato per la parola — traduzione italiana.\n2. Seconda frase tedesca — traduzione italiana."
 }}
 
 Regole per "message":

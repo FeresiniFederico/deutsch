@@ -1,22 +1,18 @@
 """
 "Word of the day" (parola del giorno) and the ``word`` command.
 
-The morning word comes from a shared daily pool: a midnight
-job generates 20 different words once -- level-independent,
-same for everyone -- and stores them in ``word_of_day_pool``.
-Each user walks the pool with ``users.word_of_day_index``
-(1..20, wrapping), so the morning send costs one batch Gemini
-call total instead of two calls per user. The on-demand
-single-word generation below remains the morning fallback when
-the pool is missing/stale or the backend has no pool (deploy
-ahead of migration 0011), so a word request never fails
-silently just because the midnight job did not run.
-
-The manual ``word`` command is different (Federico,
-2026-12-21): the system itself picks one entry at random from
-the user's merged common + personal context and asks Gemini
-only to build the explanation for that selected word. Gemini
-does not choose the word.
+Morning and manual words come from a shared daily pool: a
+midnight job samples five words from every available CEFR
+context level, shuffles them, asks Gemini in one batch call to
+build the explanations, and stores the result in
+``word_of_day_pool`` (Federico, 2026-12-21). Gemini does not
+choose the words. Each user walks the pool with
+``users.word_of_day_index`` (wrapping over the pool size), so
+serving a word costs no Gemini call. The on-demand single-word
+generation below remains the fallback when the pool is
+missing/stale or the backend has no pool (deploy ahead of
+migration 0011), so a word request never fails silently just
+because the midnight job did not run.
 
 - Morning: every automatic run, right before the daily
   exercise. The word is generated with the exercise
@@ -27,10 +23,10 @@ does not choose the word.
   never block the exercise — any failure is logged and
   skipped. Manual "traduzione" does not send it.
 - Manual: the ``word`` / ``/word`` command calls
-  ``send_manual_word``; it can be repeated, each time picking
-  another random entry from the merged context. Failure
-  returns False so the handler can reply with a retry message
-  (a manual command must answer).
+  ``send_manual_word``; it can be repeated, each time serving
+  the next pre-generated pool entry. Failure returns False so
+  the handler can reply with a retry message (a manual
+  command must answer).
 
 Tracking (storage interface ``get/set_last_word_of_day`` +
 ``set_last_word``): the morning word and its date are stored
@@ -44,6 +40,7 @@ import logging
 import random
 import re
 import socket
+from datetime import date
 
 from prompts.templates import Prompts
 from services.word_list import parse_word_list
@@ -96,45 +93,52 @@ def generate_word_message(
     return german, reply.strip()
 
 
-def generate_context_word_message(
-    storage,
-    chat_id,
-    gemini,
-    level: str | None,
+CONTEXT_LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2")
+WORDS_PER_LEVEL = 5
+# Five per available level: 20 while A1-B2 are seeded, 30 once
+# C1/C2 word lists exist too (migration 0024 widens the pool
+# index check accordingly).
+MAX_POOL_SIZE = WORDS_PER_LEVEL * len(CONTEXT_LEVELS)
+
+
+def select_word_pool_entries(
+    level_contexts: dict[str, str] | None,
     rng: random.Random | None = None,
-) -> tuple[str, str] | None:
-    """Explain one system-picked random context entry.
+    words_per_level: int = WORDS_PER_LEVEL,
+) -> list[dict]:
+    """Sample ``words_per_level`` entries from every level.
 
-    ``storage.get_context`` is the merged common level list +
-    personal list.  The existing word-list parser collapses
-    duplicates by German term, with the later personal entry
-    winning over the common translation.  One parsed entry is
-    chosen uniformly at random here; Gemini receives only that
-    German/Italian pair and builds the reply, so it cannot pick
-    a different word.
-
-    Returns ``(german, message)``, or None when the context has
-    no parseable entries.  Gemini failures and empty replies
-    raise, leaving the failure policy to the caller.
+    Levels whose context is missing, empty or still a TBD
+    placeholder have no parseable entries and are skipped, so
+    today A1/A2/B1/B2 contribute five each (20 total) and
+    C1/C2 join automatically once seeded.  A German term
+    already selected from an earlier level is not selected
+    again from a later one.  The combined selection is
+    shuffled, so pool order does not group words by level.
     """
-    entries = parse_word_list(storage.get_context(chat_id))
-    if not entries:
-        return None
-    entry = (rng or random).choice(entries)
-    german = entry["back"]
-    italian = entry["front"]
-    reply = gemini.generate_content(Prompts.word_of_day(
-        german=german,
-        italian=italian,
-        level=level,
-        title="Nuova parola",
-    ))
-    if not reply or not reply.strip():
-        raise ValueError("Gemini returned empty word explanation")
-    return german, reply.strip()
-
-
-POOL_SIZE = 20
+    rng = rng or random
+    contexts = {
+        str(level).strip().upper(): text
+        for level, text in (level_contexts or {}).items()
+    }
+    selected: list[dict] = []
+    seen: set[str] = set()
+    for level in CONTEXT_LEVELS:
+        entries = [
+            entry for entry in parse_word_list(contexts.get(level))
+            if entry["back"].casefold() not in seen
+        ]
+        chosen = rng.sample(
+            entries, min(words_per_level, len(entries)))
+        for entry in chosen:
+            seen.add(entry["back"].casefold())
+            selected.append({
+                "level": level,
+                "german": entry["back"],
+                "italian": entry["front"],
+            })
+    rng.shuffle(selected)
+    return selected
 
 
 def _parse_pool(reply: str) -> list[dict]:
@@ -170,52 +174,76 @@ def _parse_pool(reply: str) -> list[dict]:
     return entries
 
 
-def generate_word_pool(gemini, count: int = POOL_SIZE) -> list[dict]:
-    """Generates ``count`` pool entries; one batch Gemini call.
+def generate_word_pool(gemini, selected_entries: list[dict]) -> list[dict]:
+    """Build explanations for the selected pool entries.
 
-    Validates count/uniqueness; a short or duplicated batch is
-    topped up with individual generations (level-independent)
-    until ``count`` distinct words exist. Raises when Gemini
-    fails outright -- callers keep yesterday's behaviour
-    (single-word fallback) instead of storing a broken pool.
+    One batch Gemini call for the whole shuffled selection.
+    The returned pool keeps the system-selected words and
+    order even if Gemini reorders, renames or adds entries:
+    messages are matched back by German term, extras ignored.
+    A missing message is topped up with one individual
+    explanation call for that selected word only -- never a
+    Gemini-picked replacement.  Raises when Gemini fails
+    outright, so callers fall back instead of storing a broken
+    pool.
     """
-    entries = _parse_pool(
-        gemini.generate_content(Prompts.word_pool(count))
-    )[:count]
-    seen = {e["word"].lower() for e in entries}
-    attempts = 0
-    while len(entries) < count and attempts < count:
-        attempts += 1
-        german, message = generate_word_message(
-            gemini, None,
-            avoid_word=", ".join(sorted(seen)) or None,
-            title="Parola del giorno",
-        )
-        if german.lower() in seen:
-            continue
-        seen.add(german.lower())
+    if not selected_entries:
+        raise ValueError("No context entries selected for word pool")
+    parsed = _parse_pool(
+        gemini.generate_content(Prompts.word_pool(selected_entries))
+    )
+    messages = {
+        entry["word"].casefold(): entry["message"]
+        for entry in parsed
+    }
+    entries = []
+    for selected in selected_entries:
+        german = selected["german"]
+        message = messages.get(german.casefold())
+        if not message:
+            reply = gemini.generate_content(Prompts.word_of_day(
+                german=german,
+                italian=selected["italian"],
+                level=selected.get("level"),
+                title="Parola del giorno",
+            ))
+            if not reply or not reply.strip():
+                raise ValueError(
+                    "Gemini returned empty word explanation")
+            message = reply.strip()
         entries.append({"word": german, "message": message})
-    if len(entries) < count:
-        raise ValueError(
-            f"Word pool generation produced {len(entries)}/"
-            f"{count} distinct words"
-        )
     return entries
 
 
-def ensure_word_pool(storage, gemini, today_str: str) -> bool:
+def ensure_word_pool(
+    storage,
+    gemini,
+    today_str: str,
+    rng: random.Random | None = None,
+) -> bool:
     """Makes sure today's pool exists; True when ready.
 
-    No-op True when a full pool is already stored. Generates
-    and stores it otherwise (midnight job, startup catch-up,
-    or first ask of the day). Never raises: False lets the
-    caller fall back to single-word generation.
+    The expected pool is five sampled words from every
+    available context level, shuffled.  No-op True when a pool
+    of that size is already stored.  Generates and stores it
+    otherwise (midnight job, startup catch-up, or first ask of
+    the day).  Never raises: False lets the caller fall back
+    to single-word generation.
     """
     if getattr(storage, "supports_word_pool", False) is not True:
         return False
     try:
+        selected = select_word_pool_entries(
+            storage.get_level_contexts(), rng=rng)
+        if not selected:
+            logger.warning(
+                "No parseable level contexts; word pool for %s "
+                "not generated (single-word fallback applies).",
+                today_str,
+            )
+            return False
         existing = storage.get_word_pool(today_str)
-        if len(existing) >= POOL_SIZE:
+        if len(existing) >= len(selected):
             return True
         # Multi-instance claim (migration 0016): only the
         # instance that inserts today's claim row generates;
@@ -229,10 +257,11 @@ def ensure_word_pool(storage, gemini, today_str: str) -> bool:
                 "skipping generation.", today_str,
             )
             return False
-        entries = generate_word_pool(gemini, POOL_SIZE)
+        entries = generate_word_pool(gemini, selected)
         storage.save_word_pool(today_str, entries)
         logger.info(
-            "Word pool for %s generated and stored (%d words).",
+            "Word pool for %s generated and stored (%d words, "
+            "five per available context level, shuffled).",
             today_str, len(entries),
         )
         return True
@@ -247,9 +276,10 @@ def ensure_word_pool(storage, gemini, today_str: str) -> bool:
 def take_pool_word(storage, gemini, chat_id, today_str: str):
     """Next pool entry for this user; (word, message) or None.
 
-    Increments the user's index (wrapping 1..20). Ensures the
-    pool first when today's is missing/stale. None means the
-    caller should use the single-word fallback.
+    Increments the user's index (wrapping over today's pool
+    size). Ensures the pool first when today's is
+    missing/stale. None means the caller should use the
+    single-word fallback.
     """
     if getattr(storage, "supports_word_pool", False) is not True:
         return None
@@ -364,33 +394,30 @@ def send_manual_word(
     storage,
     gemini,
     level: str | None = None,
-    rng: random.Random | None = None,
+    today_str: str | None = None,
 ) -> bool:
-    """Sends one random context word for the ``word`` command.
+    """Sends the next pre-generated pool word for ``word``.
 
-    The system picks uniformly from the merged common +
-    personal context; Gemini only writes the explanation for
-    the selected entry.  Repeatable, with no exclusion/retry
-    logic.  Records the word value only — never the morning
-    date — so it cannot suppress the morning word.  Never
-    raises; False lets the handler reply with a retry message.
+    Repeatable: each call serves the next entry from today's
+    shared pool (five sampled words per available context
+    level, shuffled, explanations pre-generated in one batch
+    call), so a manual ask costs no Gemini call.  Records the
+    word value only -- never the morning date -- so it cannot
+    suppress the morning word.  Never raises; False lets the
+    handler reply with a retry message.
 
-    If the context somehow has no parseable entries, the old
-    Gemini-picks-a-word path remains as a visible-availability
-    fallback rather than leaving the command silent.
+    If today's pool cannot be ensured, the old single-word
+    generation remains as a visible-availability fallback
+    rather than leaving the command silent.
     """
     try:
-        selected = generate_context_word_message(
-            storage, chat_id, gemini, level, rng=rng,
+        pooled = take_pool_word(
+            storage, gemini, chat_id,
+            today_str or date.today().isoformat(),
         )
-        if selected is not None:
-            german, reply = selected
+        if pooled is not None:
+            german, reply = pooled
         else:
-            logger.warning(
-                "No parseable context entries for chat %s; "
-                "falling back to Gemini word pick.",
-                chat_id,
-            )
             last = _last_word(storage, chat_id)
             german, reply = generate_word_message(
                 gemini, level,

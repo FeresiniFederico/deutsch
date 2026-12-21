@@ -207,33 +207,29 @@ generated automatically at the right level. The sentence is
 **not** stored in the DB — `context_levels` and
 `users.personal_context` stay pure word lists.
 
-**Word-of-the-day pool (migration 0011).** The word is no
-longer generated per user: a **midnight job** (00:00
-Europe/Zurich, plus a startup catch-up) generates **20
-different words once** — shared by everyone,
-level-independent — in one batch Gemini call and stores them
-in `word_of_day_pool`. Each user walks the pool with
-`users.word_of_day_index` (1..20, wrapping): the morning
-word increments the index and serves the next pre-generated
-entry instantly. The morning send therefore costs one batch
-call total instead of two Gemini calls per user; the tradeoff
-is that users share the same 20 words (in different
-order/position). The message carries Italian translation,
-etymology, derivations and examples. Manual `traduzione`
-does not send a word. If the pool is missing/stale (midnight
-job failed, deploy ahead of the migration), the morning ask
-ensures the pool first and otherwise falls back to the old
-single-word on-demand generation — never silent, and a word
-failure never blocks the exercise.
-
-The manual **`word`** / `/word` command does not use the
-morning pool: the system picks one entry uniformly at random
-from the user's merged common + personal context and asks
-Gemini only to build the explanation for that selected word.
-Gemini does not choose the word. This costs one Gemini call
-per manual ask; if the context somehow has no parseable
-entries, the old Gemini-picks-a-word path remains as a
-fallback so the command still answers. The morning word/date are still
+**Word pool by context level (migrations 0011, 0024).** A
+**midnight job** (00:00 Europe/Zurich, plus a startup
+catch-up) samples **five words from every available CEFR
+context level**, shuffles them, and asks Gemini in **one
+batch call** to build the explanations for exactly those
+selected words; Gemini does not choose the words. The result
+is stored in `word_of_day_pool`, shared by everyone. While
+A1/A2/B1/B2 are seeded and C1/C2 are placeholders the pool
+holds 20 entries; C1/C2 join automatically once seeded,
+growing it to 30. Each user walks the pool with
+`users.word_of_day_index` (wrapping over the pool size): the
+morning word and every manual **`word`** / `/word` ask
+increment the index and serve the next pre-generated entry
+instantly, costing no Gemini call. The tradeoff is that users
+share the same daily words (in different order/position) and
+personal-context words are not in the shared pool. The
+message carries Italian translation, etymology, derivations
+and examples. Manual `traduzione` does not send a word. If
+the pool is missing/stale (midnight job failed, deploy ahead
+of the migration), the ask ensures the pool first and
+otherwise falls back to the old single-word on-demand
+generation — never silent, and a word failure never blocks
+the exercise. The morning word/date are still
 recorded per user (`users.last_word_of_day` +
 `last_word_of_day_date`, migration `0006_word_of_day`) so a
 morning retry does not send a second word; a manual word

@@ -19,6 +19,7 @@ from services.exercise_text import clean_exercise_text
 from services.word_of_day import (
     ensure_word_pool,
     generate_word_pool,
+    select_word_pool_entries,
     send_manual_word,
     take_pool_word,
 )
@@ -51,12 +52,23 @@ class FakePoolStorage:
     def save_word_pool(self, date_str, entries):
         self.pool[date_str] = list(entries)
 
+    def get_level_contexts(self):
+        # Six entries per seeded level; C1/C2 still placeholders.
+        contexts = {}
+        for level in ("A1", "A2", "B1", "B2"):
+            contexts[level] = "\n".join(
+                f"{level}Wort{i} = parola {level} {i}"
+                for i in range(1, 7))
+        contexts["C1"] = "TBD: word list to be authored."
+        contexts["C2"] = "TBD: word list to be authored."
+        return contexts
+
     def take_next_pool_word(self, chat_id, date_str):
-        idx = (self.index.get(chat_id, 0) % 20) + 1
-        self.index[chat_id] = idx
         entries = self.pool.get(date_str, [])
-        if idx > len(entries):
+        if not entries:
             return None
+        idx = (self.index.get(chat_id, 0) % len(entries)) + 1
+        self.index[chat_id] = idx
         return {"idx": idx, **entries[idx - 1]}
 
     def get_last_word_of_day(self, chat_id=None):
@@ -88,75 +100,143 @@ class FakePoolStorage:
         return "A2"
 
 
-def batch_gemini(n=20, dup=False):
+def batch_gemini(omit_last=False):
+    """Gemini mock explaining exactly the selected pool words.
+
+    Parses the numbered selected entries out of the batch
+    prompt and returns one message per word, like the real
+    model is instructed to.  ``omit_last`` drops the final
+    entry to exercise the individual top-up path.
+    """
+    import re
     gemini = MagicMock()
-    items = [{"german": f"Wort{i}", "italian": f"parola{i}",
-              "message": f"MSG {i}"} for i in range(1, n + 1)]
-    if dup and items:
-        items[-1] = dict(items[0])
 
     def generate(prompt):
         if "Pool giornaliero" in prompt:
+            selected = re.findall(
+                r"^\d+\. \[(\w+)\] (.+?) = (.+)$",
+                prompt, flags=re.MULTILINE)
+            items = [
+                {"german": german, "italian": italian,
+                 "message": f"MSG {german}"}
+                for _level, german, italian in selected
+            ]
+            if omit_last and items:
+                items = items[:-1]
             return json.dumps(items)
-        if "Scelta di una parola" in prompt:
-            return '{"german": "Ersatzwort", "italian": "sostituta"}'
-        return "MSG ERSATZ"
+        return "MSG TOPUP"
 
     gemini.generate_content.side_effect = generate
     return gemini
 
 
 class TestWordPool(unittest.TestCase):
-    def test_batch_one_call_20_unique(self):
+    def test_selection_five_per_available_level_shuffled(self):
+        import random
+        from collections import Counter
+        storage = FakePoolStorage()
+        selected = select_word_pool_entries(
+            storage.get_level_contexts(), rng=random.Random(7))
+        # A1/A2/B1/B2 seeded, C1/C2 placeholders skipped.
+        self.assertEqual(len(selected), 20)
+        self.assertEqual(
+            Counter(e["level"] for e in selected),
+            {"A1": 5, "A2": 5, "B1": 5, "B2": 5},
+        )
+        self.assertEqual(
+            len({e["german"] for e in selected}), 20)
+        # Shuffled: not grouped level by level.
+        levels = [e["level"] for e in selected]
+        self.assertNotEqual(levels, sorted(levels))
+
+    def test_selection_dedupes_across_levels(self):
+        import random
+        contexts = {
+            "A1": "\n".join(
+                ["der Hund = il cane"]
+                + [f"A1Wort{i} = p{i}" for i in range(5)]),
+            "A2": "\n".join(
+                ["der Hund = il cane"]
+                + [f"A2Wort{i} = p{i}" for i in range(5)]),
+        }
+        selected = select_word_pool_entries(
+            contexts, rng=random.Random(3))
+        germans = [e["german"] for e in selected]
+        self.assertEqual(germans.count("der Hund"), 1)
+        self.assertEqual(len(selected), 10)
+
+    def test_batch_one_call_explains_selected_only(self):
+        storage = FakePoolStorage()
+        import random
+        selected = select_word_pool_entries(
+            storage.get_level_contexts(), rng=random.Random(11))
         gemini = batch_gemini()
-        entries = generate_word_pool(gemini)
+        entries = generate_word_pool(gemini, selected)
         self.assertEqual(len(entries), 20)
         self.assertEqual(gemini.generate_content.call_count, 1)
+        # System-selected words and shuffled order preserved.
+        self.assertEqual(
+            [e["word"] for e in entries],
+            [e["german"] for e in selected],
+        )
+        prompt = gemini.generate_content.call_args.args[0]
+        self.assertIn("Non\nscegliere altre parole", prompt)
 
-    def test_short_batch_topped_up(self):
-        gemini = batch_gemini(n=19)
-        entries = generate_word_pool(gemini)
+    def test_short_batch_topped_up_for_selected_word(self):
+        storage = FakePoolStorage()
+        import random
+        selected = select_word_pool_entries(
+            storage.get_level_contexts(), rng=random.Random(11))
+        gemini = batch_gemini(omit_last=True)
+        entries = generate_word_pool(gemini, selected)
         self.assertEqual(len(entries), 20)
-        self.assertEqual(entries[-1]["word"], "Ersatzwort")
+        self.assertEqual(entries[-1]["word"], selected[-1]["german"])
+        self.assertEqual(entries[-1]["message"], "MSG TOPUP")
+        # Batch + one individual explanation; no word-pick call.
+        self.assertEqual(gemini.generate_content.call_count, 2)
+        topup_prompt = gemini.generate_content.call_args_list[1].args[0]
+        self.assertIn(selected[-1]["german"], topup_prompt)
+        self.assertNotIn("Scelta di una parola", topup_prompt)
 
     def test_ensure_idempotent_and_take_wraps(self):
         storage = FakePoolStorage()
         gemini = batch_gemini()
         self.assertTrue(ensure_word_pool(storage, gemini, TODAY))
         calls = gemini.generate_content.call_count
+        self.assertEqual(calls, 1)
         self.assertTrue(ensure_word_pool(storage, gemini, TODAY))
         self.assertEqual(gemini.generate_content.call_count, calls)
         words = [take_pool_word(storage, gemini, 1, TODAY)[0]
                  for _ in range(21)]
-        self.assertEqual(words[0], "Wort1")
-        self.assertEqual(words[19], "Wort20")
-        self.assertEqual(words[20], "Wort1")  # wraps
+        self.assertEqual(len(set(words[:20])), 20)
+        self.assertEqual(words[20], words[0])  # wraps
         # Another user has an independent index.
         self.assertEqual(
-            take_pool_word(storage, gemini, 2, TODAY)[0], "Wort1")
+            take_pool_word(storage, gemini, 2, TODAY)[0], words[0])
 
-    def test_manual_word_picks_context_not_morning_pool(self):
+    def test_manual_word_uses_pool_no_generation(self):
         storage = FakePoolStorage()
         storage.save_word_pool(TODAY, pool_entries())
         gemini = MagicMock()
-        gemini.generate_content.return_value = "MSG CONTEXT"
         bot = MagicMock()
         self.assertTrue(send_manual_word(
-            bot, 1, storage, gemini))
-        # One explanation call for the system-picked context
-        # entry; the shared morning pool is not consumed.
-        gemini.generate_content.assert_called_once()
-        prompt = gemini.generate_content.call_args.args[0]
-        self.assertIn("Parola tedesca: der Hund", prompt)
-        self.assertNotIn("Scelta di una parola", prompt)
-        self.assertIn("MSG CONTEXT", bot.send_message.call_args.args[1])
-        self.assertEqual({}, storage.index)
-        self.assertEqual(("der Hund", None), storage.last_word[1])
+            bot, 1, storage, gemini, today_str=TODAY))
+        gemini.generate_content.assert_not_called()
+        self.assertIn("MSG 1", bot.send_message.call_args.args[1])
+        self.assertEqual(storage.index[1], 1)
+        self.assertEqual(storage.last_word[1], ("Wort1", None))
 
-    def test_pool_prompt_level_independent(self):
-        prompt = Prompts.word_pool(20)
-        self.assertIn("20", prompt)
-        self.assertNotIn("certificazione di livello", prompt)
+    def test_pool_prompt_lists_selected_entries(self):
+        selected = [
+            {"level": "A1", "german": "der Hund",
+             "italian": "il cane"},
+            {"level": "B2", "german": "die Verantwortung",
+             "italian": "la responsabilità"},
+        ]
+        prompt = Prompts.word_pool(selected)
+        self.assertIn("[A1] der Hund = il cane", prompt)
+        self.assertIn("[B2] die Verantwortung", prompt)
+        self.assertIn("Non", prompt)
 
 
 class TestNextText(unittest.TestCase):
