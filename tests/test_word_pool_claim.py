@@ -141,7 +141,6 @@ class TestOracleClaimSql(unittest.TestCase):
             return takeover_rowcount
 
         storage._write = write
-        storage._query_one = lambda sql, params: ("OLD_TS",)
         return storage, calls
 
     def test_expired_claim_takeover(self):
@@ -149,9 +148,13 @@ class TestOracleClaimSql(unittest.TestCase):
         self.assertTrue(storage.claim_word_pool(TODAY, "ff-2"))
         sql, params = calls[1]
         self.assertIn("UPDATE word_pool_claims", sql)
-        self.assertIn("claimed_at = :old_claimed_at", sql)
         self.assertIn("NUMTODSINTERVAL(10, 'MINUTE')", sql)
-        self.assertEqual(params["old_claimed_at"], "OLD_TS")
+        # Regression (live 2026-12-21): pinning the UPDATE to
+        # the claimed_at value read back into Python matched
+        # 0 rows in Oracle, so an expired claim was never
+        # taken over. Age condition alone must decide.
+        self.assertNotIn("old_claimed_at", sql)
+        self.assertNotIn("old_claimed_at", params)
 
     def test_fresh_claim_no_takeover(self):
         # Conditional UPDATE matches 0 rows: claim still fresh
