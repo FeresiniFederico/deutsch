@@ -26,11 +26,20 @@ TODAY = "2026-12-16"
 
 
 def batch_gemini():
+    import re
     gemini = MagicMock()
-    gemini.generate_content.return_value = json.dumps([
-        {"german": f"Wort{i}", "message": f"MSG {i}"}
-        for i in range(1, 21)
-    ])
+
+    def generate(prompt):
+        selected = re.findall(
+            r"^\d+\. \[(\w+)\] (.+?) = (.+)$",
+            prompt, flags=re.MULTILINE)
+        return json.dumps([
+            {"german": german, "italian": italian,
+             "message": f"MSG {german}"}
+            for _level, german, italian in selected
+        ])
+
+    gemini.generate_content.side_effect = generate
     return gemini
 
 
@@ -43,6 +52,13 @@ class FakeClaimStorage:
         self.claim_result = claim_result
         self.pool = []
         self.claims = []
+
+    def get_level_contexts(self):
+        return {
+            level: "\n".join(
+                f"{level}Wort{i} = parola {i}" for i in range(1, 7))
+            for level in ("A1", "A2", "B1", "B2")
+        }
 
     def get_word_pool(self, date_str):
         return list(self.pool)
@@ -156,3 +172,43 @@ class TestOracleClaimSql(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOracleLevelContextsAndPoolSize(unittest.TestCase):
+    def _storage(self):
+        return OracleStorage(pool_factory=lambda: MagicMock())
+
+    def test_get_level_contexts_raw_rows(self):
+        storage = self._storage()
+        storage._query_all = lambda sql, params: [
+            ("A1", "der Hund = il cane"),
+            ("C1", "TBD: word list to be authored."),
+        ]
+        self.assertEqual(storage.get_level_contexts(), {
+            "A1": "der Hund = il cane",
+            "C1": "TBD: word list to be authored.",
+        })
+
+    def test_take_next_wraps_over_actual_pool_size(self):
+        storage = self._storage()
+        storage.ensure_user = lambda chat_id: None
+        writes = []
+        storage._write = lambda sql, params: writes.append(
+            (sql, params)) or 1
+        queries = iter([(30,), (7, "Wort7", "MSG 7")])
+        storage._query_one = lambda sql, params: next(queries)
+        entry = storage.take_next_pool_word(123, TODAY)
+        self.assertEqual(entry["word"], "Wort7")
+        sql, params = writes[0]
+        self.assertIn("MOD(COALESCE(word_of_day_index, 0), :pool_size)", sql)
+        self.assertEqual(params["pool_size"], 30)
+
+    def test_migration_0024_widens_pool_index(self):
+        import os
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "db", "migrations", "0024_word_pool_by_level.sql")
+        with open(path) as f:
+            sql = f.read()
+        self.assertIn("idx BETWEEN 1 AND 30", sql)
+        self.assertIn("0024_word_pool_by_level", sql)

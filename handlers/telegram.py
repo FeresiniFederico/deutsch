@@ -720,11 +720,11 @@ def handle_context_command(bot: TeleBot, chat_id: int | str, storage: StorageSer
 
 
 def handle_word_command(bot: TeleBot, chat_id: int | str, storage: StorageService, gemini: GeminiService) -> None:
-    """Handles 'word': one random context word, explained.
+    """Handles 'word': next pre-generated pool word.
 
-    The system picks an entry from the merged common +
-    personal context; Gemini only builds the explanation
-    (translation, etymology, derivations and examples).
+    Today's pool holds five sampled words from every available
+    context level, shuffled, with explanations pre-generated in
+    one batch call; serving one costs no Gemini call.
     Repeatable. A failure always replies with a retry message
     — a manual command must never stay silent.
     """

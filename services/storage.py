@@ -366,11 +366,21 @@ class StorageService(ABC):
         return 0
 
     # -- Word-of-the-day pool (migration 0011) --------------------
-    # 20 shared words generated once at midnight; each user has
-    # an index 1..20 that increments per ask and wraps. Defaults:
-    # unsupported (single-word generation fallback).
+    # Shared words generated once at midnight: five sampled from
+    # every available CEFR context level, shuffled. Each user has
+    # an index that increments per ask and wraps over the pool.
+    # Defaults: unsupported (single-word generation fallback).
 
     supports_word_pool: bool = False
+
+    def get_level_contexts(self) -> dict[str, str]:
+        """Raw common word lists by CEFR level.
+
+        Placeholder/empty levels may be present; the pool
+        builder skips levels with no parseable entries. Default:
+        no level contexts known.
+        """
+        return {}
 
     def get_word_pool(self, date_str: str) -> list[dict]:
         """Pool entries for one day [{idx, word, message}], by idx."""
@@ -392,9 +402,10 @@ class StorageService(ABC):
         return None
 
     def take_next_pool_word(self, chat_id, date_str: str) -> dict | None:
-        """Increments the user's index (wrapping 1..20) and
-        returns that pool entry {idx, word, message}, or None
-        when the pool/entry is missing. Default: None."""
+        """Increments the user's index (wrapping over today's
+        pool size) and returns that pool entry
+        {idx, word, message}, or None when the pool/entry is
+        missing. Default: None."""
         return None
 
     # -- Always-ready next text (migration 0011) ------------------

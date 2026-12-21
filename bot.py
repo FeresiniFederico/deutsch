@@ -908,10 +908,11 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True):
 
 
 def run_word_pool_job(now: datetime | None = None) -> bool:
-    """Midnight job: generate today's 20 shared pool words.
+    """Midnight job: generate today's shared pool words.
 
-    One batch Gemini call for every user (level-independent);
-    each user's index walks the pool during the day. Failure
+    Five sampled words per available context level, shuffled,
+    explained in one batch Gemini call for every user; each
+    user's index walks the pool during the day. Failure
     is logged inside ensure_word_pool and the morning/manual
     paths fall back to single-word generation -- never silent,
     never blocking the exercise.

@@ -1386,15 +1386,33 @@ class OracleStorage(StorageService):
             pool.release(conn)
 
     # -- Word-of-the-day pool + next text (migration 0011) -------
-    # word_of_day_pool: 20 shared, level-independent words
-    # generated once at midnight; users.word_of_day_index walks
-    # 1..20 wrapping. next_text: one always-ready reading text
+    # word_of_day_pool: shared words generated once at midnight,
+    # five sampled from every available CEFR context level and
+    # shuffled; users.word_of_day_index walks the pool wrapping.
+    # next_text: one always-ready reading text
     # per user. Methods raise on DB errors; callers catch and
     # fall back to on-demand generation, so deploying ahead of
     # the migration degrades gracefully.
 
     supports_word_pool = True
     supports_next_text = True
+
+    def get_level_contexts(self) -> dict[str, str]:
+        """Raw ``context_levels`` word lists by level.
+
+        Deliberately no built-in fallback here: placeholder
+        C1/C2 rows must be skipped by the pool builder, not
+        silently replaced with a lower-level default list.
+        """
+        rows = self._query_all(
+            "SELECT level_code, context_text FROM context_levels",
+            {},
+        )
+        return {
+            _text(r[0]).strip().upper(): _text(r[1])
+            for r in rows
+            if _text(r[0]).strip()
+        }
 
     def get_word_pool(self, date_str: str) -> list[dict]:
         rows = self._query_all(
@@ -1486,20 +1504,28 @@ class OracleStorage(StorageService):
 
     def take_next_pool_word(self, chat_id,
                             date_str: str) -> dict | None:
-        """Increments users.word_of_day_index (1..20 wrap) and
-        returns that entry from today's pool, or None.
+        """Increments users.word_of_day_index (wrapping over
+        today's actual pool size) and returns that entry, or
+        None when today's pool is empty/missing.
 
-        The index advances even when the entry is missing
-        (partial pool): the caller regenerates the pool and
-        retries, so no word is silently skipped forever.
+        Pool size is five per available context level: 20 while
+        A1-B2 are seeded, 30 once C1/C2 are seeded too.
         """
         cid = self._require_chat_id(chat_id)
         self.ensure_user(cid)
+        count_row = self._query_one(
+            "SELECT COUNT(*) FROM word_of_day_pool "
+            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD')",
+            {"date_str": date_str},
+        )
+        pool_size = int(count_row[0]) if count_row else 0
+        if pool_size <= 0:
+            return None
         self._write(
             "UPDATE users SET word_of_day_index = "
-            "MOD(COALESCE(word_of_day_index, 0), 20) + 1, "
+            "MOD(COALESCE(word_of_day_index, 0), :pool_size) + 1, "
             "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
-            {"chat_id": cid},
+            {"chat_id": cid, "pool_size": pool_size},
         )
         row = self._query_one(
             "SELECT p.idx, p.word, p.message FROM users u "
