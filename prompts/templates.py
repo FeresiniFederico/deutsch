@@ -215,8 +215,11 @@ CRITICAL INSTRUCTIONS:
         The prompt is structured (role / task / words / rules /
         example / output schema) and written in Italian, and
         the reply must be JSON only; the caller parses it and
-        rejects a clearly German text, retrying once with
-        ``retry_note`` set.
+        rejects a clearly German or sparsely glossed text,
+        retrying once with ``retry_note`` set. Every noun,
+        verb and adjective carries its German equivalent in
+        parentheses (Federico, 2026-12-21: capping the glosses
+        at five new words was a regression).
         """
         today_without_year = date.today().strftime("%B %d")
         # Rotate historical periods daily so the model explores
@@ -264,22 +267,41 @@ in forma flessa: plurale, coniugata, ecc.), in modo naturale:
 
 *** Regole vincolanti ***
 1. Il testo è IN ITALIANO. Nessuna frase in tedesco.
-2. Il tedesco può comparire SOLO tra parentesi, subito dopo
-   una parola italiana nuova (non presente nell'elenco):
-   al massimo 5 parole nuove, formato "parola (equivalente
-   tedesco)", verbi all'infinito, sostantivi e aggettivi
-   senza declinazione.
+2. Il tedesco può comparire SOLO tra parentesi, come
+   equivalente della parola italiana che lo precede
+   immediatamente. Devi mettere l'equivalente tedesco tra
+   parentesi dopo OGNI sostantivo, OGNI verbo e OGNI
+   aggettivo del testo italiano: ogni occorrenza, anche se
+   la parola si ripete, anche se è nell'elenco delle parole
+   da usare e anche se non è una parola nuova. Non c'è un
+   numero massimo di equivalenti: non limitarti a poche
+   parole.
+   - Sostantivi: articolo determinativo + sostantivo al
+     nominativo singolare, senza declinazione, anche se nel
+     testo italiano il sostantivo è plurale. Esempio:
+     "le case (das Haus)".
+   - Verbi: infinito, mai coniugato, anche per ausiliari,
+     modali e participi. Esempio: "volevamo (wollen)
+     comprare (kaufen)".
+   - Aggettivi: forma base, senza declinazione né
+     concordanza con genere e numero. Esempio:
+     "vecchie (alt)".
+   Non mettere equivalenti dopo articoli, pronomi,
+   preposizioni, congiunzioni, avverbi, nomi propri e anni.
+   Prima di rispondere, rileggi il testo parola per parola
+   e verifica che nessun sostantivo, verbo o aggettivo sia
+   rimasto senza il suo equivalente tra parentesi.
 3. Non includere la traduzione tedesca del testo.
 4. Niente titolo, introduzione, saluto o spiegazioni.
 
 *** Esempio (solo come modello di forma) ***
-{{"italian_text": "Ieri mattina sono andato al mercato con mia sorella perché volevamo comprare il pane fresco. La piazza era piena di gente e il sole splendeva (scheinen) sulle case vecchie della città.", "used_words": ["der Markt", "die Schwester", "das Brot"]}}
+{{"italian_text": "Ieri mattina (der Morgen) sono (sein) andato (gehen) al mercato (der Markt) con mia sorella (die Schwester) perché volevamo (wollen) comprare (kaufen) il pane (das Brot) fresco (frisch). La piazza (der Platz) era (sein) piena (voll) di gente (die Leute) e il sole (die Sonne) splendeva (scheinen) sulle case (das Haus) vecchie (alt) della città (die Stadt).", "used_words": ["der Markt", "die Schwester", "das Brot"]}}
 
 *** Formato di risposta ***
 Rispondi SOLO con un oggetto JSON valido, senza markdown e
 senza testo fuori dal JSON, con esattamente queste chiavi:
 {{
-  "italian_text": "Il testo in italiano da tradurre, circa 5-6 frasi, con al massimo 5 equivalenti tedeschi tra parentesi per le parole nuove",
+  "italian_text": "Il testo in italiano da tradurre, circa 5-6 frasi, con l'equivalente tedesco tra parentesi dopo ogni sostantivo (articolo + nominativo singolare), ogni verbo (infinito) e ogni aggettivo (forma base)",
   "used_words": ["le parole tedesche dell'elenco la cui traduzione italiana hai usato nel testo"]
 }}
 """

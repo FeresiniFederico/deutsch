@@ -437,7 +437,9 @@ class BotFakeStorage(FakePregenStorage):
         return super().save_pregenerated(*args, **kwargs)
 
 
-def gemini_fake(exercise="ESERCIZIO FRESCO"):
+def gemini_fake(exercise=(
+        "Il cane (der Hund) dorme (schlafen) nella casa "
+        "(das Haus) grande (groß). ESERCIZIO FRESCO")):
     gemini = MagicMock()
 
     def generate(prompt):
@@ -595,7 +597,10 @@ class TestEnsureNextAsync(BotTestCase):
         self.bot_module._generate_and_store_next(1)
         row = self.storage.next_rows[1]
         self.assertEqual(row["status"], "ready")
-        self.assertEqual(row["exercise_text"], "ESERCIZIO FRESCO")
+        self.assertEqual(
+            row["exercise_text"],
+            "Il cane (der Hund) dorme (schlafen) nella casa "
+            "(das Haus) grande (groß). ESERCIZIO FRESCO")
         # No word generation for the stored next exercise.
         prompts = [c.args[0] for c in
                    self.gemini.generate_content.call_args_list]

@@ -332,7 +332,8 @@ class TestMorningTaskOrder(unittest.TestCase):
                 if "Scelta di una parola" in prompt
                 else "PAROLA DEL GIORNO TESTO"
                 if "Parola del giorno" in prompt
-                else "ESERCIZIO TESTO"
+                else "Il cane (der Hund) dorme (schlafen) nella "
+                "casa (das Haus) grande (groß). ESERCIZIO TESTO"
             )
         )
         with patch.object(bot_module, "bot", fake_bot), \

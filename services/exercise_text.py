@@ -65,9 +65,12 @@ def clean_exercise_text(reply: str) -> str:
 # The traduzione prompt asks for JSON only
 # ({"italian_text": ..., "used_words": [...]}). Parsing is
 # tolerant: a plain-text Italian reply is still accepted, but a
-# reply that is clearly German is rejected so the caller can
-# retry once instead of sending the student a German text to
-# "translate" into German (Federico, 2026-12-20).
+# reply that is clearly German, or that glosses only a few
+# words, is rejected so the caller can retry once instead of
+# sending the student a German text to "translate" into
+# German, or an Italian text missing the German equivalents
+# after its nouns, verbs and adjectives (Federico,
+# 2026-12-20 and 2026-12-21).
 
 import json as _json
 
@@ -128,3 +131,35 @@ def is_probably_german(text: str) -> bool:
     italian = sum(w in _ITALIAN_STOPWORDS for w in words)
     german = sum(w in _GERMAN_STOPWORDS for w in words)
     return german >= 3 and german > italian
+
+
+# A fully glossed exercise has a parenthetical German
+# equivalent after every noun, verb and adjective. Those
+# content words are roughly half the words of a natural
+# Italian paragraph (the rest are articles, pronouns,
+# prepositions, conjunctions and adverbs), so requiring
+# glosses for at least 30% of the Italian words accepts a
+# properly glossed text with margin, while rejecting the
+# regression shape -- a handful of glosses in a 5-6 sentence
+# text, a ratio under 10%. It is a density check, not proof
+# that every single content word is glossed: a text that
+# glosses most nouns but skips several verbs can still pass.
+MIN_GLOSS_RATIO = 0.30
+
+
+def has_enough_german_glosses(text: str) -> bool:
+    """True when parenthetical glosses are dense enough.
+
+    Counts non-empty parenthetical groups against the Italian
+    words outside parentheses. Empty text never passes.
+    """
+    text = text or ""
+    glosses = sum(
+        1 for group in _PAREN_RE.findall(text)
+        if _WORD_RE.search(group.casefold())
+    )
+    italian_words = _WORD_RE.findall(
+        _PAREN_RE.sub(" ", text.casefold()))
+    if not italian_words or not glosses:
+        return False
+    return glosses / len(italian_words) >= MIN_GLOSS_RATIO
