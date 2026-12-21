@@ -29,10 +29,10 @@ from services.telegram_webhook import (
 from services.admin_logs import parse_logs_command, try_handle_admin_update
 from services.rate_limit import PerChatRateLimiter
 from services.word_of_day import (
-    ensure_word_pool,
+    ensure_word_queue,
     generate_word_message,
     send_word_message,
-    take_pool_word,
+    take_queue_word,
 )
 from services.exercise_text import (
     clean_exercise_text,
@@ -243,9 +243,7 @@ def generate_word_of_day(chat_id, *, today_str: str, level=None):
             "not generating another.", chat_id,
         )
         return None, None
-    pooled = take_pool_word(
-        storage_service, gemini_service, chat_id, today_str,
-    )
+    pooled = take_queue_word(storage_service, gemini_service)
     if pooled is not None:
         return pooled
     if level is None:
@@ -907,21 +905,16 @@ def run_morning_task(chat_id: int | str | None = None, is_auto: bool = True):
     return None
 
 
-def run_word_pool_job(now: datetime | None = None) -> bool:
-    """Midnight job: generate today's shared pool words.
+def run_word_queue_job() -> bool:
+    """Startup queue check: bootstrap/refill if needed.
 
-    Five sampled words per available context level, shuffled,
-    explained in one batch Gemini call for every user; each
-    user's index walks the pool during the day. Failure
-    is logged inside ensure_word_pool and the morning/manual
-    paths fall back to single-word generation -- never silent,
-    never blocking the exercise.
+    The queue refills itself from serving traffic at 20
+    remaining; this startup pass covers bootstrap (empty
+    queue) and a restart while refill was due. Failure is
+    logged inside ensure_word_queue; serving degrades to
+    reservoir repeats, never to per-request generation.
     """
-    now = now or datetime.now(settings.timezone)
-    return ensure_word_pool(
-        storage_service, gemini_service,
-        now.strftime("%Y-%m-%d"),
-    )
+    return ensure_word_queue(storage_service, gemini_service)
 
 
 def run_processed_updates_cleanup() -> int:
@@ -948,7 +941,7 @@ def run_processed_updates_cleanup() -> int:
 
 
 def schedule_daily_jobs(scheduler) -> None:
-    """Registers midnight word pool + sent_daily sweeper.
+    """Registers processed-updates cleanup + sent_daily sweeper.
 
     The sweeper runs every 30 minutes on every instance;
     atomic sent_daily claims prevent duplicates. It only
@@ -958,12 +951,6 @@ def schedule_daily_jobs(scheduler) -> None:
     itself in this process.
     """
     tz_name = getattr(settings.timezone, "key", str(settings.timezone))
-    scheduler.add_job(
-        run_word_pool_job, "cron",
-        hour=0, minute=0,
-        id="word_pool_midnight", replace_existing=True,
-        max_instances=1, coalesce=True,
-    )
     scheduler.add_job(
         run_processed_updates_cleanup, "cron",
         hour=3, minute=30,
@@ -977,8 +964,8 @@ def schedule_daily_jobs(scheduler) -> None:
         max_instances=1, coalesce=True,
     )
     logger.info(
-        "Daily jobs scheduled: word pool at 00:00, "
-        "sent_daily sweeper every 30 min (sends from %s %s).",
+        "Daily jobs scheduled: sent_daily sweeper every "
+        "30 min (sends from %s %s).",
         format_time_of_day(settings.morning_time), tz_name,
     )
 
@@ -1159,8 +1146,8 @@ def main() -> None:
         name="sent-daily-startup",
     ).start()
 
-    # Daily jobs: midnight word pool + sent_daily sweeper
-    # every 30 min. MORNING_TIME / TIMEZONE env; next
+    # Daily jobs: sent_daily sweeper every 30 min.
+    # MORNING_TIME / TIMEZONE env; next
     # exercises are generated
     # async after replies/consumption, not at 04:00.
     scheduler = BackgroundScheduler(timezone=settings.timezone)
@@ -1168,13 +1155,12 @@ def main() -> None:
     scheduler.start()
     logger.info("Scheduler started.")
 
-    # Startup catch-up for the word pool: a restart/deploy
-    # after midnight must not leave today pool-less until the
-    # first ask generates it synchronously. Async + idempotent
-    # (no-op when today's 20 words already exist).
+    # Startup queue check: bootstrap an empty queue or refill
+    # if due, async so startup never waits on Gemini. No-op
+    # while more than 20 words remain.
     threading.Thread(
-        target=run_word_pool_job, daemon=True,
-        name="word-pool-startup",
+        target=run_word_queue_job, daemon=True,
+        name="word-queue-startup",
     ).start()
 
     try:

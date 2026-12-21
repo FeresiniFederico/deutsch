@@ -144,16 +144,15 @@ Regole:
 
 
     @staticmethod
-    def word_pool(entries: list[dict]) -> str:
-        """One batch prompt explaining the shared daily word pool.
+    def word_queue(entries: list[dict]) -> str:
+        """One batch prompt explaining a word-queue chunk.
 
-        The system has already selected the words: five sampled
-        from every available CEFR context level, then shuffled
+        The system has already selected the words evenly from
+        every available CEFR context level, then shuffled
         (Federico, 2026-12-21). Gemini must not choose, replace
         or reorder words; it only builds one explanation message
-        per selected entry. One Gemini call per day instead of
-        one call per user per word. Gemini answers a JSON array
-        only; services/word_of_day.py parses/validates it.
+        per selected entry. Gemini answers a JSON array only;
+        services/word_of_day.py parses/validates it.
         """
         selected = "\n".join(
             f"{i}. [{entry['level']}] {entry['german']} = "
@@ -165,7 +164,7 @@ Regole:
 Sei un insegnante di tedesco per studenti italiani di ogni
 livello.
 
-*** Pool giornaliero di parole ***
+*** Pool di parole ***
 Il sistema ha già scelto queste {count} parole dai contesti di
 apprendimento dei diversi livelli e le ha mescolate. Non
 scegliere altre parole, non sostituirle e non cambiarne

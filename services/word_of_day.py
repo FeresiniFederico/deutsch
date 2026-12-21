@@ -1,46 +1,43 @@
 """
 "Word of the day" (parola del giorno) and the ``word`` command.
 
-Morning and manual words come from a shared daily pool: a
-midnight job samples five words from every available CEFR
-context level, shuffles them, asks Gemini in one batch call to
-build the explanations, and stores the result in
-``word_of_day_pool`` (Federico, 2026-12-21). Gemini does not
-choose the words. Each user walks the pool with
-``users.word_of_day_index`` (wrapping over the pool size), so
-serving a word costs no Gemini call. The on-demand single-word
-generation below remains the fallback when the pool is
-missing/stale or the backend has no pool (deploy ahead of
-migration 0011), so a word request never fails silently just
-because the midnight job did not run.
+Morning and manual words come from a shared pre-generated
+queue (Federico, 2026-12-21): about 100 words sampled evenly
+from every available CEFR context level, shuffled, explained
+by Gemini in batch calls of 20 (Gemini does not choose the
+words), and consumed by all customers through one monotonic
+counter that never resets. When 20 or fewer remain, refill
+appends the next 100 in the background; consumed rows are
+pruned keeping the last 100 as an emergency reservoir. If
+generation fails or is slow and the queue runs out, customers
+get repeats from that reservoir served instantly from DB --
+never a wait and never per-request Gemini. The on-demand
+single-word generation below remains only as bootstrap /
+deploy-ahead-of-migration fallback, so a word request never
+fails silently.
 
 - Morning: every automatic run, right before the daily
-  exercise. The word is generated with the exercise
-  (``generate_word_message``, at 04:00 pre-generation or on
-  the fly) and the stored message is sent at 07:00 via
-  ``send_word_message``; ``send_word_of_day`` remains the
-  generate-and-send-in-one helper. Failure policy: it must
-  never block the exercise — any failure is logged and
-  skipped. Manual "traduzione" does not send it.
+  exercise. ``send_word_of_day`` serves the next queue word;
+  failure must never block the exercise. Manual "traduzione"
+  does not send it.
 - Manual: the ``word`` / ``/word`` command calls
   ``send_manual_word``; it can be repeated, each time serving
-  the next pre-generated pool entry. Failure returns False so
-  the handler can reply with a retry message (a manual
-  command must answer).
+  the next queue entry. Failure returns False so the handler
+  can reply with a retry message (a manual command must
+  answer).
 
 Tracking (storage interface ``get/set_last_word_of_day`` +
 ``set_last_word``): the morning word and its date are stored
-per user, so a morning-task retry does not send a second word
-and the next pick avoids repeating the last one. A manual
-word updates only the stored word value, never the date, so
-it cannot mark the morning word as already sent.
+per user, so a morning-task retry does not send a second word.
+A manual word updates only the stored word value, never the
+date, so it cannot mark the morning word as already sent.
 """
 import json
 import logging
 import random
 import re
 import socket
-from datetime import date
+import threading
 
 from prompts.templates import Prompts
 from services.word_list import parse_word_list
@@ -94,42 +91,62 @@ def generate_word_message(
 
 
 CONTEXT_LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2")
-WORDS_PER_LEVEL = 5
-# Five per available level: 20 while A1-B2 are seeded, 30 once
-# C1/C2 word lists exist too (migration 0024 widens the pool
-# index check accordingly).
-MAX_POOL_SIZE = WORDS_PER_LEVEL * len(CONTEXT_LEVELS)
+QUEUE_BATCH_SIZE = 100
+REFILL_THRESHOLD = 20
+RESERVOIR_SIZE = 100
+GENERATION_CHUNK = 20
 
 
-def select_word_pool_entries(
+def select_word_queue_entries(
     level_contexts: dict[str, str] | None,
     rng: random.Random | None = None,
-    words_per_level: int = WORDS_PER_LEVEL,
+    target: int = QUEUE_BATCH_SIZE,
+    exclude_words=None,
 ) -> list[dict]:
-    """Sample ``words_per_level`` entries from every level.
+    """Sample ``target`` entries evenly from available levels.
 
     Levels whose context is missing, empty or still a TBD
     placeholder have no parseable entries and are skipped, so
-    today A1/A2/B1/B2 contribute five each (20 total) and
-    C1/C2 join automatically once seeded.  A German term
-    already selected from an earlier level is not selected
-    again from a later one.  The combined selection is
-    shuffled, so pool order does not group words by level.
+    today A1/A2/B1/B2 contribute 25 each (100 total); once
+    C1/C2 are seeded the 100 is split as evenly as possible
+    across six levels. Words already retained in the queue
+    (``exclude_words``) are avoided so a refill does not repeat
+    the previous batch; if exclusion leaves a level short, the
+    shortfall is filled from its remaining words rather than
+    shrinking the batch. A German term selected from one level
+    is never selected again from another. The combined
+    selection is shuffled, so queue order does not group words
+    by level.
     """
     rng = rng or random
     contexts = {
         str(level).strip().upper(): text
         for level, text in (level_contexts or {}).items()
     }
+    excluded = {str(w).casefold() for w in (exclude_words or [])}
+    available = []
+    for level in CONTEXT_LEVELS:
+        entries = parse_word_list(contexts.get(level))
+        if entries:
+            available.append((level, entries))
+    if not available or target <= 0:
+        return []
+    base, extra = divmod(target, len(available))
     selected: list[dict] = []
     seen: set[str] = set()
-    for level in CONTEXT_LEVELS:
-        entries = [
-            entry for entry in parse_word_list(contexts.get(level))
-            if entry["back"].casefold() not in seen
-        ]
-        chosen = rng.sample(
-            entries, min(words_per_level, len(entries)))
+    for index, (level, entries) in enumerate(available):
+        quota = base + (1 if index < extra else 0)
+        fresh = [e for e in entries
+                 if e["back"].casefold() not in seen
+                 and e["back"].casefold() not in excluded]
+        rng.shuffle(fresh)
+        chosen = fresh[:quota]
+        if len(chosen) < quota:
+            rest = [e for e in entries
+                    if e["back"].casefold() not in seen
+                    and e not in chosen]
+            rng.shuffle(rest)
+            chosen += rest[:quota - len(chosen)]
         for entry in chosen:
             seen.add(entry["back"].casefold())
             selected.append({
@@ -174,23 +191,23 @@ def _parse_pool(reply: str) -> list[dict]:
     return entries
 
 
-def generate_word_pool(gemini, selected_entries: list[dict]) -> list[dict]:
-    """Build explanations for the selected pool entries.
+def generate_word_explanations(gemini, selected_entries: list[dict]) -> list[dict]:
+    """Build explanations for the selected queue entries.
 
     One batch Gemini call for the whole shuffled selection.
-    The returned pool keeps the system-selected words and
+    The returned chunk keeps the system-selected words and
     order even if Gemini reorders, renames or adds entries:
     messages are matched back by German term, extras ignored.
     A missing message is topped up with one individual
     explanation call for that selected word only -- never a
     Gemini-picked replacement.  Raises when Gemini fails
     outright, so callers fall back instead of storing a broken
-    pool.
+    chunk.
     """
     if not selected_entries:
-        raise ValueError("No context entries selected for word pool")
+        raise ValueError("No context entries selected for word queue")
     parsed = _parse_pool(
-        gemini.generate_content(Prompts.word_pool(selected_entries))
+        gemini.generate_content(Prompts.word_queue(selected_entries))
     )
     messages = {
         entry["word"].casefold(): entry["message"]
@@ -211,92 +228,146 @@ def generate_word_pool(gemini, selected_entries: list[dict]) -> list[dict]:
                 raise ValueError(
                     "Gemini returned empty word explanation")
             message = reply.strip()
-        entries.append({"word": german, "message": message})
+        entries.append({"level": selected.get("level"),
+                        "word": german, "message": message})
     return entries
 
 
-def ensure_word_pool(
+def ensure_word_queue(
     storage,
     gemini,
-    today_str: str,
     rng: random.Random | None = None,
 ) -> bool:
-    """Makes sure today's pool exists; True when ready.
+    """Refills the queue when 20 or fewer words remain.
 
-    The expected pool is five sampled words from every
-    available context level, shuffled.  No-op True when a pool
-    of that size is already stored.  Generates and stores it
-    otherwise (midnight job, startup catch-up, or first ask of
-    the day).  Never raises: False lets the caller fall back
-    to single-word generation.
+    No-op True while the queue is healthy. Otherwise claims
+    the refill lease (one instance generates; the other skips)
+    and appends the next 100 words, generated in chunks of 20
+    so a partial failure still lands the chunks that succeeded.
+    Never raises: False means the queue is empty/unavailable
+    and the caller falls back; True means words can be served
+    (fresh or reservoir) even if this refill attempt failed.
     """
-    if getattr(storage, "supports_word_pool", False) is not True:
+    if getattr(storage, "supports_word_queue", False) is not True:
         return False
     try:
-        selected = select_word_pool_entries(
-            storage.get_level_contexts(), rng=rng)
+        status = storage.get_word_queue_status()
+        if status["remaining"] > REFILL_THRESHOLD:
+            return True
+        if not storage.claim_word_queue_refill(
+                socket.gethostname()):
+            logger.info(
+                "Word queue refill claimed by another instance; "
+                "skipping generation (remaining=%d).",
+                status["remaining"],
+            )
+            return status["total"] > 0
+        selected = select_word_queue_entries(
+            storage.get_level_contexts(), rng=rng,
+            exclude_words=storage.get_word_queue_words(),
+        )
         if not selected:
             logger.warning(
-                "No parseable level contexts; word pool for %s "
-                "not generated (single-word fallback applies).",
-                today_str,
-            )
-            return False
-        existing = storage.get_word_pool(today_str)
-        if len(existing) >= len(selected):
-            return True
-        # Multi-instance claim (migration 0016): only the
-        # instance that inserts today's claim row generates;
-        # the other skips (its callers fall back to the
-        # single-word path until the pool lands). An expired
-        # claim (>10 min, owner crashed) can be taken over.
-        if not storage.claim_word_pool(
-                today_str, socket.gethostname()):
-            logger.info(
-                "Word pool for %s claimed by another instance; "
-                "skipping generation.", today_str,
-            )
-            return False
-        entries = generate_word_pool(gemini, selected)
-        storage.save_word_pool(today_str, entries)
+                "No parseable level contexts; word queue not "
+                "refilled (reservoir/fallback applies).")
+            return status["total"] > 0
+        appended = 0
+        for start in range(0, len(selected), GENERATION_CHUNK):
+            chunk = selected[start:start + GENERATION_CHUNK]
+            entries = generate_word_explanations(gemini, chunk)
+            storage.append_word_queue(entries)
+            appended += len(entries)
+        try:
+            storage.prune_word_queue(keep_behind=RESERVOIR_SIZE)
+        except Exception as e:
+            logger.warning("Word queue prune failed: %s", e)
         logger.info(
-            "Word pool for %s generated and stored (%d words, "
-            "five per available context level, shuffled).",
-            today_str, len(entries),
+            "Word queue refilled: appended %d words "
+            "(remaining was %d).", appended, status["remaining"],
         )
         return True
     except Exception as e:
         logger.warning(
-            "Word pool ensure failed for %s (single-word "
-            "fallback applies): %s", today_str, e,
+            "Word queue refill failed (reservoir/fallback "
+            "applies): %s", e,
         )
-        return False
+        try:
+            return storage.get_word_queue_status()["total"] > 0
+        except Exception:
+            return False
 
 
-def take_pool_word(storage, gemini, chat_id, today_str: str):
-    """Next pool entry for this user; (word, message) or None.
+_refill_lock = threading.Lock()
+_refill_inflight = False
 
-    Increments the user's index (wrapping over today's pool
-    size). Ensures the pool first when today's is
-    missing/stale. None means the caller should use the
-    single-word fallback.
+
+def trigger_word_queue_refill(storage, gemini) -> None:
+    """Starts a background refill; at most one per process.
+
+    The DB lease arbitrates across instances. Serving never
+    waits on this thread.
     """
-    if getattr(storage, "supports_word_pool", False) is not True:
+    global _refill_inflight
+    with _refill_lock:
+        if _refill_inflight:
+            return
+        _refill_inflight = True
+
+    def run():
+        global _refill_inflight
+        try:
+            ensure_word_queue(storage, gemini)
+        finally:
+            with _refill_lock:
+                _refill_inflight = False
+
+    threading.Thread(
+        target=run, daemon=True, name="word-queue-refill",
+    ).start()
+
+
+def take_queue_word(storage, gemini):
+    """Next queue entry; (word, message) or None.
+
+    Advances the global counter when a fresh row exists and
+    triggers background refill at 20 remaining. When the queue
+    is exhausted (generation slow/failed), serves a random
+    reservoir repeat without advancing the counter. Only a
+    completely empty queue (bootstrap / migration not applied)
+    generates synchronously here; None then lets the caller
+    use the single-word fallback.
+    """
+    if getattr(storage, "supports_word_queue", False) is not True:
         return None
     try:
-        entry = storage.take_next_pool_word(chat_id, today_str)
+        entry = storage.take_next_queue_word()
         if entry is None:
-            if not ensure_word_pool(storage, gemini, today_str):
-                return None
-            entry = storage.take_next_pool_word(chat_id, today_str)
+            status = storage.get_word_queue_status()
+            if status["total"] == 0:
+                if not ensure_word_queue(storage, gemini):
+                    return None
+                entry = storage.take_next_queue_word()
+            if entry is None:
+                entry = storage.take_reservoir_queue_word()
+                if entry is not None:
+                    logger.warning(
+                        "Word queue exhausted; serving reservoir "
+                        "repeat %s while refill retries.",
+                        entry.get("word"),
+                    )
+                    trigger_word_queue_refill(storage, gemini)
+        elif entry.get("remaining", REFILL_THRESHOLD + 1) \
+                <= REFILL_THRESHOLD:
+            trigger_word_queue_refill(storage, gemini)
         if entry and str(entry.get("message") or "").strip():
             return entry["word"], entry["message"].strip()
     except Exception as e:
         logger.warning(
-            "Word pool take failed for chat %s (single-word "
-            "fallback applies): %s", chat_id, e,
+            "Word queue take failed (single-word fallback "
+            "applies): %s", e,
         )
     return None
+
 
 def _send_reply(bot, chat_id, reply: str) -> None:
     """Sends the explanation; plain-text fallback on bad HTML."""
@@ -358,7 +429,7 @@ def send_word_of_day(
             )
             return False
 
-        pooled = take_pool_word(storage, gemini, chat_id, today_str)
+        pooled = take_queue_word(storage, gemini)
         if pooled is not None:
             german, reply = pooled
         else:
@@ -394,27 +465,21 @@ def send_manual_word(
     storage,
     gemini,
     level: str | None = None,
-    today_str: str | None = None,
 ) -> bool:
-    """Sends the next pre-generated pool word for ``word``.
+    """Sends the next pre-generated queue word for ``word``.
 
-    Repeatable: each call serves the next entry from today's
-    shared pool (five sampled words per available context
-    level, shuffled, explanations pre-generated in one batch
-    call), so a manual ask costs no Gemini call.  Records the
-    word value only -- never the morning date -- so it cannot
-    suppress the morning word.  Never raises; False lets the
-    handler reply with a retry message.
+    Repeatable: each call advances the shared queue counter
+    and serves that entry, so a manual ask costs no Gemini
+    call.  Records the word value only -- never the morning
+    date -- so it cannot suppress the morning word.  Never
+    raises; False lets the handler reply with a retry message.
 
-    If today's pool cannot be ensured, the old single-word
-    generation remains as a visible-availability fallback
-    rather than leaving the command silent.
+    Only an empty queue (bootstrap / migration not applied)
+    falls back to single-word generation rather than leaving
+    the command silent.
     """
     try:
-        pooled = take_pool_word(
-            storage, gemini, chat_id,
-            today_str or date.today().isoformat(),
-        )
+        pooled = take_queue_word(storage, gemini)
         if pooled is not None:
             german, reply = pooled
         else:

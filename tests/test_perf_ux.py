@@ -16,12 +16,13 @@ import unittest
 
 from prompts.templates import Prompts
 from services.exercise_text import clean_exercise_text
+from services import word_of_day
 from services.word_of_day import (
-    ensure_word_pool,
-    generate_word_pool,
-    select_word_pool_entries,
+    ensure_word_queue,
+    generate_word_explanations,
+    select_word_queue_entries,
     send_manual_word,
-    take_pool_word,
+    take_queue_word,
 )
 
 TODAY = "2026-12-16"
@@ -33,43 +34,64 @@ def pool_entries(n=20):
 
 
 class FakePoolStorage:
-    supports_word_pool = True
+    supports_word_queue = True
     supports_next_text = True
 
     def __init__(self):
-        self.pool = {}
-        self.index = {}
+        self.queue = []
+        self.counter = 0
+        self.next_id = 1
+        self.claim = True
         self.next_text = {}
         self.last_word = {}
 
-    def get_word_pool(self, date_str):
-        return [{"idx": i + 1, **e}
-                for i, e in enumerate(self.pool.get(date_str, []))]
-
-    def claim_word_pool(self, date_str, claimed_by=""):
-        return True
-
-    def save_word_pool(self, date_str, entries):
-        self.pool[date_str] = list(entries)
-
     def get_level_contexts(self):
-        # Six entries per seeded level; C1/C2 still placeholders.
         contexts = {}
         for level in ("A1", "A2", "B1", "B2"):
             contexts[level] = "\n".join(
                 f"{level}Wort{i} = parola {level} {i}"
-                for i in range(1, 7))
+                for i in range(1, 61))
         contexts["C1"] = "TBD: word list to be authored."
         contexts["C2"] = "TBD: word list to be authored."
         return contexts
 
-    def take_next_pool_word(self, chat_id, date_str):
-        entries = self.pool.get(date_str, [])
-        if not entries:
+    def get_word_queue_status(self):
+        max_id = self.queue[-1]["id"] if self.queue else 0
+        return {"counter": self.counter, "max_id": max_id,
+                "remaining": max(0, max_id - self.counter),
+                "total": len(self.queue)}
+
+    def get_word_queue_words(self):
+        return [e["word"] for e in self.queue]
+
+    def claim_word_queue_refill(self, claimed_by=""):
+        return self.claim
+
+    def append_word_queue(self, entries):
+        for entry in entries:
+            self.queue.append({"id": self.next_id, **entry})
+            self.next_id += 1
+
+    def prune_word_queue(self, keep_behind=100):
+        before = len(self.queue)
+        self.queue = [e for e in self.queue
+                      if e["id"] > self.counter - keep_behind]
+        return before - len(self.queue)
+
+    def take_next_queue_word(self):
+        status = self.get_word_queue_status()
+        if self.counter >= status["max_id"]:
             return None
-        idx = (self.index.get(chat_id, 0) % len(entries)) + 1
-        self.index[chat_id] = idx
-        return {"idx": idx, **entries[idx - 1]}
+        self.counter += 1
+        entry = next(e for e in self.queue
+                     if e["id"] == self.counter)
+        return {**entry,
+                "remaining": status["max_id"] - self.counter}
+
+    def take_reservoir_queue_word(self):
+        if not self.queue:
+            return None
+        return {**self.queue[0], "remaining": 0}
 
     def get_last_word_of_day(self, chat_id=None):
         return self.last_word.get(chat_id)
@@ -112,7 +134,7 @@ def batch_gemini(omit_last=False):
     gemini = MagicMock()
 
     def generate(prompt):
-        if "Pool giornaliero" in prompt:
+        if "Pool di parole" in prompt:
             selected = re.findall(
                 r"^\d+\. \[(\w+)\] (.+?) = (.+)$",
                 prompt, flags=re.MULTILINE)
@@ -130,113 +152,120 @@ def batch_gemini(omit_last=False):
     return gemini
 
 
-class TestWordPool(unittest.TestCase):
-    def test_selection_five_per_available_level_shuffled(self):
+class TestWordQueue(unittest.TestCase):
+    def test_selection_25_per_available_level_shuffled(self):
         import random
         from collections import Counter
         storage = FakePoolStorage()
-        selected = select_word_pool_entries(
+        selected = select_word_queue_entries(
             storage.get_level_contexts(), rng=random.Random(7))
-        # A1/A2/B1/B2 seeded, C1/C2 placeholders skipped.
-        self.assertEqual(len(selected), 20)
+        self.assertEqual(len(selected), 100)
         self.assertEqual(
             Counter(e["level"] for e in selected),
-            {"A1": 5, "A2": 5, "B1": 5, "B2": 5},
+            {"A1": 25, "A2": 25, "B1": 25, "B2": 25},
         )
-        self.assertEqual(
-            len({e["german"] for e in selected}), 20)
-        # Shuffled: not grouped level by level.
+        self.assertEqual(len({e["german"] for e in selected}), 100)
         levels = [e["level"] for e in selected]
         self.assertNotEqual(levels, sorted(levels))
 
-    def test_selection_dedupes_across_levels(self):
+    def test_selection_excludes_retained_and_dedupes(self):
         import random
         contexts = {
             "A1": "\n".join(
                 ["der Hund = il cane"]
-                + [f"A1Wort{i} = p{i}" for i in range(5)]),
+                + [f"A1Wort{i} = p{i}" for i in range(10)]),
             "A2": "\n".join(
                 ["der Hund = il cane"]
-                + [f"A2Wort{i} = p{i}" for i in range(5)]),
+                + [f"A2Wort{i} = p{i}" for i in range(10)]),
         }
-        selected = select_word_pool_entries(
-            contexts, rng=random.Random(3))
+        selected = select_word_queue_entries(
+            contexts, rng=random.Random(3), target=10,
+            exclude_words=["A1Wort0", "A2Wort0"])
         germans = [e["german"] for e in selected]
-        self.assertEqual(germans.count("der Hund"), 1)
         self.assertEqual(len(selected), 10)
+        self.assertEqual(germans.count("der Hund"), 1)
+        self.assertNotIn("A1Wort0", germans)
+        self.assertNotIn("A2Wort0", germans)
 
-    def test_batch_one_call_explains_selected_only(self):
+    def test_batch_chunk_explains_selected_only(self):
         storage = FakePoolStorage()
         import random
-        selected = select_word_pool_entries(
-            storage.get_level_contexts(), rng=random.Random(11))
+        selected = select_word_queue_entries(
+            storage.get_level_contexts(), rng=random.Random(11),
+            target=20)
         gemini = batch_gemini()
-        entries = generate_word_pool(gemini, selected)
+        entries = generate_word_explanations(gemini, selected)
         self.assertEqual(len(entries), 20)
         self.assertEqual(gemini.generate_content.call_count, 1)
-        # System-selected words and shuffled order preserved.
         self.assertEqual(
             [e["word"] for e in entries],
             [e["german"] for e in selected],
         )
-        prompt = gemini.generate_content.call_args.args[0]
-        self.assertIn("Non\nscegliere altre parole", prompt)
+        self.assertEqual(
+            [e["level"] for e in entries],
+            [e["level"] for e in selected],
+        )
 
-    def test_short_batch_topped_up_for_selected_word(self):
-        storage = FakePoolStorage()
-        import random
-        selected = select_word_pool_entries(
-            storage.get_level_contexts(), rng=random.Random(11))
-        gemini = batch_gemini(omit_last=True)
-        entries = generate_word_pool(gemini, selected)
-        self.assertEqual(len(entries), 20)
-        self.assertEqual(entries[-1]["word"], selected[-1]["german"])
-        self.assertEqual(entries[-1]["message"], "MSG TOPUP")
-        # Batch + one individual explanation; no word-pick call.
-        self.assertEqual(gemini.generate_content.call_count, 2)
-        topup_prompt = gemini.generate_content.call_args_list[1].args[0]
-        self.assertIn(selected[-1]["german"], topup_prompt)
-        self.assertNotIn("Scelta di una parola", topup_prompt)
-
-    def test_ensure_idempotent_and_take_wraps(self):
+    def test_bootstrap_appends_100_in_chunks_idempotent(self):
         storage = FakePoolStorage()
         gemini = batch_gemini()
-        self.assertTrue(ensure_word_pool(storage, gemini, TODAY))
-        calls = gemini.generate_content.call_count
-        self.assertEqual(calls, 1)
-        self.assertTrue(ensure_word_pool(storage, gemini, TODAY))
-        self.assertEqual(gemini.generate_content.call_count, calls)
-        words = [take_pool_word(storage, gemini, 1, TODAY)[0]
-                 for _ in range(21)]
-        self.assertEqual(len(set(words[:20])), 20)
-        self.assertEqual(words[20], words[0])  # wraps
-        # Another user has an independent index.
-        self.assertEqual(
-            take_pool_word(storage, gemini, 2, TODAY)[0], words[0])
+        self.assertTrue(ensure_word_queue(storage, gemini))
+        self.assertEqual(len(storage.queue), 100)
+        self.assertEqual(gemini.generate_content.call_count, 5)
+        self.assertTrue(ensure_word_queue(storage, gemini))
+        self.assertEqual(gemini.generate_content.call_count, 5)
+        self.assertEqual(len(storage.queue), 100)
 
-    def test_manual_word_uses_pool_no_generation(self):
+    def test_counter_global_monotonic_and_refill_at_20(self):
         storage = FakePoolStorage()
-        storage.save_word_pool(TODAY, pool_entries())
+        gemini = batch_gemini()
+        ensure_word_queue(storage, gemini)
+        with patch.object(word_of_day, "trigger_word_queue_refill") as trig:
+            words = [take_queue_word(storage, gemini)[0]
+                     for _ in range(80)]
+        self.assertEqual(len(set(words)), 80)
+        self.assertEqual(storage.counter, 80)
+        trig.assert_called()  # remaining hit 20
+        # Refill appends; counter does not reset.
+        self.assertTrue(ensure_word_queue(storage, gemini))
+        self.assertEqual(storage.get_word_queue_status()["remaining"], 120)
+        with patch.object(word_of_day, "trigger_word_queue_refill"):
+            take_queue_word(storage, gemini)
+        self.assertEqual(storage.counter, 81)
+
+    def test_exhausted_serves_reservoir_counter_unchanged(self):
+        storage = FakePoolStorage()
+        storage.append_word_queue(pool_entries(3))
+        storage.counter = 3
+        gemini = MagicMock()
+        with patch.object(word_of_day, "trigger_word_queue_refill") as trig:
+            word, message = take_queue_word(storage, gemini)
+        self.assertEqual(word, "Wort1")
+        self.assertEqual(storage.counter, 3)
+        gemini.generate_content.assert_not_called()
+        trig.assert_called_once()
+
+    def test_manual_word_uses_queue_no_generation(self):
+        storage = FakePoolStorage()
+        storage.append_word_queue(pool_entries(100))
         gemini = MagicMock()
         bot = MagicMock()
-        self.assertTrue(send_manual_word(
-            bot, 1, storage, gemini, today_str=TODAY))
+        self.assertTrue(send_manual_word(bot, 1, storage, gemini))
         gemini.generate_content.assert_not_called()
         self.assertIn("MSG 1", bot.send_message.call_args.args[1])
-        self.assertEqual(storage.index[1], 1)
+        self.assertEqual(storage.counter, 1)
         self.assertEqual(storage.last_word[1], ("Wort1", None))
 
-    def test_pool_prompt_lists_selected_entries(self):
+    def test_queue_prompt_lists_selected_entries(self):
         selected = [
             {"level": "A1", "german": "der Hund",
              "italian": "il cane"},
             {"level": "B2", "german": "die Verantwortung",
              "italian": "la responsabilità"},
         ]
-        prompt = Prompts.word_pool(selected)
+        prompt = Prompts.word_queue(selected)
         self.assertIn("[A1] der Hund = il cane", prompt)
         self.assertIn("[B2] die Verantwortung", prompt)
-        self.assertIn("Non", prompt)
 
 
 class TestNextText(unittest.TestCase):

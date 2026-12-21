@@ -207,35 +207,35 @@ generated automatically at the right level. The sentence is
 **not** stored in the DB — `context_levels` and
 `users.personal_context` stay pure word lists.
 
-**Word pool by context level (migrations 0011, 0024).** A
-**midnight job** (00:00 Europe/Zurich, plus a startup
-catch-up) samples **five words from every available CEFR
-context level**, shuffles them, and asks Gemini in **one
-batch call** to build the explanations for exactly those
-selected words; Gemini does not choose the words. The result
-is stored in `word_of_day_pool`, shared by everyone. While
-A1/A2/B1/B2 are seeded and C1/C2 are placeholders the pool
-holds 20 entries; C1/C2 join automatically once seeded,
-growing it to 30. Each user walks the pool with
-`users.word_of_day_index` (wrapping over the pool size): the
-morning word and every manual **`word`** / `/word` ask
-increment the index and serve the next pre-generated entry
-instantly, costing no Gemini call. The tradeoff is that users
-share the same daily words (in different order/position) and
-personal-context words are not in the shared pool. The
+**Shared word queue (migration 0025).** About **100 words**
+are pre-generated and consumed by all customers through one
+**monotonic counter that never resets**: each morning word
+and every manual **`word`** / `/word` ask advances the
+counter and serves that entry instantly, costing no Gemini
+call. Words are sampled evenly from every available CEFR
+context level (25 each from A1/A2/B1/B2 today; C1/C2 join
+once seeded), shuffled, and explained by Gemini in batch
+calls of 20 — Gemini does not choose the words, and
+personal-context words are not in the shared queue. When
+**20 or fewer remain**, refill appends the next 100 in the
+background (one instance claims the refill lease; the other
+skips). Consumed rows are pruned keeping the last 100 as an
+emergency reservoir: if generation fails or is slow and the
+queue runs out, customers get repeats from that reservoir
+served from DB — never a wait, never per-request Gemini —
+and normal service resumes automatically when a refill
+lands. There is no midnight job and no date logic. The
 message carries Italian translation, etymology, derivations
-and examples. Manual `traduzione` does not send a word. If
-the pool is missing/stale (midnight job failed, deploy ahead
-of the migration), the ask ensures the pool first and
-otherwise falls back to the old single-word on-demand
-generation — never silent, and a word failure never blocks
-the exercise. The morning word/date are still
-recorded per user (`users.last_word_of_day` +
-`last_word_of_day_date`, migration `0006_word_of_day`) so a
-morning retry does not send a second word; a manual word
-updates only the value, never the date. Inside conversation
-mode, `word` is a conversation reply like every other
-command word.
+and examples. Manual `traduzione` does not send a word. The
+morning word/date are still recorded per user
+(`users.last_word_of_day` + `last_word_of_day_date`,
+migration `0006_word_of_day`) so a morning retry does not
+send a second word; a manual word updates only the value,
+never the date. Inside conversation mode, `word` is a
+conversation reply like every other command word. Deploying
+ahead of migration 0025 degrades to single-word generation
+until it is applied as ADMIN; the first queue bootstrap then
+generates 100 words in five batch calls.
 
 **Exercise text only.** The daily-exercise prompt requires
 Gemini to reply with ONLY and EXCLUSIVELY the text to
@@ -294,8 +294,7 @@ one row per user):
   status null and `failed_count += 1`; Telegram 403 (bot
   blocked) parks the row at `failed_count = 30` for manual
   check (`SELECT * FROM sent_daily WHERE failed_count >= 30`).
-  Send order per user: word of the day (shared midnight
-  pool), then the stored ready exercise, then post-send
+  Send order per user: word of the day (shared queue), then the stored ready exercise, then post-send
   steps (current-exercise storage, streak). Mode status
   decides the landing view: already in `traduzione` the
   workflow is unchanged; idle becomes `traduzione` (same
@@ -334,14 +333,6 @@ only its `file_id` + exercise hash + caption
 Gemini/TTS call; a new exercise clears the cache, and a stale
 `file_id` resend failure regenerates and overwrites. Deploying
 ahead of migration 0012 keeps an in-process cache.
-
-**Word-pool claim (migration 0016).** Before generating the
-midnight pool an instance inserts today's row into
-`word_pool_claims`; the duplicate insert on the other
-instance means "already owned, skip", and a claim older than
-10 minutes can be taken over conditionally (owner crashed).
-Deploying ahead of 0016 is safe: the missing table is logged
-and generation proceeds without a claim, as before.
 
 **Migrations:** apply `db/migrations/0010_next_exercise.sql`,
 `db/migrations/0011_word_pool_next_text.sql`,

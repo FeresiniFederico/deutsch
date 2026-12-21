@@ -1385,23 +1385,24 @@ class OracleStorage(StorageService):
         finally:
             pool.release(conn)
 
-    # -- Word-of-the-day pool + next text (migration 0011) -------
-    # word_of_day_pool: shared words generated once at midnight,
-    # five sampled from every available CEFR context level and
-    # shuffled; users.word_of_day_index walks the pool wrapping.
-    # next_text: one always-ready reading text
-    # per user. Methods raise on DB errors; callers catch and
-    # fall back to on-demand generation, so deploying ahead of
-    # the migration degrades gracefully.
+    # -- Shared word queue (migration 0025) -----------------------
+    # About 100 pre-generated words consumed by all customers via
+    # one monotonic served counter in word_queue_state (never
+    # reset). Refill appends the next batch when 20 or fewer
+    # remain; consumed rows are pruned keeping the last 100 as an
+    # emergency reservoir. Methods raise on DB errors; callers
+    # catch and fall back, so deploying ahead of migration 0025
+    # degrades to single-word generation instead of silence.
+    # next_text (migration 0011) follows below.
 
-    supports_word_pool = True
+    supports_word_queue = True
     supports_next_text = True
 
     def get_level_contexts(self) -> dict[str, str]:
         """Raw ``context_levels`` word lists by level.
 
         Deliberately no built-in fallback here: placeholder
-        C1/C2 rows must be skipped by the pool builder, not
+        C1/C2 rows must be skipped by the queue builder, not
         silently replaced with a lower-level default list.
         """
         rows = self._query_all(
@@ -1414,130 +1415,138 @@ class OracleStorage(StorageService):
             if _text(r[0]).strip()
         }
 
-    def get_word_pool(self, date_str: str) -> list[dict]:
-        rows = self._query_all(
-            "SELECT idx, word, message FROM word_of_day_pool "
-            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD') "
-            "ORDER BY idx",
-            {"date_str": date_str},
+    def get_word_queue_status(self) -> dict:
+        row = self._query_one(
+            "SELECT s.served_counter, "
+            "(SELECT NVL(MAX(id), 0) FROM word_queue), "
+            "(SELECT COUNT(*) FROM word_queue) "
+            "FROM word_queue_state s WHERE s.id = 1",
+            {},
         )
-        return [
-            {"idx": int(r[0]), "word": _text(r[1]).strip(),
-             "message": _text(r[2])}
-            for r in rows
-        ]
+        if row is None:
+            return {"counter": 0, "max_id": 0, "remaining": 0,
+                    "total": 0}
+        counter, max_id, total = (int(row[0]), int(row[1]),
+                                  int(row[2]))
+        return {"counter": counter, "max_id": max_id,
+                "remaining": max(0, max_id - counter),
+                "total": total}
 
-    def claim_word_pool(self, date_str: str,
-                        claimed_by: str = "") -> bool:
-        """Atomic claim row for today's pool generation (0016).
+    def get_word_queue_words(self) -> list[str]:
+        rows = self._query_all(
+            "SELECT word FROM word_queue ORDER BY id", {})
+        return [_text(r[0]).strip() for r in rows if _text(r[0])]
 
-        INSERT wins; ORA-00001 means another instance owns it.
-        A claim older than 10 minutes (owner crashed or its
-        generation failed before storing the pool) is taken
-        over with a conditional UPDATE on the age alone: the
-        first rescuer refreshes claimed_at, so a second
-        rescuer's UPDATE no longer matches the age condition
-        and cannot also win. Do not pin the UPDATE to the old
-        claimed_at value read back into Python -- binding that
-        naive datetime back never compares equal to the stored
-        TIMESTAMP in Oracle (verified live 2026-12-21: the
-        equality matched 0 rows for a 22-hour-old claim, so
-        takeover never fired and a failed midnight generation
-        blocked the pool all day). Missing table (deploy ahead
-        of migration 0016): log and proceed as before.
+    def claim_word_queue_refill(self, claimed_by: str = "") -> bool:
+        """Atomic refill lease on the single state row.
+
+        The UPDATE matches only when no claim exists or the
+        claim is older than 10 minutes (owner crashed or its
+        generation failed). First claimant refreshes
+        refill_claimed_at, so a second claimant's UPDATE no
+        longer matches. Age condition alone decides: binding a
+        read-back timestamp never compares equal in Oracle
+        (verified live 2026-12-21, PR #83).
         """
-        params = {
-            "date_str": date_str,
-            "claimed_by": (claimed_by or "")[:64] or None,
-        }
-        try:
-            self._write(
-                "INSERT INTO word_pool_claims "
-                "(pool_date, claimed_at, claimed_by) VALUES "
-                "(TO_DATE(:date_str, 'YYYY-MM-DD'), "
-                "SYSTIMESTAMP, :claimed_by)",
-                params,
-            )
-            return True
-        except Exception as exc:
-            if _is_missing_table(exc):
-                logger.warning(
-                    "word_pool_claims missing (migration 0016 "
-                    "not applied); generating word pool without "
-                    "a claim, as before."
-                )
-                return True
-            if not _is_unique_violation(exc):
-                raise
         taken = self._write(
-            "UPDATE word_pool_claims "
-            "SET claimed_at = SYSTIMESTAMP, "
-            "claimed_by = :claimed_by "
-            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD') "
-            "AND claimed_at < SYSTIMESTAMP "
-            "- NUMTODSINTERVAL(10, 'MINUTE')",
-            params,
+            "UPDATE word_queue_state "
+            "SET refill_claimed_at = SYSTIMESTAMP, "
+            "refill_claimed_by = :claimed_by "
+            "WHERE id = 1 AND (refill_claimed_at IS NULL "
+            "OR refill_claimed_at < SYSTIMESTAMP "
+            "- NUMTODSINTERVAL(10, 'MINUTE'))",
+            {"claimed_by": (claimed_by or "")[:64] or None},
         )
         return taken == 1
 
-    def save_word_pool(self, date_str: str,
-                       entries: list[dict]) -> None:
-        """Replaces one day's pool (delete + insert, one commit
-        per statement via _write; a crash mid-save leaves a
-        partial pool that the next ensure tops up/regenerates).
-        """
-        self._write(
-            "DELETE FROM word_of_day_pool "
-            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD')",
-            {"date_str": date_str},
-        )
-        for i, entry in enumerate(entries, start=1):
+    def append_word_queue(self, entries: list[dict]) -> None:
+        for entry in entries:
             self._write(
-                "INSERT INTO word_of_day_pool "
-                "(pool_date, idx, word, message, generated_at) "
-                "VALUES (TO_DATE(:date_str, 'YYYY-MM-DD'), :idx, "
-                ":word, :message, SYSTIMESTAMP)",
-                {"date_str": date_str, "idx": i,
+                "INSERT INTO word_queue "
+                "(level_code, word, message) "
+                "VALUES (:level_code, :word, :message)",
+                {"level_code": entry.get("level"),
                  "word": str(entry["word"])[:200],
                  "message": entry["message"]},
             )
 
-    def take_next_pool_word(self, chat_id,
-                            date_str: str) -> dict | None:
-        """Increments users.word_of_day_index (wrapping over
-        today's actual pool size) and returns that entry, or
-        None when today's pool is empty/missing.
+    def prune_word_queue(self, keep_behind: int = 100) -> int:
+        """Deletes consumed rows beyond the reservoir window.
 
-        Pool size is five per available context level: 20 while
-        A1-B2 are seeded, 30 once C1/C2 are seeded too.
+        Keeps the last ``keep_behind`` served rows so an
+        exhausted queue can degrade to repeats from DB while
+        refill retries. Rows ahead of the counter are never
+        touched.
         """
-        cid = self._require_chat_id(chat_id)
-        self.ensure_user(cid)
-        count_row = self._query_one(
-            "SELECT COUNT(*) FROM word_of_day_pool "
-            "WHERE pool_date = TO_DATE(:date_str, 'YYYY-MM-DD')",
-            {"date_str": date_str},
+        return self._write(
+            "DELETE FROM word_queue WHERE id <= "
+            "(SELECT served_counter FROM word_queue_state "
+            "WHERE id = 1) - :keep_behind",
+            {"keep_behind": int(keep_behind)},
         )
-        pool_size = int(count_row[0]) if count_row else 0
-        if pool_size <= 0:
-            return None
-        self._write(
-            "UPDATE users SET word_of_day_index = "
-            "MOD(COALESCE(word_of_day_index, 0), :pool_size) + 1, "
-            "updated_at = SYSTIMESTAMP WHERE chat_id = :chat_id",
-            {"chat_id": cid, "pool_size": pool_size},
-        )
+
+    def take_next_queue_word(self) -> dict | None:
+        """Atomically advances the global counter by one.
+
+        The UPDATE only matches while the counter is behind
+        the last generated row, so the counter never advances
+        past the end of the queue; exhausted returns None and
+        the caller serves from the reservoir instead. Two
+        customers can only receive the same fresh word if a
+        row was pruned between increment and read, which the
+        100-row reservoir window makes practically impossible;
+        duplicates are acceptable by design anyway.
+        """
+        pool = self._get_pool()
+        conn = pool.acquire()
+        try:
+            cur = conn.cursor()
+            try:
+                out = cur.var(int)
+                cur.execute(
+                    "UPDATE word_queue_state "
+                    "SET served_counter = served_counter + 1 "
+                    "WHERE id = 1 AND served_counter < "
+                    "(SELECT NVL(MAX(id), 0) FROM word_queue) "
+                    "RETURNING served_counter INTO :counter",
+                    {"counter": out},
+                )
+                if not cur.rowcount:
+                    conn.rollback()
+                    return None
+                value = out.getvalue()
+                counter = int(
+                    value[0] if isinstance(value, list) else value)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                cur.close()
+        finally:
+            pool.release(conn)
         row = self._query_one(
-            "SELECT p.idx, p.word, p.message FROM users u "
-            "JOIN word_of_day_pool p ON p.idx = u.word_of_day_index "
-            "AND p.pool_date = TO_DATE(:date_str, 'YYYY-MM-DD') "
-            "WHERE u.chat_id = :chat_id",
-            {"chat_id": cid, "date_str": date_str},
+            "SELECT id, word, message FROM word_queue "
+            "WHERE id = :counter",
+            {"counter": counter},
         )
         if row is None:
             return None
-        return {"idx": int(row[0]), "word": _text(row[1]).strip(),
-                "message": _text(row[2])}
+        status = self.get_word_queue_status()
+        return {"id": int(row[0]), "word": _text(row[1]).strip(),
+                "message": _text(row[2]),
+                "remaining": status["remaining"]}
+
+    def take_reservoir_queue_word(self) -> dict | None:
+        row = self._query_one(
+            "SELECT id, word, message FROM word_queue "
+            "ORDER BY DBMS_RANDOM.VALUE FETCH FIRST 1 ROW ONLY",
+            {},
+        )
+        if row is None:
+            return None
+        return {"id": int(row[0]), "word": _text(row[1]).strip(),
+                "message": _text(row[2]), "remaining": 0}
 
     def get_next_text(self, chat_id) -> dict | None:
         cid = self._require_chat_id(chat_id)
