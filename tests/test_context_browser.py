@@ -7,12 +7,14 @@ from tests.stubs import install_stubs
 
 install_stubs()
 
+from handlers import context_browser  # noqa: E402
 from handlers.context_browser import (  # noqa: E402
     PAGE_SIZE,
     handle_context_callback,
     handle_context_search_text,
     parse_context_lines,
     render_context,
+    render_context_rich_html,
     search_entries,
     send_context,
 )
@@ -56,6 +58,14 @@ def make_call(data):
             chat=SimpleNamespace(id=7), message_id=99),
         from_user=SimpleNamespace(id=7),
     )
+
+
+def rich_html_arg(rich_message):
+    """HTML from a real InputRichMessage or the stubbed class."""
+    html = getattr(rich_message, "html", None)
+    if isinstance(html, str):
+        return html
+    return context_browser.InputRichMessage.call_args.kwargs["html"]
 
 
 def buttons(data, tab, page, pages, query=None):
@@ -138,6 +148,38 @@ class RenderTest(unittest.TestCase):
         self.assertIn("a &amp; b", text)
 
 
+    def test_rich_html_native_table(self):
+        rich = render_context_rich_html(self.data, "level", 0)
+        self.assertIn("<h2>📚 Il tuo contesto · A2</h2>", rich)
+        self.assertIn("<table bordered striped>", rich)
+        self.assertIn(
+            "<tr><th>Tedesco</th><th>Italiano</th></tr>", rich)
+        self.assertIn(
+            "<tr><td><b>Wort0</b></td><td>parola0</td></tr>",
+            rich)
+        self.assertNotIn("Wort15", rich)
+
+    def test_rich_html_escapes_and_raw_below_table(self):
+        data = dict(self.data)
+        data["level_entries"] = [
+            {"german": "<b>x</b>", "italian": "a & b"}]
+        data["level_raw"] = ["<raw & line>"]
+        rich = render_context_rich_html(data, "level", 0)
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", rich)
+        self.assertIn("a &amp; b", rich)
+        self.assertIn("<li><i>&lt;raw &amp; line&gt;</i></li>", rich)
+        self.assertLess(rich.index("</table>"),
+                        rich.index("Righe non riconosciute"))
+
+    def test_rich_html_empty_state_has_no_table(self):
+        data = dict(self.data)
+        data["personal_entries"] = []
+        data["personal_raw"] = []
+        rich = render_context_rich_html(data, "personal", 0)
+        self.assertNotIn("<table", rich)
+        self.assertIn("Non hai ancora parole personali.", rich)
+        self.assertIn("Aggiungile con /parola.", rich)
+
     def test_rows_normal_size_no_truncation(self):
         data = dict(self.data)
         data["level_entries"] = [
@@ -161,9 +203,37 @@ class FlowTest(unittest.TestCase):
 
     def test_send_context(self):
         send_context(self.bot, self.storage, 7)
+        self.bot.send_message.assert_not_called()
+        args = self.bot.send_rich_message.call_args.args
+        kwargs = self.bot.send_rich_message.call_args.kwargs
+        self.assertEqual(7, args[0])
+        self.assertIn("<table bordered striped>",
+                      rich_html_arg(args[1]))
+        self.assertIsNotNone(kwargs["reply_markup"])
+
+    def test_send_context_rich_rejected_falls_back(self):
+        rejected = Exception("Bad Request: rich message unsupported")
+        rejected.error_code = 400
+        self.bot.send_rich_message.side_effect = rejected
+        send_context(self.bot, self.storage, 7)
         kwargs = self.bot.send_message.call_args.kwargs
         self.assertEqual("HTML", kwargs["parse_mode"])
+        self.assertIn("Wort0", self.bot.send_message.call_args.args[1])
         self.assertIsNotNone(kwargs["reply_markup"])
+
+    def test_send_context_missing_rich_method_falls_back(self):
+        del self.bot.send_rich_message
+        send_context(self.bot, self.storage, 7)
+        self.assertIn("Wort0", self.bot.send_message.call_args.args[1])
+
+    def test_send_context_unknown_rich_failure_no_duplicate(self):
+        self.bot.send_rich_message.side_effect = RuntimeError("timeout")
+        send_context(self.bot, self.storage, 7)
+        # send_context reports the failure visibly; it must not
+        # also send a plain duplicate of a possibly delivered page.
+        self.assertEqual(1, self.bot.send_message.call_count)
+        self.assertIn("Errore nel recupero",
+                      self.bot.send_message.call_args.args[1])
 
     def test_modifica_button_opens_edit_search(self):
         handle_context_callback(
@@ -175,8 +245,31 @@ class FlowTest(unittest.TestCase):
     def test_pagination_callback_edits(self):
         handle_context_callback(self.bot, make_call("ctx:level:1"), self.storage)
         self.bot.edit_message_text.assert_called_once()
-        text = self.bot.edit_message_text.call_args.args[0]
-        self.assertIn(f"Wort{PAGE_SIZE}", text)
+        kwargs = self.bot.edit_message_text.call_args.kwargs
+        self.assertNotIn("text", kwargs)
+        self.assertEqual(7, kwargs["chat_id"])
+        self.assertEqual(99, kwargs["message_id"])
+        self.assertIn(f"Wort{PAGE_SIZE}",
+                      rich_html_arg(kwargs["rich_message"]))
+        self.assertIsNotNone(kwargs["reply_markup"])
+
+    def test_pagination_rich_edit_rejected_plain_edit(self):
+        rejected = Exception("Bad Request: rich message unsupported")
+        rejected.error_code = 400
+        self.bot.edit_message_text.side_effect = [rejected, None]
+        handle_context_callback(self.bot, make_call("ctx:level:1"), self.storage)
+        self.assertEqual(2, self.bot.edit_message_text.call_count)
+        plain = self.bot.edit_message_text.call_args_list[1]
+        self.assertIn(f"Wort{PAGE_SIZE}", plain.args[0])
+        self.assertEqual("HTML", plain.kwargs["parse_mode"])
+        self.bot.send_message.assert_not_called()
+
+    def test_pagination_rich_not_modified_no_plain_copy(self):
+        self.bot.edit_message_text.side_effect = Exception(
+            "Bad Request: message is not modified")
+        handle_context_callback(self.bot, make_call("ctx:level:1"), self.storage)
+        self.assertEqual(1, self.bot.edit_message_text.call_count)
+        self.bot.send_message.assert_not_called()
 
     def test_search_flow_db_state(self):
         handle_context_callback(
@@ -186,9 +279,11 @@ class FlowTest(unittest.TestCase):
             self.bot, self.storage, 7, "apfel")
         self.assertTrue(consumed)
         self.assertEqual("context_results", self.storage.wizard["step"])
-        text = self.bot.send_message.call_args.args[1]
-        self.assertIn("der Apfel", text)
-        self.assertIn("Risultati per «apfel»: 1", text)
+        rich = rich_html_arg(
+            self.bot.send_rich_message.call_args.args[1])
+        self.assertIn("der Apfel", rich)
+        self.assertIn("Risultati per «apfel»: 1", rich)
+        self.assertIn("<table bordered striped>", rich)
         # Clear search returns to full list, state gone.
         handle_context_callback(
             self.bot, make_call("ctx:clear:level"), self.storage)
@@ -199,8 +294,10 @@ class FlowTest(unittest.TestCase):
             7, "context_search", {"tab": "personal"})
         self.assertTrue(handle_context_search_text(
             self.bot, self.storage, 7, "zzz"))
-        text = self.bot.send_message.call_args.args[1]
-        self.assertIn("Risultati per «zzz»: 0", text)
+        rich = rich_html_arg(
+            self.bot.send_rich_message.call_args.args[1])
+        self.assertIn("Risultati per «zzz»: 0", rich)
+        self.assertNotIn("<table", rich)
         self.assertTrue(handle_context_search_text(
             self.bot, self.storage, 7, "annulla"))
         self.assertIsNone(self.storage.wizard)
