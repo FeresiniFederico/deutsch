@@ -325,3 +325,44 @@ class TestRouting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVoiceNoteSending(unittest.TestCase):
+    """Conversation audio as voice note, not playlist audio.
+
+    send_audio files join Telegram's music playlist and
+    auto-play old sentences (Federico, 2026-12-22); voice
+    notes (OGG/Opus) do not. Transcode failure falls back to
+    send_audio so the conversation never breaks.
+    """
+
+    def _send(self, bot, return_value):
+        from handlers.conversation import send_sentence_audio
+        with patch(
+            "handlers.conversation.create_audio_buffer",
+            return_value=MagicMock(),
+        ), patch(
+            "handlers.conversation.transcode_mp3_to_ogg_opus",
+            return_value=return_value,
+        ):
+            send_sentence_audio(bot, 123, "Guten Morgen!", "Buongiorno!")
+
+    def test_voice_note_preferred(self):
+        bot = MagicMock()
+        self._send(bot, return_value=MagicMock())
+        bot.send_voice.assert_called_once()
+        bot.send_audio.assert_not_called()
+        self.assertIn(
+            "Guten Morgen", bot.send_voice.call_args.kwargs["caption"])
+
+    def test_transcode_failure_falls_back_to_audio(self):
+        bot = MagicMock()
+        self._send(bot, return_value=None)
+        bot.send_voice.assert_not_called()
+        bot.send_audio.assert_called_once()
+
+    def test_send_voice_failure_falls_back_to_audio(self):
+        bot = MagicMock()
+        bot.send_voice.side_effect = RuntimeError("telegram down")
+        self._send(bot, return_value=MagicMock())
+        bot.send_audio.assert_called_once()
