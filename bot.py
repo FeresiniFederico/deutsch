@@ -943,7 +943,9 @@ def run_processed_updates_cleanup() -> int:
 def schedule_daily_jobs(scheduler) -> None:
     """Registers processed-updates cleanup + sent_daily sweeper.
 
-    The sweeper runs every 30 minutes on every instance;
+    The sweeper runs at minutes 0 and 30 of every hour on
+    every instance (cron trigger, so deploy/restart time
+    cannot shift its phase and delay the 07:00 send);
     atomic sent_daily claims prevent duplicates. It only
     sends at/after MORNING_TIME to eligible rows, so the 48
     daily runs are one cheap claim query when nobody is due.
@@ -958,14 +960,14 @@ def schedule_daily_jobs(scheduler) -> None:
         max_instances=1, coalesce=True,
     )
     scheduler.add_job(
-        run_sent_daily_sweeper, "interval",
-        minutes=30,
+        run_sent_daily_sweeper, "cron",
+        minute="0,30",
         id="sent_daily_sweeper", replace_existing=True,
         max_instances=1, coalesce=True,
     )
     logger.info(
-        "Daily jobs scheduled: sent_daily sweeper every "
-        "30 min (sends from %s %s).",
+        "Daily jobs scheduled: sent_daily sweeper at "
+        "minutes 0,30 (sends from %s %s).",
         format_time_of_day(settings.morning_time), tz_name,
     )
 

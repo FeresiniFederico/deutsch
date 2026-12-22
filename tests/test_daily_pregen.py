@@ -696,8 +696,10 @@ class TestSchedulerAndCatchUp(BotTestCase):
             (cleanup.kwargs["hour"], cleanup.kwargs["minute"]),
             (3, 30))
         sweeper = by_id["sent_daily_sweeper"]
-        self.assertEqual(sweeper.args[1], "interval")
-        self.assertEqual(sweeper.kwargs["minutes"], 30)
+        # Cron minutes 0,30: restart time must not shift the
+        # sweeper phase and delay the 07:00 morning send.
+        self.assertEqual(sweeper.args[1], "cron")
+        self.assertEqual(sweeper.kwargs["minute"], "0,30")
 
 if __name__ == "__main__":
     unittest.main()
