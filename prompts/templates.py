@@ -245,8 +245,8 @@ italiano, NON in tedesco. Circa 5-6 frasi coerenti, adatte a
 uno studente di livello {lvl} che prepara l'esame di
 certificazione {lvl}: frasi anche complesse, con subordinate,
 ma vocabolario e grammatica da livello {lvl}. Scegli
-liberamente l'argomento e la situazione del testo: non deve
-basarsi su un evento storico né su una data particolare.
+liberamente l'argomento e la situazione del testo, come
+preferisci.
 
 *** Parole da usare ***
 Queste sono le parole che lo studente sta imparando, nel

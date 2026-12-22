@@ -105,6 +105,8 @@ class TestSampling(unittest.TestCase):
         self.assertNotIn("Basa la storia", prompt)
         self.assertIn("Scegli", prompt)
         self.assertIn("liberamente l'argomento", prompt)
+        self.assertNotIn("non deve", prompt)
+        self.assertNotIn("evento storico", prompt)
         # DB level is sent in teacher sentence and task.
         self.assertIn("certificazione di livello A2", prompt)
         self.assertIn("studente di livello A2", prompt)
