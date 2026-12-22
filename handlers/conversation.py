@@ -39,7 +39,7 @@ import re
 from prompts.templates import Prompts
 from services.gemini import GeminiService
 from services.storage import CONVERSATION_STATUS, StorageService
-from services.tts import create_audio_buffer
+from services.tts import create_audio_buffer, transcode_mp3_to_ogg_opus
 from services.warnings import record_warning_if_needed
 from services.telegram_ux import (
     conversation_keyboard,
@@ -112,9 +112,14 @@ def format_hidden_sentence(german: str, italian: str) -> str:
 def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
     """Sends the German sentence as audio with hidden written version.
 
-    Reuses the existing gTTS mechanism (services.tts). If audio
-    generation/sending fails, the hidden written version is sent
-    as a text message instead, so the conversation never breaks.
+    Reuses the existing gTTS mechanism (services.tts), then
+    transcodes MP3 to OGG/Opus and sends a voice note:
+    send_audio files join Telegram's music playlist and
+    auto-play old sentences after the current one (Federico,
+    2026-12-22). If transcoding or voice sending fails, falls
+    back to send_audio; if audio generation itself fails, the
+    hidden written version is sent as text instead, so the
+    conversation never breaks.
     """
     caption = format_hidden_sentence(german, italian)
     send_chat_action(bot, chat_id, "upload_voice")
@@ -122,6 +127,19 @@ def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
         audio_buf = create_audio_buffer(
             german, lang="de", filename="conversazione.mp3"
         )
+        voice_buf = transcode_mp3_to_ogg_opus(audio_buf)
+        if voice_buf is not None:
+            try:
+                bot.send_voice(
+                    chat_id, voice_buf, caption=caption,
+                    parse_mode="HTML",
+                    reply_markup=conversation_keyboard(),
+                )
+                return
+            except Exception as e:
+                logger.warning(
+                    "send_voice failed, falling back to audio: %s", e)
+                audio_buf.seek(0)
         bot.send_audio(
             chat_id, audio_buf, caption=caption, parse_mode="HTML",
             reply_markup=conversation_keyboard(),
