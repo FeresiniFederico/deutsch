@@ -98,6 +98,17 @@ class TestSampling(unittest.TestCase):
         self.assertIn('"used_words"', prompt)
         self.assertIn("SOLO con un oggetto JSON", prompt)
 
+    def test_prompt_free_topic_no_historical_request(self):
+        prompt = Prompts.daily_exercise(
+            "der Hund = il cane", level="A2")
+        self.assertNotIn("Ispirazione storica", prompt)
+        self.assertNotIn("Basa la storia", prompt)
+        self.assertIn("Scegli", prompt)
+        self.assertIn("liberamente l'argomento", prompt)
+        # DB level is sent in teacher sentence and task.
+        self.assertIn("certificazione di livello A2", prompt)
+        self.assertIn("studente di livello A2", prompt)
+
     def test_prompt_glosses_every_noun_verb_adjective(self):
         prompt = Prompts.daily_exercise(
             "der Hund = il cane", level="B1")

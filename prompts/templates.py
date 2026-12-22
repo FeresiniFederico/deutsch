@@ -1,5 +1,4 @@
 import re
-from datetime import date
 
 """
 Prompt templates used for Gemini LLM interactions.
@@ -228,21 +227,12 @@ CRITICAL INSTRUCTIONS:
         retrying once with ``retry_note`` set. Every noun,
         verb and adjective carries its German equivalent in
         parentheses (Federico, 2026-12-21: capping the glosses
-        at five new words was a regression).
+        at five new words was a regression). The topic is
+        Gemini's free choice: the historical-event inspiration
+        section was removed at Federico's request 2026-12-22.
+        The user's DB level is sent both in the teacher
+        sentence and in the task section.
         """
-        today_without_year = date.today().strftime("%B %d")
-        # Rotate historical periods daily so the model explores
-        # different centuries.
-        eras = [
-          "l'Antichità o l'Alto Medioevo (prima del 1000)",
-          "il Basso Medioevo (XI-XV secolo)",
-          "il Rinascimento o la prima età moderna (XVI-XVII secolo)",
-          "il XVIII secolo (1701-1800)",
-          "il XIX secolo (1801-1900)",
-          "la prima metà del XX secolo (1901-1945)",
-          "la seconda metà del XX secolo o il XXI secolo (dal 1946)",
-        ]
-        suggested_era = eras[date.today().timetuple().tm_yday % len(eras)]
         lvl = Prompts.normalise_level(level)
         retry = f"\n*** ATTENZIONE ***\n{retry_note}\n" if retry_note else ""
         return f"""
@@ -254,7 +244,9 @@ tradurre in tedesco. Il testo è l'esercizio: deve essere in
 italiano, NON in tedesco. Circa 5-6 frasi coerenti, adatte a
 uno studente di livello {lvl} che prepara l'esame di
 certificazione {lvl}: frasi anche complesse, con subordinate,
-ma vocabolario e grammatica da livello {lvl}.
+ma vocabolario e grammatica da livello {lvl}. Scegli
+liberamente l'argomento e la situazione del testo: non deve
+basarsi su un evento storico né su una data particolare.
 
 *** Parole da usare ***
 Queste sono le parole che lo studente sta imparando, nel
@@ -264,15 +256,6 @@ in forma flessa: plurale, coniugata, ecc.), in modo naturale:
 <parole_da_usare>
 {context}
 </parole_da_usare>
-
-*** Ispirazione storica ***
-- Basa la storia su un evento storico reale avvenuto il
-  {today_without_year} di un anno passato (stesso giorno e
-  mese, anno diverso), preferibilmente di questo periodo:
-  {suggested_era}.
-  Se per quella data non c'è un evento notevole di quel
-  periodo, usa un secolo vicino.
-- Inserisci nel racconto l'anno e l'evento, in modo chiaro.
 
 *** Regole vincolanti ***
 1. Il testo è IN ITALIANO. Nessuna frase in tedesco.

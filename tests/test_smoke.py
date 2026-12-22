@@ -54,7 +54,7 @@ class TestBotModules(unittest.TestCase):
         """Verify prompt templates generation and marker inclusion."""
         context = "Vocabolario A2: il cane, il gatto"
         standard_prompt = Prompts.daily_exercise(context=context)
-        # The daily prompt was rewritten (historical-inspiration version);
+        # The daily prompt is structured Italian;
         # assert on its current stable wording, not the old phrase.
         self.assertIn("Scrivi un breve testo IN ITALIANO", standard_prompt)
         self.assertIn(context, standard_prompt)
