@@ -82,8 +82,24 @@ ADMIN_ROLE_VALUE = 9999
 
 
 def trim_conversation_history(messages: list[dict]) -> list[dict]:
-    """Returns at most the last MAX_CONVERSATION_HISTORY messages."""
-    return list(messages)[-MAX_CONVERSATION_HISTORY:]
+    """At most MAX_CONVERSATION_HISTORY messages, scenario pinned.
+
+    The scenario entry carries the conversation goal; a plain
+    last-7 slice dropped it after about three turns, which is
+    exactly when the conversation lost its direction
+    (Federico, 2026-12-22). Keep the scenario plus the most
+    recent other messages, still 7 entries in total.
+    """
+    messages = list(messages)
+    scenario = next(
+        (m for m in messages
+         if isinstance(m, dict) and m.get("role") == "scenario"),
+        None,
+    )
+    if scenario is None:
+        return messages[-MAX_CONVERSATION_HISTORY:]
+    rest = [m for m in messages if m is not scenario]
+    return [scenario] + rest[-(MAX_CONVERSATION_HISTORY - 1):]
 
 
 class StorageService(ABC):

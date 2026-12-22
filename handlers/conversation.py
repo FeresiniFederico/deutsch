@@ -198,6 +198,12 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         person_role = str(data.get("person_role_it") or "").strip()
         first_de = str(data.get("first_sentence_de") or "").strip() or _FALLBACK_FIRST_DE
         first_it = str(data.get("first_sentence_it") or "").strip() or _FALLBACK_FIRST_IT
+        # Hidden conversation arc (Federico, 2026-12-22: the
+        # conversation was hard to develop after a couple of
+        # messages): goal + open thread ride in history and
+        # are fed back every turn; never shown to the student.
+        goal = str(data.get("conversation_goal") or "").strip()
+        open_thread = str(data.get("open_thread") or "").strip()
 
         scenario_text = intro
         if person_name:
@@ -215,9 +221,15 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         )
         send_sentence_audio(bot, chat_id, first_de, first_it)
 
+        scenario_entry = {"role": "scenario", "text": scenario_text}
+        if goal:
+            scenario_entry["conversation_goal"] = goal
+        assistant_entry = {
+            "role": "assistant", "text": first_de, "text_it": first_it}
+        if open_thread:
+            assistant_entry["open_thread"] = open_thread
         storage.set_conversation_history(chat_id, [
-            {"role": "scenario", "text": scenario_text},
-            {"role": "assistant", "text": first_de, "text_it": first_it},
+            scenario_entry, assistant_entry,
         ])
         logger.info("Conversation mode started for chat %s.", chat_id)
     except Exception as e:
@@ -284,6 +296,7 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
         correction = str(data.get("correction_it") or "").strip()
         next_de = str(data.get("next_sentence_de") or "").strip()
         next_it = str(data.get("next_sentence_it") or "").strip()
+        open_thread = str(data.get("open_thread") or "").strip()
 
         if correction:
             try:
@@ -300,9 +313,13 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
         if next_de:
             send_sentence_audio(bot, chat_id, next_de, next_it)
 
+        assistant_entry = {
+            "role": "assistant", "text": next_de, "text_it": next_it}
+        if open_thread:
+            assistant_entry["open_thread"] = open_thread
         history = history + [
             {"role": "user", "text": text},
-            {"role": "assistant", "text": next_de, "text_it": next_it},
+            assistant_entry,
         ]
         storage.set_conversation_history(chat_id, history)
     except Exception as e:
