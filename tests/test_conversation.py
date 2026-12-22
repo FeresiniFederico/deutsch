@@ -48,10 +48,12 @@ class FakeStorage:
         self.status = status
 
     def get_conversation_history(self, chat_id):
-        return list(self.history)[-7:]
+        from services.storage import trim_conversation_history
+        return trim_conversation_history(self.history)
 
     def set_conversation_history(self, chat_id, messages):
-        self.history = list(messages)[-7:]
+        from services.storage import trim_conversation_history
+        self.history = trim_conversation_history(messages)
 
 
 def gemini_returning(*payloads):
@@ -366,3 +368,66 @@ class TestVoiceNoteSending(unittest.TestCase):
         bot.send_voice.side_effect = RuntimeError("telegram down")
         self._send(bot, return_value=MagicMock())
         bot.send_audio.assert_called_once()
+
+
+class TestConversationDevelopment(unittest.TestCase):
+    """Goal + hook + open thread keep the conversation moving.
+
+    Federico, 2026-12-22: after a couple of messages the
+    conversation was hard to develop. The scenario now has a
+    concrete goal, every next sentence ends with a hook, and
+    goal/open_thread ride hidden in history (scenario pinned
+    against the 7-message cap).
+    """
+
+    def test_prompts_carry_goal_hook_and_open_thread(self):
+        from prompts import Prompts
+        start = Prompts.conversation_start("ctx", "al caffè", level="A2")
+        self.assertIn('"conversation_goal"', start)
+        self.assertIn('"open_thread"', start)
+        self.assertIn("domanda aperta o con una scelta", start)
+        reply = Prompts.conversation_reply(
+            "ctx", "[]", "Ich möchte Kaffee.", level="A2")
+        self.assertIn("Chiudi SEMPRE con un aggancio", reply)
+        self.assertIn("scelta tra due opzioni", reply)
+        self.assertIn("Riprendi qualcosa di concreto", reply)
+        self.assertIn("elemento nuovo", reply)
+        self.assertIn('"open_thread"', reply)
+        self.assertIn("conversation_goal", reply)
+
+    def test_scenario_pinned_against_history_cap(self):
+        from services.storage import trim_conversation_history
+        messages = [{"role": "scenario", "text": "s",
+                     "conversation_goal": "ordinare"}] + [
+            {"role": "user", "text": f"m{i}"} for i in range(10)]
+        trimmed = trim_conversation_history(messages)
+        self.assertEqual(len(trimmed), 7)
+        self.assertEqual(trimmed[0]["conversation_goal"], "ordinare")
+        self.assertEqual(trimmed[-1]["text"], "m9")
+
+    def test_goal_and_open_thread_stored_hidden(self):
+        storage = FakeStorage()
+        bot = MagicMock()
+        gemini = gemini_returning(json.dumps({
+            "scenario_intro_it": "Sei al caffè.",
+            "person_name": "Lena", "person_role_it": "la barista",
+            "first_sentence_de": "Möchtest du Kaffee oder Tee?",
+            "first_sentence_it": "Vuoi caffè o tè?",
+            "conversation_goal": "ordinare, chiedere, pagare",
+            "open_thread": "scelta della bevanda",
+        }))
+        with patch(
+            "handlers.conversation.create_audio_buffer",
+            return_value=MagicMock(),
+        ), patch(
+            "handlers.conversation.transcode_mp3_to_ogg_opus",
+            return_value=MagicMock(),
+        ):
+            start_conversation(bot, 123, storage, gemini)
+        history = storage.get_conversation_history(123)
+        self.assertEqual(
+            history[0]["conversation_goal"], "ordinare, chiedere, pagare")
+        self.assertEqual(history[1]["open_thread"], "scelta della bevanda")
+        # Hidden: never in the visible intro message.
+        intro = bot.send_message.call_args[0][1]
+        self.assertNotIn("ordinare, chiedere", intro)
