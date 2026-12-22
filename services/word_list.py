@@ -3,7 +3,7 @@
 The context is a plain word list (``German = Italian`` or
 ``- German — Italian`` lines, common level list plus the
 personal list). Flashcards parse it deterministically, and the
-traduzione exercise samples 20 entries from it instead of
+traduzione exercise samples 10 entries from it instead of
 sending the whole (large, mostly German) context to the LLM:
 a huge German word list in the prompt is what made Gemini
 answer with a German exercise text instead of an Italian one
@@ -20,7 +20,7 @@ _BULLET_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+\s*[.)])\s*")
 _SEPARATORS = ("=", "\u2014", "\u2013", " - ")
 _MAX_ENTRY_CHARS = 120
 
-EXERCISE_WORD_COUNT = 20
+EXERCISE_WORD_COUNT = 10
 
 
 def _clean(text) -> str:

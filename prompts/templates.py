@@ -214,7 +214,7 @@ CRITICAL INSTRUCTIONS:
         """Structured prompt for the traduzione exercise.
 
         ``context`` is NOT the whole learning context: the
-        caller samples 20 ``German = Italian`` entries from it
+        caller samples 10 ``German = Italian`` entries from it
         (services/word_list.sample_context_words) and passes
         only those. Sending the full, mostly German word list
         made Gemini too often write the exercise itself in
@@ -232,6 +232,14 @@ CRITICAL INSTRUCTIONS:
         section was removed at Federico's request 2026-12-22.
         The user's DB level is sent both in the teacher
         sentence and in the task section.
+
+        Coherence (Federico, 2026-12-22: the text made no
+        sense): 20 mandatory unrelated words in 5-6 sentences
+        forced word salad. Now 10 sampled words, at least 8
+        to use, ill-fitting words skipped rather than forced,
+        one concrete situation with the same people in
+        logical order, and a hidden ``scenario`` plan field
+        written before the text in the same JSON reply.
         """
         lvl = Prompts.normalise_level(level)
         retry = f"\n*** ATTENZIONE ***\n{retry_note}\n" if retry_note else ""
@@ -246,13 +254,24 @@ uno studente di livello {lvl} che prepara l'esame di
 certificazione {lvl}: frasi anche complesse, con subordinate,
 ma vocabolario e grammatica da livello {lvl}. Scegli
 liberamente l'argomento e la situazione del testo, come
-preferisci.
+preferisci, ma il testo deve raccontare UNA sola situazione
+concreta e quotidiana, con le stesse persone dall'inizio
+alla fine: ogni frase deve seguire logicamente dalla
+precedente, in ordine temporale o causale, senza salti di
+argomento e senza collegamenti forzati. Prima di scrivere
+il testo, decidi la situazione (dove, chi, cosa succede) e
+mettila nel campo "scenario" della risposta: il testo deve
+poi seguire quello scenario.
 
 *** Parole da usare ***
 Queste sono le parole che lo studente sta imparando, nel
 formato "parola tedesca = traduzione italiana". Usa nel testo
-italiano le TRADUZIONI ITALIANE di tutte queste parole (anche
-in forma flessa: plurale, coniugata, ecc.), in modo naturale:
+italiano le TRADUZIONI ITALIANE di almeno 8 di queste parole
+(anche in forma flessa: plurale, coniugata, ecc.), in modo
+naturale e solo dove hanno senso nella situazione che hai
+scelto: se una parola non ci sta naturalmente, NON forzarla
+e non inventare collegamenti assurdi per farla entrare —
+saltala. La coerenza del racconto viene prima delle parole:
 <parole_da_usare>
 {context}
 </parole_da_usare>
@@ -285,14 +304,20 @@ in forma flessa: plurale, coniugata, ecc.), in modo naturale:
    rimasto senza il suo equivalente tra parentesi.
 3. Non includere la traduzione tedesca del testo.
 4. Niente titolo, introduzione, saluto o spiegazioni.
+5. Controllo finale di coerenza: rileggi il testo senza le
+   parentesi, come lo leggerebbe una persona. Se una frase
+   non segue logicamente dalla precedente, o una parola
+   dell'elenco è entrata in modo forzato, riscrivi quella
+   frase o togli quella parola.
 
 *** Esempio (solo come modello di forma) ***
-{{"italian_text": "Ieri mattina (der Morgen) sono (sein) andato (gehen) al mercato (der Markt) con mia sorella (die Schwester) perché volevamo (wollen) comprare (kaufen) il pane (das Brot) fresco (frisch). La piazza (der Platz) era (sein) piena (voll) di gente (die Leute) e il sole (die Sonne) splendeva (scheinen) sulle case (das Haus) vecchie (alt) della città (die Stadt).", "used_words": ["der Markt", "die Schwester", "das Brot"]}}
+{{"scenario": "Io e mia sorella andiamo al mercato la mattina a comprare il pane.", "italian_text": "Ieri mattina (der Morgen) sono (sein) andato (gehen) al mercato (der Markt) con mia sorella (die Schwester) perché volevamo (wollen) comprare (kaufen) il pane (das Brot) fresco (frisch). La piazza (der Platz) era (sein) piena (voll) di gente (die Leute) e il sole (die Sonne) splendeva (scheinen) sulle case (das Haus) vecchie (alt) della città (die Stadt).", "used_words": ["der Markt", "die Schwester", "das Brot"]}}
 
 *** Formato di risposta ***
 Rispondi SOLO con un oggetto JSON valido, senza markdown e
 senza testo fuori dal JSON, con esattamente queste chiavi:
 {{
+  "scenario": "Una frase: la situazione concreta del testo (dove, chi, cosa succede). Serve solo a te per pianificare: lo studente non la vedrà",
   "italian_text": "Il testo in italiano da tradurre, circa 5-6 frasi, con l'equivalente tedesco tra parentesi dopo ogni sostantivo (articolo + nominativo singolare), ogni verbo (infinito) e ogni aggettivo (forma base)",
   "used_words": ["le parole tedesche dell'elenco la cui traduzione italiana hai usato nel testo"]
 }}

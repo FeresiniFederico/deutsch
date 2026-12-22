@@ -1,9 +1,9 @@
-"""Traduzione exercise: 20 sampled words, structured prompt,
+"""Traduzione exercise: 10 sampled words, structured prompt,
 Italian + gloss validation with one retry.
 
 The full learning context is large and mostly German; sending
 it whole made Gemini write the exercise in German instead of
-Italian (Federico, 2026-12-20). Only 20 random
+Italian (Federico, 2026-12-20). Only 10 random
 ``word = translation`` entries go to the LLM now, the prompt
 is structured Italian with a JSON output schema, and a
 clearly German reply is retried once. Every noun, verb and
@@ -60,7 +60,7 @@ SPARSE_TEXT = (
 
 
 class TestSampling(unittest.TestCase):
-    def test_samples_exactly_20_without_replacement(self):
+    def test_samples_exactly_10_without_replacement(self):
         sampled = sample_context_words(
             CONTEXT, rng=random.Random(42))
         self.assertEqual(len(sampled), EXERCISE_WORD_COUNT)
@@ -96,6 +96,7 @@ class TestSampling(unittest.TestCase):
         self.assertIn("<parole_da_usare>", prompt)
         self.assertIn('"italian_text"', prompt)
         self.assertIn('"used_words"', prompt)
+        self.assertIn('"scenario"', prompt)
         self.assertIn("SOLO con un oggetto JSON", prompt)
 
     def test_prompt_free_topic_no_historical_request(self):
@@ -110,6 +111,22 @@ class TestSampling(unittest.TestCase):
         # DB level is sent in teacher sentence and task.
         self.assertIn("certificazione di livello A2", prompt)
         self.assertIn("studente di livello A2", prompt)
+
+    def test_prompt_coherence_contract(self):
+        prompt = Prompts.daily_exercise(
+            "der Hund = il cane", level="A2")
+        # 2026-12-22: 20 mandatory unrelated words made word
+        # salad. At least 8 of 10, skip ill-fitting words,
+        # one situation, same people, logical order, hidden
+        # scenario plan, final coherence self-check.
+        self.assertIn("almeno 8 di queste parole", prompt)
+        self.assertNotIn("di tutte queste parole", prompt)
+        self.assertIn("NON forzarla", prompt)
+        self.assertIn("UNA sola situazione", prompt)
+        self.assertIn("stesse persone", prompt)
+        self.assertIn("senza salti di", prompt)
+        self.assertIn("Controllo finale di coerenza", prompt)
+        self.assertEqual(EXERCISE_WORD_COUNT, 10)
 
     def test_prompt_glosses_every_noun_verb_adjective(self):
         prompt = Prompts.daily_exercise(
