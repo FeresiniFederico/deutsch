@@ -123,12 +123,12 @@ def generate_daily_content(
         )
         level = None
 
-    # Only 20 sampled words go to the LLM, never the whole
+    # Only 10 sampled words go to the LLM, never the whole
     # context: the full list is large and mostly German, which
     # made Gemini write the exercise in German instead of
     # Italian (Federico, 2026-12-20). Unparseable context
-    # (no word = translation lines) falls back to its first
-    # 20 non-empty lines, so the prompt stays bounded anyway.
+    # (no word = translation lines) falls back to a bounded
+    # 2000-char slice, so the prompt stays bounded anyway.
     sampled = sample_context_words(
         context_text, count=EXERCISE_WORD_COUNT)
     if sampled:
