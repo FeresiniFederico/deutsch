@@ -478,3 +478,44 @@ class TestCorrectionFormat(unittest.TestCase):
             self.assertIn(field, reply)
         self.assertIn("niente HTML", reply)
         self.assertIn("Chiudi SEMPRE con un aggancio", reply)
+
+
+class TestEdgeTtsVoice(unittest.TestCase):
+    """Neural voice primary, gTTS fallback (2026-12-23)."""
+
+    def test_edge_success_skips_gtts(self):
+        from unittest.mock import patch as mpatch
+        import services.tts as tts
+        with mpatch.object(
+            tts, "_create_edge_buffer",
+            return_value=__import__("io").BytesIO(b"mp3"),
+        ) as edge, mpatch.object(tts, "gTTS") as gtts:
+            buf = tts.create_audio_buffer("Hallo!", voice="m")
+        self.assertEqual(buf.read(), b"mp3")
+        edge.assert_called_once()
+        gtts.assert_not_called()
+
+    def test_edge_failure_falls_back_to_gtts(self):
+        from unittest.mock import patch as mpatch, MagicMock
+        import services.tts as tts
+        fake = MagicMock()
+        fake.write_to_fp.side_effect = (
+            lambda fp: fp.write(b"gtts-mp3"))
+        with mpatch.object(
+            tts, "_create_edge_buffer",
+            side_effect=RuntimeError("endpoint down"),
+        ), mpatch.object(tts, "gTTS", return_value=fake):
+            buf = tts.create_audio_buffer("Hallo!")
+        self.assertEqual(buf.read(), b"gtts-mp3")
+
+    def test_voice_mapping(self):
+        import services.tts as tts
+        self.assertEqual(
+            tts._EDGE_VOICES["de"]["f"], "de-DE-KatjaNeural")
+        self.assertEqual(
+            tts._EDGE_VOICES["de"]["m"], "de-DE-ConradNeural")
+
+    def test_start_prompt_asks_person_voice(self):
+        from prompts import Prompts
+        start = Prompts.conversation_start("ctx", "al caffè", level="A2")
+        self.assertIn('"person_voice"', start)
