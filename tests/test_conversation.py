@@ -431,3 +431,50 @@ class TestConversationDevelopment(unittest.TestCase):
         # Hidden: never in the visible intro message.
         intro = bot.send_message.call_args[0][1]
         self.assertNotIn("ordinare, chiedere", intro)
+
+
+class TestCorrectionFormat(unittest.TestCase):
+    """Three-part correction, rendered in code (2026-12-23).
+
+    Gemini emitted <br> in correction_it; Telegram HTML has
+    no <br>, the HTML send failed, and the plain fallback
+    showed raw tags. Now Gemini returns plain-text fields
+    and the bot renders Correzione / Spiegazione / Risposta
+    migliore deterministically. open_thread + warning stay.
+    """
+
+    def test_render_three_parts_escaped(self):
+        from handlers.conversation import _render_correction
+        out = _render_correction({
+            "correction_de": "Ich fühle mich seit fünf Tagen schlecht.",
+            "explanation_it": "- Serve il riflessivo <mich> & il dativo.",
+            "best_reply_de": "Guten Tag, ich fühle mich seit fünf "
+                             "Tagen schrecklich. Können Sie mir "
+                             "helfen?",
+            "best_reply_it": "Buongiorno, mi sento malissimo da "
+                             "cinque giorni. Può aiutarmi?",
+        })
+        self.assertIn("<b>Correzione:</b>", out)
+        self.assertIn("<b>Spiegazione:</b>", out)
+        self.assertIn("<b>Risposta migliore:</b>", out)
+        self.assertIn("&lt;mich&gt; &amp;", out)
+        self.assertNotIn("<br", out)
+
+    def test_legacy_br_normalised(self):
+        from handlers.conversation import _render_correction
+        out = _render_correction({
+            "correction_it": "<b>Correzione:</b> x<br><br>Note:<br>- y"})
+        self.assertNotIn("<br", out)
+        self.assertIn("x\n\nNote:\n- y", out)
+
+    def test_prompt_fields_and_preserved_contract(self):
+        from prompts import Prompts
+        reply = Prompts.conversation_reply(
+            "ctx", "[]", "Ich fühle schlecht.", level="A2")
+        for field in ('"correction_de"', '"explanation_it"',
+                      '"best_reply_de"', '"best_reply_it"',
+                      '"next_sentence_de"', '"open_thread"',
+                      '"warning"'):
+            self.assertIn(field, reply)
+        self.assertIn("niente HTML", reply)
+        self.assertIn("Chiudi SEMPRE con un aggancio", reply)

@@ -256,6 +256,50 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         )
 
 
+
+def _normalise_correction_html(text: str) -> str:
+    """Make model HTML safe for Telegram.
+
+    Telegram HTML has no <br>: a reply containing it fails to
+    parse and the plain-text fallback showed the raw tags to
+    the student (Federico, 2026-12-23). Convert <br> variants
+    to newlines so the HTML send succeeds.
+    """
+    return re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+
+
+def _render_correction(data: dict) -> str:
+    """Render the three-part correction deterministically.
+
+    Gemini supplies plain-text fields only; layout and HTML
+    live here so model-invented markup cannot break display:
+    1. corrected sentence, 2. error explanation,
+    3. best possible reply. Falls back to the legacy
+    correction_it field when the new fields are missing.
+    """
+    correction_de = str(data.get("correction_de") or "").strip()
+    explanation_it = str(data.get("explanation_it") or "").strip()
+    best_reply_de = str(data.get("best_reply_de") or "").strip()
+    best_reply_it = str(data.get("best_reply_it") or "").strip()
+    if not (correction_de or explanation_it or best_reply_de):
+        legacy = str(data.get("correction_it") or "").strip()
+        return _normalise_correction_html(legacy)
+    parts = []
+    if correction_de:
+        parts.append(
+            f"<b>Correzione:</b>\n<i>{html.escape(correction_de)}</i>")
+    if explanation_it:
+        parts.append(
+            f"<b>Spiegazione:</b>\n{html.escape(explanation_it)}")
+    if best_reply_de:
+        block = (
+            "<b>Risposta migliore:</b>\n"
+            f"<i>{html.escape(best_reply_de)}</i>")
+        if best_reply_it:
+            block += f"\n({html.escape(best_reply_it)})"
+        parts.append(block)
+    return "\n\n".join(parts)
+
 def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, gemini: GeminiService) -> None:
     """One conversation turn: teacher correction, then next audio sentence."""
     try:
@@ -293,7 +337,7 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
             storage, chat_id, "conversation",
             json.dumps(history, ensure_ascii=False), text,
             data.get("warning"))
-        correction = str(data.get("correction_it") or "").strip()
+        correction = _render_correction(data)
         next_de = str(data.get("next_sentence_de") or "").strip()
         next_it = str(data.get("next_sentence_it") or "").strip()
         open_thread = str(data.get("open_thread") or "").strip()
@@ -306,8 +350,10 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
                 )
             except Exception as e:
                 logger.warning("Correction HTML send failed (%s); plain fallback.", e)
+                plain = html.unescape(
+                    re.sub(r"<[^>]+>", "", correction))
                 bot.send_message(
-                    chat_id, correction,
+                    chat_id, plain,
                     reply_markup=conversation_keyboard(),
                 )
         if next_de:
