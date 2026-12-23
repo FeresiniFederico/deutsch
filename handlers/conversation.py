@@ -109,7 +109,7 @@ def format_hidden_sentence(german: str, italian: str) -> str:
     )
 
 
-def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
+def send_sentence_audio(bot, chat_id, german: str, italian: str, voice: str | None = None) -> None:
     """Sends the German sentence as audio with hidden written version.
 
     Reuses the existing gTTS mechanism (services.tts), then
@@ -125,7 +125,8 @@ def send_sentence_audio(bot, chat_id, german: str, italian: str) -> None:
     send_chat_action(bot, chat_id, "upload_voice")
     try:
         audio_buf = create_audio_buffer(
-            german, lang="de", filename="conversazione.mp3"
+            german, lang="de", filename="conversazione.mp3",
+            voice=voice,
         )
         voice_buf = transcode_mp3_to_ogg_opus(audio_buf)
         if voice_buf is not None:
@@ -202,6 +203,9 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
         # conversation was hard to develop after a couple of
         # messages): goal + open thread ride in history and
         # are fed back every turn; never shown to the student.
+        person_voice = str(data.get("person_voice") or "").strip().lower()
+        if person_voice not in ("f", "m"):
+            person_voice = None
         goal = str(data.get("conversation_goal") or "").strip()
         open_thread = str(data.get("open_thread") or "").strip()
 
@@ -219,11 +223,14 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
             parse_mode="HTML",
             reply_markup=conversation_keyboard(),
         )
-        send_sentence_audio(bot, chat_id, first_de, first_it)
+        send_sentence_audio(
+            bot, chat_id, first_de, first_it, voice=person_voice)
 
         scenario_entry = {"role": "scenario", "text": scenario_text}
         if goal:
             scenario_entry["conversation_goal"] = goal
+        if person_voice:
+            scenario_entry["person_voice"] = person_voice
         assistant_entry = {
             "role": "assistant", "text": first_de, "text_it": first_it}
         if open_thread:
@@ -357,7 +364,14 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
                     reply_markup=conversation_keyboard(),
                 )
         if next_de:
-            send_sentence_audio(bot, chat_id, next_de, next_it)
+            person_voice = next(
+                (e.get("person_voice") for e in history
+                 if isinstance(e, dict)
+                 and e.get("role") == "scenario"),
+                None)
+            send_sentence_audio(
+                bot, chat_id, next_de, next_it,
+                voice=person_voice)
 
         assistant_entry = {
             "role": "assistant", "text": next_de, "text_it": next_it}

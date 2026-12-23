@@ -492,6 +492,7 @@ Rispondi SOLO con un oggetto JSON valido, senza markdown e senza testo fuori dal
   "scenario_intro_it": "Introduzione in italiano (2-4 frasi): descrivi la situazione e presenta la persona finta con nome e ruolo. Dai del tu allo studente.",
   "person_name": "Nome della persona finta",
   "person_role_it": "Ruolo della persona in italiano (es. la barista del caffè)",
+  "person_voice": "f se la persona è donna, m se è uomo: serve solo a scegliere la voce audio, lo studente non lo vedrà",
   "first_sentence_de": "La prima frase che la persona dice allo studente, in tedesco semplice e breve (una sola frase, livello {lvl}), coerente con lo scenario. Deve finire con una domanda aperta o con una scelta tra due opzioni, così lo studente sa sempre come rispondere e la conversazione può svilupparsi.",
   "first_sentence_it": "Traduzione italiana fedele di first_sentence_de",
   "conversation_goal": "Obiettivo concreto della conversazione in una frase (in italiano), con le tappe principali: serve solo a te per guidare gli scambi successivi, lo studente non lo vedrà",
