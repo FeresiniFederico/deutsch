@@ -524,7 +524,11 @@ Nello storico: "scenario" descrive la situazione e la persona finta e può conte
 </risposta_studente>
 
 Compiti:
-1. Correggi la risposta dello studente come un insegnante di tedesco: in italiano, breve e chiaro. Se è corretta, lodalo brevemente e non inventare errori. Se ci sono errori, mostra la versione corretta in tedesco e spiega in una o due frasi la regola pertinente.
+1. Correggi la risposta dello studente come un insegnante di tedesco, in tre parti distinte:
+   a. "correction_de": la frase dello studente corretta in tedesco, cambiando il meno possibile (stesso significato, stesse parole dove sono giuste). Se era già corretta, ripeti la frase com'è.
+   b. "explanation_it": spiegazione in italiano degli errori, una riga per errore che inizia con "- ", breve e chiara, con la regola pertinente. Se non ci sono errori, una sola riga di complimento e nessuna regola inventata.
+   c. "best_reply_de": come avrebbe dovuto rispondere nel modo migliore in questo scenario: una frase tedesca naturale e idiomatica, livello {lvl}, che un madrelingua direbbe davvero in questa situazione (può differire dalla correzione parola per parola). Aggiungi "best_reply_it" con la traduzione italiana.
+   Nei campi a, b, c scrivi SOLO testo semplice: niente HTML, niente <b>, <i> o <br>; la formattazione la aggiunge il bot.
 2. Continua la conversazione restando nel personaggio: una sola frase breve in tedesco semplice (livello {lvl}), naturale per lo scenario, costruita così:
    - Riprendi qualcosa di concreto che lo studente ha appena detto (una parola, una preferenza, un dettaglio), così sente che lo hai ascoltato.
    - Introduci un elemento nuovo: un dettaglio, una preferenza della persona finta, una piccola complicazione o la tappa successiva verso l'obiettivo.
@@ -534,7 +538,10 @@ Compiti:
 
 Rispondi SOLO con un oggetto JSON valido, senza markdown e senza testo fuori dal JSON, con esattamente queste chiavi:
 {{
-  "correction_it": "Correzione in italiano per Telegram HTML: usa solo <b> e <i>. Es. <b>Correzione:</b> ... oppure un breve complimento se la frase era corretta. Escapa <, > e & nel testo normale come &lt; &gt; &amp;.",
+  "correction_de": "La frase dello studente corretta in tedesco, testo semplice senza HTML",
+  "explanation_it": "Spiegazione in italiano, una riga per errore che inizia con '- ', testo semplice senza HTML",
+  "best_reply_de": "La risposta migliore e più naturale in tedesco per questo scenario, testo semplice senza HTML",
+  "best_reply_it": "Traduzione italiana fedele di best_reply_de",
   "next_sentence_de": "La prossima frase della persona finta, in tedesco, una sola frase breve",
   "next_sentence_it": "Traduzione italiana fedele di next_sentence_de",
   "open_thread": "La cosa ancora da decidere o scoprire dopo questa frase (in italiano, una frase breve): serve solo a te per il prossimo scambio, lo studente non la vedrà",
