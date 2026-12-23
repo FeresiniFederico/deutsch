@@ -519,3 +519,41 @@ class TestEdgeTtsVoice(unittest.TestCase):
         from prompts import Prompts
         start = Prompts.conversation_start("ctx", "al caffè", level="A2")
         self.assertIn('"person_voice"', start)
+
+
+class TestBestReplyAndScenarioVariety(unittest.TestCase):
+    """Best reply = student's best answer; varied scenarios.
+
+    Federico, 2026-12-23: the LLM returned the best reply TO
+    his message instead of the best reply he could have
+    given; and service-only scenarios got boring.
+    """
+
+    def test_best_reply_is_students_own_answer(self):
+        from prompts import Prompts
+        reply = Prompts.conversation_reply(
+            "ctx", "[]", "Ich fühle schlecht.", level="A2")
+        self.assertIn(
+            "migliore risposta che LO STUDENTE avrebbe potuto dare",
+            reply)
+        self.assertIn("NON è una risposta alla frase dello studente",
+                      reply)
+        self.assertIn('"best_reply_de"', reply)
+        self.assertIn('"open_thread"', reply)
+        self.assertIn('"warning"', reply)
+
+    def test_scenario_hints_include_discussions(self):
+        from handlers.conversation import SCENARIO_HINTS
+        self.assertGreaterEqual(len(SCENARIO_HINTS), 30)
+        joined = " ".join(SCENARIO_HINTS).lower()
+        for topic in ("film", "hobby", "viaggi", "musica",
+                      "sport", "infanzia", "tecnologia"):
+            self.assertIn(topic, joined)
+
+    def test_start_prompt_covers_discussion_goal(self):
+        from prompts import Prompts
+        start = Prompts.conversation_start(
+            "ctx", "Due amici parlano di film.", level="A2")
+        self.assertIn("discussione aperta", start)
+        self.assertIn('"conversation_goal"', start)
+        self.assertIn('"person_voice"', start)
