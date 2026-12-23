@@ -52,7 +52,12 @@ from services.telegram_ux import (
 logger = logging.getLogger(__name__)
 
 # Real-life situations Gemini can build a scenario around.
+# Scenario seeds, picked at random at conversation start.
+# Federico, 2026-12-23: only service scenarios (bar, clinic)
+# get boring over time, so about half are open discussions
+# about a random topic with a curious peer instead.
 SCENARIO_HINTS = (
+    # Everyday situations with a concrete goal.
     "Un caffè a Zurigo: la barista accoglie il cliente al bancone.",
     "La stazione centrale: un'impiegata aiuta un viaggiatore a comprare un biglietto.",
     "Un supermercato: un commesso aiuta un cliente che cerca un prodotto.",
@@ -63,6 +68,31 @@ SCENARIO_HINTS = (
     "Per strada: un passante dà indicazioni per arrivare alla stazione.",
     "Un negozio di abbigliamento: una commessa aiuta a scegliere una giacca.",
     "Al ristorante: il cameriere prende l'ordinazione del cliente.",
+    "In farmacia: la farmacista chiede cosa serve e consiglia un rimedio.",
+    "Dal parrucchiere: il parrucchiere chiede come tagliare i capelli.",
+    "In biblioteca: la bibliotecaria aiuta a trovare un libro e spiega il prestito.",
+    "Un'officina: il meccanico spiega il problema della bicicletta e il costo.",
+    "Al mercato: un venditore presenta frutta e verdura di stagione.",
+    "In palestra: un istruttore chiede gli obiettivi e propone un allenamento.",
+    # Open discussions about a random topic.
+    "Due amici al parco parlano del tempo e delle stagioni preferite.",
+    "Un vicino di casa curioso chiede dei viaggi fatti e di quelli sognati.",
+    "Una collega racconta il suo hobby e chiede dei tuoi interessi.",
+    "Due conoscenti al treno discutono di film e serie TV recenti.",
+    "Un amico appassionato di cucina parla di piatti italiani e tedeschi.",
+    "Una studentessa in biblioteca parla di lingue e di come si imparano.",
+    "Due amici parlano di sport: praticarlo, guardarlo, squadre preferite.",
+    "Un collega più anziano racconta com'era la vita prima degli smartphone.",
+    "Una vicina parla della vita in città contro la vita in campagna.",
+    "Due amici discutono di musica: concerti, strumenti, canzoni preferite.",
+    "Un conoscente al caffè parla del suo lavoro e chiede del tuo.",
+    "Una amica racconta la sua infanzia e chiede della tua.",
+    "Due amici pianificano un fine settimana in montagna o al lago.",
+    "Un vicino parla di animali domestici e chiede se ne hai.",
+    "Una collega discute di tecnologia e intelligenza artificiale nella vita quotidiana.",
+    "Due amici parlano di sogni e progetti per i prossimi anni.",
+    "Un conoscente in libreria chiede che libri leggi e consiglia i suoi.",
+    "Una amica parla di feste e tradizioni in Italia e in Svizzera.",
 )
 
 _FALLBACK_INTRO = (
