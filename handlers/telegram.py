@@ -20,7 +20,6 @@ from services.storage import (
 )
 from handlers.conversation import (
     handle_conversation_hint,
-    handle_conversation_slow,
     parse_gemini_json,
     handle_conversation_reply,
     start_conversation,
@@ -1267,9 +1266,6 @@ def register_handlers(bot: TeleBot, storage: StorageService, gemini: GeminiServi
             label_command = canonical_input(text, in_conversation=True)
             if label_command == "hint":
                 handle_conversation_hint(bot, chat_id, storage)
-                return
-            if label_command == "slow":
-                handle_conversation_slow(bot, chat_id, storage)
                 return
             if label_command == "stop" or command in ("stop", "/stop"):
                 stop_conversation(bot, chat_id, storage)
