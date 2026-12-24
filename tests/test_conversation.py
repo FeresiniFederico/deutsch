@@ -557,3 +557,28 @@ class TestBestReplyAndScenarioVariety(unittest.TestCase):
         self.assertIn("discussione aperta", start)
         self.assertIn('"conversation_goal"', start)
         self.assertIn('"person_voice"', start)
+
+
+class TestLevelSpeechRate(unittest.TestCase):
+    """Audio speed by level: slower below B1, native at B1+."""
+
+    def test_rate_by_level(self):
+        from handlers.conversation import rate_percent_for_level
+        self.assertEqual(rate_percent_for_level("A1"), -40)
+        self.assertEqual(rate_percent_for_level("A2"), -25)
+        self.assertEqual(rate_percent_for_level("B1"), 0)
+        self.assertEqual(rate_percent_for_level("B2"), 0)
+        self.assertEqual(rate_percent_for_level("C1"), 0)
+        self.assertEqual(rate_percent_for_level(None), -40)
+
+    def test_no_slow_replay_button(self):
+        from services.telegram_ux import canonical_input
+        self.assertIsNone(
+            canonical_input("🐢 Più lento", in_conversation=True))
+
+    def test_tts_rate_wiring(self):
+        import inspect
+        from services import tts
+        src = inspect.getsource(tts)
+        self.assertIn("rate_percent", src)
+        self.assertIn("slow=rate_percent <= -20", src)
