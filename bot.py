@@ -461,9 +461,17 @@ def send_daily_content(
                     "(exercise still sent): %s", chat_id, e,
                 )
 
-    send_long_message(
-        bot=bot, chat_id=chat_id,
-        text=f"🌅 {content.exercise_text}",
+    # One message only (Federico, 2026-12-24): exercise,
+    # short German sign-off below it, and the keyboard
+    # attached here instead of a separate prompt message.
+    # In another mode the inline Comincia traduzione button
+    # rides on the exercise; otherwise traduzione keyboard.
+    bot.send_message(
+        chat_id,
+        f"🌅 {content.exercise_text}\n\n✍️ Gute Übersetzung!",
+        reply_markup=(
+            comincia_traduzione_markup() if in_other_mode
+            else traduzione_keyboard()),
     )
 
     # --- exercise delivered; everything below is best-effort ---
@@ -512,33 +520,10 @@ def send_daily_content(
             chat_id, e,
         )
 
-    # Pinned card refreshed BEFORE the keyboard prompt, so
-    # the traduzione keyboard is the last markup sent and
-    # stays visible below the input. Best-effort throughout:
+    # Pinned card refresh; reply keyboard attached to the
+    # exercise message persists across it. Best-effort:
     # the exercise is already delivered.
     update_progress_card(bot, storage_service, chat_id)
-    try:
-        if in_other_mode:
-            # Inline markup only: the other mode's reply
-            # keyboard below the input stays as it is.
-            bot.send_message(
-                chat_id,
-                "🌅 Ecco l'esercizio di oggi. Quando vuoi, "
-                "tocca Comincia traduzione per iniziare.",
-                reply_markup=comincia_traduzione_markup(),
-            )
-        else:
-            bot.send_message(
-                chat_id,
-                "✍️ Rispondi con la tua soluzione e te la correggo. "
-                "Nuovo esercizio lo scarta; Traduco dopo esce.",
-                reply_markup=traduzione_keyboard(),
-            )
-    except Exception as e:
-        logger.warning(
-            "Traduzione keyboard send failed for chat %s: %s",
-            chat_id, e,
-        )
 
 
 def _notify_empty_context(chat_id) -> None:

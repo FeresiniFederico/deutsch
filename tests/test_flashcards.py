@@ -103,24 +103,28 @@ class TestParsing(unittest.TestCase):
 
 
 class TestRendering(unittest.TestCase):
-    def test_hidden_then_revealed(self):
-        hidden = fc.format_card(CARDS, 0, revealed=False)
-        self.assertIn("Flashcard 1/3", hidden)
-        self.assertIn("Mangiare", hidden)
-        self.assertNotIn("essen", hidden)
-        shown = fc.format_card(CARDS, 0, revealed=True)
-        self.assertIn("essen - aß - gegessen", shown)
-        self.assertIn("Ich esse einen Apfel.", shown)
+    def test_solution_inside_spoiler(self):
+        # Federico, 2026-12-24: solution in the message
+        # behind a spoiler, tap reveals client-side, no
+        # Mostra soluzione button / backend call.
+        text = fc.format_card(CARDS, 0, revealed=False)
+        self.assertIn("Flashcard 1/3", text)
+        self.assertIn("Mangiare", text)
+        self.assertIn("<tg-spoiler>", text)
+        self.assertIn("essen - aß - gegessen", text)
+        self.assertIn("Ich esse einen Apfel.", text)
+        self.assertLess(text.index("Mangiare"),
+                        text.index("<tg-spoiler>"))
 
     def test_buttons_encode_session_index_revealed(self):
         rows = fc.card_buttons("abc123", 0, 3, revealed=False)
         flat = [data for row in rows for _text, data in row]
-        self.assertIn("fc:abc123:0:0:v", flat)
+        self.assertNotIn("fc:abc123:0:0:v", flat)
         self.assertIn("fc:abc123:0:0:n", flat)
         self.assertNotIn("fc:abc123:0:0:p", flat)
         rows = fc.card_buttons("abc123", 2, 3, revealed=True)
         flat = [data for row in rows for _text, data in row]
-        self.assertIn("fc:abc123:2:1:v", flat)
+        self.assertNotIn("fc:abc123:2:1:v", flat)
         self.assertIn("fc:abc123:2:1:p", flat)
         self.assertNotIn("fc:abc123:2:1:n", flat)
 
@@ -141,18 +145,21 @@ class TestCallbacks(unittest.TestCase):
     def _edited_text(self):
         return self.bot.edit_message_text.call_args[0][0]
 
-    def test_show_then_hide_again(self):
+    def test_legacy_show_button_still_renders_spoiler(self):
+        # Old messages may still carry the v button; tapping
+        # it re-renders the card with the spoiler solution.
         self.assertTrue(self._tap(0, False, "v"))
+        self.assertIn("<tg-spoiler>", self._edited_text())
         self.assertIn("essen", self._edited_text())
-        self.bot.edit_message_text.reset_mock()
-        self.assertTrue(self._tap(0, True, "v"))
-        self.assertNotIn("essen", self._edited_text())
 
     def test_navigation_hides_solution_and_clamps(self):
         self._tap(0, True, "n")
         text = self._edited_text()
         self.assertIn("Flashcard 2/3", text)
-        self.assertNotIn("das Haus", text)
+        # Solution present but spoiler-hidden on the new card.
+        self.assertIn("<tg-spoiler>", text)
+        self.assertLess(text.index("La casa"),
+                        text.index("<tg-spoiler>"))
         self.bot.edit_message_text.reset_mock()
         self._tap(0, False, "p")
         self.assertIn("Flashcard 1/3", self._edited_text())
@@ -164,7 +171,7 @@ class TestCallbacks(unittest.TestCase):
         self._tap(2, True, "r")
         text = self._edited_text()
         self.assertIn("Flashcard 1/3", text)
-        self.assertNotIn("essen", text)
+        self.assertIn("<tg-spoiler>", text)
 
     def test_session_isolation_other_chat(self):
         self._tap(0, False, "v", chat_id=999)
@@ -196,7 +203,7 @@ class TestStart(unittest.TestCase):
         fc.start_flashcards(bot, 123, storage)
         text = bot.send_message.call_args[0][1]
         self.assertIn("Flashcard 1/", text)
-        self.assertNotIn("tg-spoiler", text)
+        self.assertIn("tg-spoiler", text)
         markup = bot.send_message.call_args[1]["reply_markup"]
         self.assertIsNotNone(markup)
 
