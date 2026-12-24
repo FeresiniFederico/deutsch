@@ -143,7 +143,10 @@ class TestCallbacks(unittest.TestCase):
         )
 
     def _edited_text(self):
-        return self.bot.edit_message_text.call_args[0][0]
+        # Navigation sends a FRESH card message (editing
+        # would keep the spoiler revealed) and deletes the
+        # old one; the newest sent text is the current card.
+        return self.bot.send_message.call_args[0][1]
 
     def test_legacy_show_button_still_renders_spoiler(self):
         # Old messages may still carry the v button; tapping
@@ -160,10 +163,12 @@ class TestCallbacks(unittest.TestCase):
         self.assertIn("<tg-spoiler>", text)
         self.assertLess(text.index("La casa"),
                         text.index("<tg-spoiler>"))
-        self.bot.edit_message_text.reset_mock()
+        # Old card message deleted, fresh one sent.
+        self.bot.delete_message.assert_called()
+        self.bot.send_message.reset_mock()
         self._tap(0, False, "p")
         self.assertIn("Flashcard 1/3", self._edited_text())
-        self.bot.edit_message_text.reset_mock()
+        self.bot.send_message.reset_mock()
         self._tap(99, False, "n")
         self.assertIn("Flashcard 3/3", self._edited_text())
 
@@ -175,14 +180,14 @@ class TestCallbacks(unittest.TestCase):
 
     def test_session_isolation_other_chat(self):
         self._tap(0, False, "v", chat_id=999)
-        self.bot.edit_message_text.assert_not_called()
+        self.bot.send_message.assert_not_called()
         kwargs = self.bot.answer_callback_query.call_args[1]
         self.assertTrue(kwargs.get("show_alert"))
 
     def test_stale_and_malformed_callbacks(self):
         fc._sessions.clear()
         self.assertTrue(self._tap(0, False, "v"))
-        self.bot.edit_message_text.assert_not_called()
+        self.bot.send_message.assert_not_called()
         for data in ("fc:only", "fc:sid:x:0:v", "fc:sid:0:0:z",
                      "dq:a:0:0:0"):
             bot = MagicMock()
@@ -242,7 +247,7 @@ class TestStart(unittest.TestCase):
         data = fc._data(sid, 1, False, "v")
         fc.handle_flashcard_callback(bot, _call(data), storage)
         self.assertIn(
-            "das Haus", bot.edit_message_text.call_args[0][0]
+            "das Haus", bot.send_message.call_args[0][1]
         )
 
 
