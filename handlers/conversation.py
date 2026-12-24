@@ -139,7 +139,7 @@ def format_hidden_sentence(german: str, italian: str) -> str:
     )
 
 
-def send_sentence_audio(bot, chat_id, german: str, italian: str, voice: str | None = None) -> None:
+def send_sentence_audio(bot, chat_id, german: str, italian: str, voice: str | None = None, slow: bool = False) -> None:
     """Sends the German sentence as audio with hidden written version.
 
     Reuses the existing gTTS mechanism (services.tts), then
@@ -156,7 +156,7 @@ def send_sentence_audio(bot, chat_id, german: str, italian: str, voice: str | No
     try:
         audio_buf = create_audio_buffer(
             german, lang="de", filename="conversazione.mp3",
-            voice=voice,
+            voice=voice, slow=slow,
         )
         voice_buf = transcode_mp3_to_ogg_opus(audio_buf)
         if voice_buf is not None:
@@ -449,6 +449,38 @@ def handle_conversation_hint(bot, chat_id, storage: StorageService) -> None:
     bot.send_message(
         chat_id,
         "💡 Nessuna frase da rivelare: ascolta l'audio e prova a rispondere!",
+        reply_markup=conversation_keyboard(),
+    )
+
+
+def handle_conversation_slow(bot, chat_id, storage: StorageService) -> None:
+    """Replays the last assistant sentence much slower (no AI call).
+
+    The Più lento button (Federico, 2026-12-24): normal speed
+    is sometimes too quick for his level. Deterministic replay
+    from stored history, same person voice, edge rate -35%
+    (gTTS slow fallback). History is not changed: the student
+    still answers the same sentence.
+    """
+    try:
+        history = storage.get_conversation_history(chat_id)
+    except Exception as e:
+        logger.warning("Could not read history for slow %s: %s", chat_id, e)
+        history = []
+    person_voice = next(
+        (e.get("person_voice") for e in (history or [])
+         if isinstance(e, dict) and e.get("role") == "scenario"),
+        None)
+    for entry in reversed(history or []):
+        if entry.get("role") == "assistant" and entry.get("text"):
+            send_sentence_audio(
+                bot, chat_id, str(entry["text"]),
+                str(entry.get("text_it") or ""),
+                voice=person_voice, slow=True)
+            return
+    bot.send_message(
+        chat_id,
+        "🐢 Nessuna frase da rallentare: ascolta l'audio e prova a rispondere!",
         reply_markup=conversation_keyboard(),
     )
 

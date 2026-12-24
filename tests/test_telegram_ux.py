@@ -145,7 +145,7 @@ class TestKeyboards(unittest.TestCase):
                 patch.object(ux, "ReplyKeyboardMarkup", FakeMarkup):
             cases = [
                 (ux.conversation_keyboard(),
-                 ["⏹ Chiudi conversazione", "💡 Aiuto"]),
+                 ["⏹ Chiudi conversazione", "💡 Aiuto", "🐢 Più lento"]),
                 (ux.traduzione_keyboard(), ["Nuovo esercizio", "Traduco dopo"]),
                 (ux.lezioni_keyboard(), ["Chiudi lezioni"]),
                 (ux.umlaut_keyboard(), ["ä", "ö", "ü", "ß",
@@ -177,7 +177,7 @@ class TestKeyboards(unittest.TestCase):
             self.assertEqual(
                 _keyboard_labels(
                     ux.keyboard_for_status("CONVERSATION")),
-                ["⏹ Chiudi conversazione", "💡 Aiuto"])
+                ["⏹ Chiudi conversazione", "💡 Aiuto", "🐢 Più lento"])
 
 
     def test_comincia_traduzione_markup_callback(self):

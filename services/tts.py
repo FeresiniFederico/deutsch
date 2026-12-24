@@ -29,10 +29,13 @@ _EDGE_VOICES = {
 }
 
 
-async def _edge_tts_bytes(text: str, voice: str) -> bytes:
+async def _edge_tts_bytes(text: str, voice: str,
+                          slow: bool = False) -> bytes:
     import edge_tts
-    # Slightly slower than native for learners.
-    communicate = edge_tts.Communicate(text, voice, rate="-10%")
+    # Slightly slower than native for learners; much slower
+    # on request (Più lento replay, Federico 2026-12-24).
+    rate = "-35%" if slow else "-10%"
+    communicate = edge_tts.Communicate(text, voice, rate=rate)
     chunks = []
     async for chunk in communicate.stream():
         if chunk.get("type") == "audio" and chunk.get("data"):
@@ -40,13 +43,13 @@ async def _edge_tts_bytes(text: str, voice: str) -> bytes:
     return b"".join(chunks)
 
 
-def _create_edge_buffer(text, lang, voice, filename):
+def _create_edge_buffer(text, lang, voice, filename, slow=False):
     voices = _EDGE_VOICES.get(lang)
     if not voices:
         return None
     edge_voice = voices.get(voice) or voices["f"]
     data = asyncio.run(asyncio.wait_for(
-        _edge_tts_bytes(text, edge_voice), timeout=20))
+        _edge_tts_bytes(text, edge_voice, slow=slow), timeout=20))
     if not data:
         raise RuntimeError("edge-tts returned no audio")
     buffer = io.BytesIO(data)
@@ -54,24 +57,26 @@ def _create_edge_buffer(text, lang, voice, filename):
     return buffer
 
 
-def create_audio_buffer(text: str, lang: str = "de", filename: str = "audio.mp3", voice: str | None = None) -> io.BytesIO:
+def create_audio_buffer(text: str, lang: str = "de", filename: str = "audio.mp3", voice: str | None = None, slow: bool = False) -> io.BytesIO:
     """Converts text into an in-memory MP3 BytesIO buffer.
 
     Edge neural voice first (German), gTTS fallback on any
     failure; ``voice`` is an "f"/"m" hint, ignored otherwise.
+    ``slow`` replays much slower for learners who found the
+    normal speed too quick.
     """
     if not text.strip():
         raise ValueError("Cannot generate audio from empty text.")
 
     logger.info("Generating audio for text (length %d) with lang='%s'", len(text), lang)
     try:
-        buffer = _create_edge_buffer(text, lang, voice, filename)
+        buffer = _create_edge_buffer(text, lang, voice, filename, slow=slow)
         if buffer is not None:
             return buffer
     except Exception as e:
         logger.warning(
             "edge-tts failed (%s); falling back to gTTS", e)
-    tts = gTTS(text=text, lang=lang, slow=False)
+    tts = gTTS(text=text, lang=lang, slow=slow)
     buffer = io.BytesIO()
     tts.write_to_fp(buffer)
     buffer.seek(0)

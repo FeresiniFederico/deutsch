@@ -557,3 +557,34 @@ class TestBestReplyAndScenarioVariety(unittest.TestCase):
         self.assertIn("discussione aperta", start)
         self.assertIn('"conversation_goal"', start)
         self.assertIn('"person_voice"', start)
+
+
+class TestSlowReplay(unittest.TestCase):
+    """Più lento button replays last sentence slower."""
+
+    def test_slow_button_label_maps(self):
+        from services.telegram_ux import canonical_input
+        self.assertEqual(
+            canonical_input("🐢 Più lento", in_conversation=True),
+            "slow")
+
+    def test_slow_replays_last_sentence_same_voice(self):
+        from unittest.mock import MagicMock, patch
+        import handlers.conversation as conv
+        bot, storage = MagicMock(), MagicMock()
+        storage.get_conversation_history.return_value = [
+            {"role": "scenario", "text": "x", "person_voice": "m"},
+            {"role": "assistant", "text": "Guten Morgen!",
+             "text_it": "Buongiorno!"},
+        ]
+        with patch.object(conv, "send_sentence_audio") as send:
+            conv.handle_conversation_slow(bot, 123, storage)
+        send.assert_called_once_with(
+            bot, 123, "Guten Morgen!", "Buongiorno!",
+            voice="m", slow=True)
+
+    def test_tts_slow_rate(self):
+        import inspect
+        from services import tts
+        self.assertIn('"-35%" if slow', inspect.getsource(tts))
+        self.assertIn("slow=slow", inspect.getsource(tts))

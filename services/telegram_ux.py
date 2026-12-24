@@ -203,6 +203,7 @@ _LEGACY_HOME_LABELS = {
 CONVERSATION_BUTTONS = (
     ("⏹ Chiudi conversazione", "stop"),
     ("💡 Aiuto", "hint"),
+    ("🐢 Più lento", "slow"),
 )
 # Traduzione mode: discard for a new exercise, or exit to idle.
 TRADUZIONE_BUTTONS = (
@@ -272,10 +273,12 @@ def conversation_keyboard() -> ReplyKeyboardMarkup:
     """Fixed close button while a conversation is running.
 
     Persistent + resized and re-sent with every bot message in
-    conversation mode. Close full-width; Aiuto below it.
+    conversation mode. Close full-width; Aiuto / Più lento
+    below it.
     """
     return _reply_keyboard(
-        [[CONVERSATION_BUTTONS[0][0]], [CONVERSATION_BUTTONS[1][0]]],
+        [[CONVERSATION_BUTTONS[0][0]],
+         [CONVERSATION_BUTTONS[1][0], CONVERSATION_BUTTONS[2][0]]],
         "Rispondi in tedesco…",
     )
 
