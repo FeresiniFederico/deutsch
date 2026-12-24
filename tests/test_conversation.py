@@ -559,32 +559,26 @@ class TestBestReplyAndScenarioVariety(unittest.TestCase):
         self.assertIn('"person_voice"', start)
 
 
-class TestSlowReplay(unittest.TestCase):
-    """Più lento button replays last sentence slower."""
+class TestLevelSpeechRate(unittest.TestCase):
+    """Audio speed by level: slower below B1, native at B1+."""
 
-    def test_slow_button_label_maps(self):
+    def test_rate_by_level(self):
+        from handlers.conversation import rate_percent_for_level
+        self.assertEqual(rate_percent_for_level("A1"), -40)
+        self.assertEqual(rate_percent_for_level("A2"), -25)
+        self.assertEqual(rate_percent_for_level("B1"), 0)
+        self.assertEqual(rate_percent_for_level("B2"), 0)
+        self.assertEqual(rate_percent_for_level("C1"), 0)
+        self.assertEqual(rate_percent_for_level(None), -40)
+
+    def test_no_slow_replay_button(self):
         from services.telegram_ux import canonical_input
-        self.assertEqual(
-            canonical_input("🐢 Più lento", in_conversation=True),
-            "slow")
+        self.assertIsNone(
+            canonical_input("🐢 Più lento", in_conversation=True))
 
-    def test_slow_replays_last_sentence_same_voice(self):
-        from unittest.mock import MagicMock, patch
-        import handlers.conversation as conv
-        bot, storage = MagicMock(), MagicMock()
-        storage.get_conversation_history.return_value = [
-            {"role": "scenario", "text": "x", "person_voice": "m"},
-            {"role": "assistant", "text": "Guten Morgen!",
-             "text_it": "Buongiorno!"},
-        ]
-        with patch.object(conv, "send_sentence_audio") as send:
-            conv.handle_conversation_slow(bot, 123, storage)
-        send.assert_called_once_with(
-            bot, 123, "Guten Morgen!", "Buongiorno!",
-            voice="m", slow=True)
-
-    def test_tts_slow_rate(self):
+    def test_tts_rate_wiring(self):
         import inspect
         from services import tts
-        self.assertIn('"-35%" if slow', inspect.getsource(tts))
-        self.assertIn("slow=slow", inspect.getsource(tts))
+        src = inspect.getsource(tts)
+        self.assertIn("rate_percent", src)
+        self.assertIn("slow=rate_percent <= -20", src)

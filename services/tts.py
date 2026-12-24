@@ -30,12 +30,10 @@ _EDGE_VOICES = {
 
 
 async def _edge_tts_bytes(text: str, voice: str,
-                          slow: bool = False) -> bytes:
+                          rate_percent: int = -10) -> bytes:
     import edge_tts
-    # Slightly slower than native for learners; much slower
-    # on request (Più lento replay, Federico 2026-12-24).
-    rate = "-35%" if slow else "-10%"
-    communicate = edge_tts.Communicate(text, voice, rate=rate)
+    communicate = edge_tts.Communicate(
+        text, voice, rate=f"{rate_percent:+d}%")
     chunks = []
     async for chunk in communicate.stream():
         if chunk.get("type") == "audio" and chunk.get("data"):
@@ -43,13 +41,13 @@ async def _edge_tts_bytes(text: str, voice: str,
     return b"".join(chunks)
 
 
-def _create_edge_buffer(text, lang, voice, filename, slow=False):
+def _create_edge_buffer(text, lang, voice, filename, rate_percent=-10):
     voices = _EDGE_VOICES.get(lang)
     if not voices:
         return None
     edge_voice = voices.get(voice) or voices["f"]
     data = asyncio.run(asyncio.wait_for(
-        _edge_tts_bytes(text, edge_voice, slow=slow), timeout=20))
+        _edge_tts_bytes(text, edge_voice, rate_percent=rate_percent), timeout=20))
     if not data:
         raise RuntimeError("edge-tts returned no audio")
     buffer = io.BytesIO(data)
@@ -57,26 +55,27 @@ def _create_edge_buffer(text, lang, voice, filename, slow=False):
     return buffer
 
 
-def create_audio_buffer(text: str, lang: str = "de", filename: str = "audio.mp3", voice: str | None = None, slow: bool = False) -> io.BytesIO:
+def create_audio_buffer(text: str, lang: str = "de", filename: str = "audio.mp3", voice: str | None = None, rate_percent: int = -10) -> io.BytesIO:
     """Converts text into an in-memory MP3 BytesIO buffer.
 
     Edge neural voice first (German), gTTS fallback on any
     failure; ``voice`` is an "f"/"m" hint, ignored otherwise.
-    ``slow`` replays much slower for learners who found the
-    normal speed too quick.
+    ``rate_percent`` is the speech-rate adjustment (0 =
+    native pace); gTTS fallback only knows slow on/off, so
+    any rate at or below -20% maps to its slow mode.
     """
     if not text.strip():
         raise ValueError("Cannot generate audio from empty text.")
 
     logger.info("Generating audio for text (length %d) with lang='%s'", len(text), lang)
     try:
-        buffer = _create_edge_buffer(text, lang, voice, filename, slow=slow)
+        buffer = _create_edge_buffer(text, lang, voice, filename, rate_percent=rate_percent)
         if buffer is not None:
             return buffer
     except Exception as e:
         logger.warning(
             "edge-tts failed (%s); falling back to gTTS", e)
-    tts = gTTS(text=text, lang=lang, slow=slow)
+    tts = gTTS(text=text, lang=lang, slow=rate_percent <= -20)
     buffer = io.BytesIO()
     tts.write_to_fp(buffer)
     buffer.seek(0)

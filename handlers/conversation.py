@@ -139,7 +139,22 @@ def format_hidden_sentence(german: str, italian: str) -> str:
     )
 
 
-def send_sentence_audio(bot, chat_id, german: str, italian: str, voice: str | None = None, slow: bool = False) -> None:
+# Speech rate by learner level (Federico, 2026-12-24):
+# below B1 always slower, B1 and above native pace -- a B1
+# learner must understand normal speed. No replay button:
+# generating a second audio per tap was too expensive.
+_LEVEL_RATE_PERCENT = {"A1": -40, "A2": -25}
+
+
+def rate_percent_for_level(level: str | None) -> int:
+    lvl = str(level or "").strip().upper()
+    if lvl in _LEVEL_RATE_PERCENT:
+        return _LEVEL_RATE_PERCENT[lvl]
+    # Unknown level defaults to A1 elsewhere in the bot.
+    return _LEVEL_RATE_PERCENT["A1"] if not lvl else 0
+
+
+def send_sentence_audio(bot, chat_id, german: str, italian: str, voice: str | None = None, level: str | None = None) -> None:
     """Sends the German sentence as audio with hidden written version.
 
     Reuses the existing gTTS mechanism (services.tts), then
@@ -156,7 +171,8 @@ def send_sentence_audio(bot, chat_id, german: str, italian: str, voice: str | No
     try:
         audio_buf = create_audio_buffer(
             german, lang="de", filename="conversazione.mp3",
-            voice=voice, slow=slow,
+            voice=voice,
+            rate_percent=rate_percent_for_level(level),
         )
         voice_buf = transcode_mp3_to_ogg_opus(audio_buf)
         if voice_buf is not None:
@@ -254,7 +270,8 @@ def start_conversation(bot, chat_id, storage: StorageService, gemini: GeminiServ
             reply_markup=conversation_keyboard(),
         )
         send_sentence_audio(
-            bot, chat_id, first_de, first_it, voice=person_voice)
+            bot, chat_id, first_de, first_it, voice=person_voice,
+            level=_user_level(storage, chat_id))
 
         scenario_entry = {"role": "scenario", "text": scenario_text}
         if goal:
@@ -401,7 +418,8 @@ def handle_conversation_reply(bot, chat_id, text: str, storage: StorageService, 
                 None)
             send_sentence_audio(
                 bot, chat_id, next_de, next_it,
-                voice=person_voice)
+                voice=person_voice,
+                level=_user_level(storage, chat_id))
 
         assistant_entry = {
             "role": "assistant", "text": next_de, "text_it": next_it}
@@ -449,38 +467,6 @@ def handle_conversation_hint(bot, chat_id, storage: StorageService) -> None:
     bot.send_message(
         chat_id,
         "💡 Nessuna frase da rivelare: ascolta l'audio e prova a rispondere!",
-        reply_markup=conversation_keyboard(),
-    )
-
-
-def handle_conversation_slow(bot, chat_id, storage: StorageService) -> None:
-    """Replays the last assistant sentence much slower (no AI call).
-
-    The Più lento button (Federico, 2026-12-24): normal speed
-    is sometimes too quick for his level. Deterministic replay
-    from stored history, same person voice, edge rate -35%
-    (gTTS slow fallback). History is not changed: the student
-    still answers the same sentence.
-    """
-    try:
-        history = storage.get_conversation_history(chat_id)
-    except Exception as e:
-        logger.warning("Could not read history for slow %s: %s", chat_id, e)
-        history = []
-    person_voice = next(
-        (e.get("person_voice") for e in (history or [])
-         if isinstance(e, dict) and e.get("role") == "scenario"),
-        None)
-    for entry in reversed(history or []):
-        if entry.get("role") == "assistant" and entry.get("text"):
-            send_sentence_audio(
-                bot, chat_id, str(entry["text"]),
-                str(entry.get("text_it") or ""),
-                voice=person_voice, slow=True)
-            return
-    bot.send_message(
-        chat_id,
-        "🐢 Nessuna frase da rallentare: ascolta l'audio e prova a rispondere!",
         reply_markup=conversation_keyboard(),
     )
 
