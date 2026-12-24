@@ -9,11 +9,13 @@ replacement, done. No AI request, so a set is instant and
 free; the trade-off is no example sentence on the solution.
 
 One card at a time is edited in place: front (Italian)
-visible, solution (German) hidden until \U0001f441 Mostra soluzione;
-\U0001f648 Nascondi covers it again; navigation, progress ``x/N``,
-\U0001f501 Ricomincia and \U0001f195 Nuove flashcards. (Spoilers were
-rejected: Telegram reveals every spoiler in a message on the
-first tap and cannot re-hide them.)
+visible, solution (German) inside a Telegram spoiler in
+the same message, revealed by tapping it -- no backend
+call and no Mostra soluzione button (Federico,
+2026-12-24). One spoiler per card, so Telegram revealing
+every spoiler in a message is not an issue; it cannot be
+re-hidden until navigation edits the card. Navigation,
+progress ``x/N``, \U0001f501 Ricomincia and \U0001f195 Nuove flashcards.
 
 The card set is a session: stored in the DB
 (``flashcard_sessions``, migration 0013) when the backend
@@ -122,11 +124,7 @@ def card_buttons(
     session_id: str, index: int, total: int, revealed: bool,
 ) -> list[list[tuple[str, str]]]:
     """Button rows (text, callback_data) for one card."""
-    toggle = (
-        ("🙈 Nascondi soluzione", "v") if revealed
-        else ("👁 Mostra soluzione", "v")
-    )
-    rows = [[(toggle[0], _data(session_id, index, revealed, toggle[1]))]]
+    rows = []
     nav = []
     if index > 0:
         nav.append(("⬅️ Indietro", _data(session_id, index, revealed, "p")))
@@ -162,12 +160,18 @@ def format_card(
         "",
         html.escape(card["front"]),
     ]
-    if revealed:
-        lines += ["", f"✅ <b>{html.escape(card['back'])}</b>"]
-        if card.get("example"):
-            lines += ["", f"<i>{html.escape(card['example'])}</i>"]
-    else:
-        lines += ["", "<i>Pensa alla traduzione, poi tocca Mostra soluzione.</i>"]
+    # Solution always present, hidden behind a spoiler:
+    # tap reveals it client-side, zero backend calls.
+    solution = f"✅ <b>{html.escape(card['back'])}</b>"
+    if card.get("example"):
+        solution += f"\n<i>{html.escape(card['example'])}</i>"
+    lines += [
+        "",
+        "<i>Pensa alla traduzione, poi tocca la soluzione "
+        "nascosta per rivelarla.</i>",
+        "",
+        f"<tg-spoiler>{solution}</tg-spoiler>",
+    ]
     return "\n".join(lines)
 
 

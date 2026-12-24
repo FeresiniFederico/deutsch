@@ -190,13 +190,18 @@ class TestSweeper(BotTestCase):
     def test_morning_idle_becomes_traduzione(self):
         self._morning("")
         self.assertEqual(self.storage.statuses[1], "TRADUZIONE")
-        # Traduzione keyboard is the last markup sent.
-        self.assertEqual(self.markups[-1], "TRADUZIONE_KB")
+        # Keyboard rides on the exercise message itself,
+        # with the short German sign-off below the text.
+        self.assertIn("TRADUZIONE_KB", self.markups)
+        texts = self.sent_texts(1)
+        self.assertIn("Gute Übersetzung!", texts[1])
+        self.assertFalse(any("Rispondi con la tua soluzione" in t
+                             for t in texts))
 
     def test_morning_traduzione_unchanged(self):
         self._morning("TRADUZIONE")
         self.assertEqual(self.storage.statuses[1], "TRADUZIONE")
-        self.assertEqual(self.markups[-1], "TRADUZIONE_KB")
+        self.assertIn("TRADUZIONE_KB", self.markups)
 
     def test_morning_conversation_keeps_mode_comincia_button(self):
         texts = self._morning("CONVERSATION")
@@ -206,10 +211,9 @@ class TestSweeper(BotTestCase):
             self.storage.conversation_history[1],
             [{"role": "user", "text": "Hallo"}])
         self.assertFalse(any("Traduco dopo" in t for t in texts))
-        # Last message: inline Comincia traduzione button on
-        # the existing ux:traduzione callback (resend current).
-        self.assertIn("Comincia traduzione", texts[-1])
-        self.assertEqual(self.markups[-1], "COMINCIA_KB")
+        # Inline Comincia traduzione button rides on the
+        # exercise message (existing ux:traduzione callback).
+        self.assertIn("COMINCIA_KB", self.markups)
         self.assertNotIn("TRADUZIONE_KB", self.markups)
 
     def test_morning_lezioni_keeps_mode_comincia_button(self):
@@ -217,7 +221,7 @@ class TestSweeper(BotTestCase):
         self.assertEqual(self.storage.statuses[1], "LEZIONI")
         self.assertEqual(self.storage.abandoned_lessons, [])
         self.assertFalse(any("Traduco dopo" in t for t in texts))
-        self.assertEqual(self.markups[-1], "COMINCIA_KB")
+        self.assertIn("COMINCIA_KB", self.markups)
         self.assertNotIn("TRADUZIONE_KB", self.markups)
 
 class TestOracleSentDailySql(unittest.TestCase):
