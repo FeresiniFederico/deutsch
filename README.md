@@ -844,9 +844,10 @@ and the final skit clip live in an OCI Object Storage bucket
 <level>/<slug>/scenetta.mp4
 ```
 
-Set `LESSON_MEDIA_BASE_URL` to the bucket's public base URL
-(e.g. `https://objectstorage.eu-zurich-1.oraclecloud.com/n/<namespace>/b/<bucket>/o`)
-on both instances. The bot downloads a file only when it must
+The bucket's public base URL defaults in `config.py`
+(`https://objectstorage.eu-zurich-1.oraclecloud.com/n/zrufax7wpdup/b/deutsch-lesson-media/o`,
+bucket `deutsch-lesson-media`, public-read without listing);
+`LESSON_MEDIA_BASE_URL` overrides it. The bot downloads a file only when it must
 upload it to Telegram; after the first send, Telegram's
 `file_id` is cached in the `lesson_media` table (migration
 `0026_lesson_media.sql`, apply as ADMIN) and later requests
