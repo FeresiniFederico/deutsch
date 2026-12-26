@@ -832,6 +832,33 @@ not do for login/payment):
    `plan_code='low'`; cancel in Stripe and check the tier
    drops at period end.
 
+## Lesson media (audio + skit clip)
+
+Each lesson message ends with **🎧 Ascolta la lezione** and
+**🎬 Guarda la scenetta** buttons. The long explanation audio
+and the final skit clip live in an OCI Object Storage bucket
+(Always Free) under a stable key convention:
+
+```
+<level>/<slug>/audio.mp3
+<level>/<slug>/scenetta.mp4
+```
+
+Set `LESSON_MEDIA_BASE_URL` to the bucket's public base URL
+(e.g. `https://objectstorage.eu-zurich-1.oraclecloud.com/n/<namespace>/b/<bucket>/o`)
+on both instances. The bot downloads a file only when it must
+upload it to Telegram; after the first send, Telegram's
+`file_id` is cached in the `lesson_media` table (migration
+`0026_lesson_media.sql`, apply as ADMIN) and later requests
+resend by file_id with no download or re-upload. If Telegram
+invalidates a cached file_id, the bot downloads the object
+again, sends it fresh and replaces the stored id (one
+recovery attempt). Publishing a lesson medium is just:
+upload the object under its key — the cache row is created
+on first send. Until the bucket/env/migration exist, the
+buttons answer "non ancora disponibile" and lessons work as
+before.
+
 ## Running tests
 
 From the repository root:

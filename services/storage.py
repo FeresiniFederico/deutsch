@@ -569,6 +569,22 @@ class StorageService(ABC):
         """Abandons the chat's active session (level change)."""
         return None
 
+    # -- Lesson media file_id cache (migration 0026) --------------
+    # Long lesson audio + skit clip live in OCI Object Storage;
+    # Telegram's file_id is cached per (level, slug, kind) after
+    # the first send and replaced if Telegram invalidates it
+    # (services/lesson_media.py). Defaults: no cache, media
+    # buttons degrade to "non ancora disponibile".
+
+    def get_lesson_media(self, level_code, slug, kind):
+        """{object_key, telegram_file_id} or None."""
+        return None
+
+    def set_lesson_media_file_id(self, level_code, slug, kind,
+                                 object_key, file_id) -> None:
+        """Upserts the cached file_id. Default: no-op."""
+        return None
+
     # -- Personal-words wizard (migration 0018) --------------------
     # One DB-backed wizard state per chat (multi-instance safe:
     # a step started on one instance continues on the other).

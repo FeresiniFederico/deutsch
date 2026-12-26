@@ -16,6 +16,8 @@ import re
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from config import settings
+from services.lesson_media import KINDS, send_lesson_media
 from services.lessons import (
     CHOICE_TYPES,
     TEXT_TYPES,
@@ -133,7 +135,12 @@ def open_chapter(bot, storage, chat_id, chapter_id) -> bool:
         bot.send_message(
             chat_id, "📚 Capitolo non trovato. Usa /lezioni.")
         return False
-    rows = []
+    rows = [[
+        ("🎧 Ascolta la lezione",
+         f"{CALLBACK_PREFIX}media:audio:{chapter['chapter_id']}"),
+        ("🎬 Guarda la scenetta",
+         f"{CALLBACK_PREFIX}media:video:{chapter['chapter_id']}"),
+    ]]
     if chapter.get("exercise_count"):
         rows.append([(
             "✏️ Esercizi",
@@ -391,6 +398,19 @@ def handle_lesson_callback(bot, call, storage) -> bool:
         if action == "list":
             toast()
             return send_lesson_list(bot, storage, chat_id, message_id)
+        if action == "media" and len(parts) == 3 \
+                and parts[1] in KINDS:
+            toast()
+            chapter = storage.get_lesson_chapter(int(parts[2]))
+            if chapter is None:
+                bot.send_message(
+                    chat_id,
+                    "📚 Capitolo non trovato. Usa /lezioni.")
+                return True
+            # New message below; the lesson stays visible.
+            return send_lesson_media(
+                bot, storage, chat_id, chapter, parts[1],
+                settings.lesson_media_base_url)
         if action in ("ch", "start", "redo") and len(parts) == 2:
             toast()
             chapter_id = int(parts[1])

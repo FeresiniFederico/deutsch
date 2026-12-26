@@ -363,6 +363,15 @@ class Settings:
     stripe_price_high_id: str = os.getenv(
         "STRIPE_PRICE_HIGH_ID", "").strip()
 
+    # Lesson media (services/lesson_media.py): public base URL
+    # of the OCI Object Storage bucket holding
+    # <level>/<slug>/audio.mp3 and <level>/<slug>/scenetta.mp4,
+    # e.g. https://objectstorage.eu-zurich-1.oraclecloud.com/n/
+    # <namespace>/b/<bucket>/o . Empty = media buttons answer
+    # "non ancora disponibile", lessons unaffected.
+    lesson_media_base_url: str = os.getenv(
+        "LESSON_MEDIA_BASE_URL", "").strip()
+
     # Landing-page website + Telegram webhook endpoint
     # (services/website.py), served by the bot process itself.
     # The server always runs: it carries POST /telegram/webhook,
