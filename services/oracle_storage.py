@@ -1957,6 +1957,68 @@ class OracleStorage(StorageService):
             if not _is_missing_table(e):
                 raise
 
+    # -- Lesson media file_id cache (migration 0026) --------------
+    # lesson_media rows keyed (level_code, slug, kind). Missing
+    # table (deploy ahead of 0026) reads as a cache miss and
+    # writes are dropped with a warning, so the media buttons
+    # degrade to "non ancora disponibile" instead of breaking
+    # lessons. Concurrent first sends: last upsert wins, both
+    # file_ids are valid Telegram copies of the same object.
+
+    def get_lesson_media(self, level_code, slug, kind):
+        try:
+            row = self._query_one(
+                "SELECT object_key, telegram_file_id "
+                "FROM lesson_media "
+                "WHERE level_code = :level_code "
+                "AND slug = :slug AND kind = :kind",
+                {"level_code": str(level_code).upper(),
+                 "slug": slug, "kind": kind},
+            )
+        except Exception as e:
+            if _is_missing_table(e):
+                logger.warning(
+                    "lesson_media missing (migration 0026 "
+                    "applied?): %s", e)
+                return None
+            raise
+        if row is None:
+            return None
+        return {
+            "object_key": _text(row[0]),
+            # Oracle '' is NULL: an empty id reads back None.
+            "telegram_file_id": _text(row[1]) or None,
+        }
+
+    def set_lesson_media_file_id(self, level_code, slug, kind,
+                                 object_key, file_id) -> None:
+        try:
+            self._write(
+                "MERGE INTO lesson_media m USING ("
+                "SELECT :level_code AS level_code, :slug AS slug, "
+                ":kind AS kind FROM dual) s "
+                "ON (m.level_code = s.level_code "
+                "AND m.slug = s.slug AND m.kind = s.kind) "
+                "WHEN MATCHED THEN UPDATE SET "
+                "m.object_key = :object_key, "
+                "m.telegram_file_id = :file_id, "
+                "m.updated_at = SYSTIMESTAMP "
+                "WHEN NOT MATCHED THEN INSERT (level_code, slug, "
+                "kind, object_key, telegram_file_id) VALUES "
+                "(:level_code, :slug, :kind, :object_key, "
+                ":file_id)",
+                {"level_code": str(level_code).upper(),
+                 "slug": slug, "kind": kind,
+                 "object_key": object_key, "file_id": file_id},
+            )
+        except Exception as e:
+            if _is_missing_table(e):
+                logger.warning(
+                    "lesson_media missing (migration 0026 "
+                    "applied?); file_id not cached: %s", e)
+                return
+            raise
+
     # -- Personal-words wizard (migration 0018) --------------------
     # One wizard state row per chat (PK chat_id), JSON payload,
     # 30-minute expiry refreshed on every step (expired rows
