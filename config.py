@@ -365,12 +365,16 @@ class Settings:
 
     # Lesson media (services/lesson_media.py): public base URL
     # of the OCI Object Storage bucket holding
-    # <level>/<slug>/audio.mp3 and <level>/<slug>/scenetta.mp4,
-    # e.g. https://objectstorage.eu-zurich-1.oraclecloud.com/n/
-    # <namespace>/b/<bucket>/o . Empty = media buttons answer
-    # "non ancora disponibile", lessons unaffected.
+    # <level>/<slug>/audio.mp3 and <level>/<slug>/scenetta.mp4.
+    # The bucket is public-read (no listing), so the URL is not
+    # a secret and defaults in code like the webhook URL above;
+    # LESSON_MEDIA_BASE_URL overrides it (set empty to disable:
+    # media buttons answer "non ancora disponibile").
     lesson_media_base_url: str = os.getenv(
-        "LESSON_MEDIA_BASE_URL", "").strip()
+        "LESSON_MEDIA_BASE_URL",
+        "https://objectstorage.eu-zurich-1.oraclecloud.com/n/"
+        "zrufax7wpdup/b/deutsch-lesson-media/o",
+    ).strip()
 
     # Landing-page website + Telegram webhook endpoint
     # (services/website.py), served by the bot process itself.
