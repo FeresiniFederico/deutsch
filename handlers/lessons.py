@@ -10,7 +10,6 @@ over the chapter's stored exercises, corrected deterministically
 restarts the set. All chapters are open from the beginning: no
 unlocking, free jumping between topics.
 """
-import json
 import logging
 import re
 
@@ -23,7 +22,6 @@ from services.lessons import (
     TEXT_TYPES,
     LessonPayloadError,
     check_choice,
-    check_ordering,
     check_text,
     correct_answer_text,
     parse_payload,
@@ -231,33 +229,6 @@ def _render_exercise(bot, storage, chat_id, session, exercises,
                 f"{CALLBACK_PREFIX}ans:{session['session_id']}:"
                 f"{exercise['exercise_id']}:{display_idx}",
             )])
-    elif etype == "ordering":
-        partial = _partial(session)
-        tokens = payload["tokens"]
-        order = shuffled_indices(
-            session["session_id"], exercise["exercise_id"], len(tokens))
-        built = " ".join(tokens[i] for i in partial)
-        head += f"\n\nTocca le parole in ordine:\n{built or '…'}"
-        row = []
-        for token_idx in order:
-            if token_idx in partial:
-                continue
-            row.append((
-                tokens[token_idx],
-                f"{CALLBACK_PREFIX}tok:{session['session_id']}:"
-                f"{exercise['exercise_id']}:{token_idx}",
-            ))
-            if len(row) == 3:
-                rows.append(row)
-                row = []
-        if row:
-            rows.append(row)
-        rows.append([
-            ("Cancella", f"{CALLBACK_PREFIX}ord:"
-             f"{session['session_id']}:{exercise['exercise_id']}:clear"),
-            ("Conferma", f"{CALLBACK_PREFIX}ord:"
-             f"{session['session_id']}:{exercise['exercise_id']}:submit"),
-        ])
     elif etype in TEXT_TYPES:
         head += "\n\n✍️ Scrivi la risposta in chat."
     markup = _markup(rows) if rows else None
@@ -271,16 +242,6 @@ def _render_exercise(bot, storage, chat_id, session, exercises,
     bot.send_message(chat_id, head, reply_markup=markup)
     return True
 
-
-def _partial(session) -> list[int]:
-    raw = session.get("partial_answer")
-    if not raw:
-        return []
-    try:
-        value = json.loads(raw)
-        return [int(i) for i in value] if isinstance(value, list) else []
-    except (ValueError, TypeError):
-        return []
 
 
 def _feedback(bot, chat_id, session, exercise, correct,
@@ -348,7 +309,6 @@ def _answer(bot, storage, chat_id, session, exercise, correct,
     session = dict(session)
     session["current_idx"] += 1
     session["correct_count"] += 1 if correct else 0
-    session["partial_answer"] = None
     _feedback(bot, chat_id, session, exercise, correct,
               message_id, wrong_feedback)
     return True
@@ -420,7 +380,7 @@ def handle_lesson_callback(bot, call, storage) -> bool:
             # lesson (start) and the result summary (redo) stay
             # visible, exercises run in new messages below.
             return start_run(bot, storage, chat_id, chapter_id)
-        if action in ("ans", "tok", "ord", "next"):
+        if action in ("ans", "next"):
             session_id = int(parts[1])
             session = storage.get_lesson_session(chat_id, session_id)
             if session is None or session["state"] != "active":
@@ -453,40 +413,6 @@ def handle_lesson_callback(bot, call, storage) -> bool:
                 return _answer(
                     bot, storage, chat_id, session, exercise,
                     correct, message_id, wrong)
-            if action == "tok":
-                token_idx = int(parts[3])
-                partial = _partial(session)
-                if token_idx not in partial and \
-                        0 <= token_idx < len(payload["tokens"]):
-                    partial.append(token_idx)
-                    storage.set_lesson_partial(
-                        session_id, session["current_idx"],
-                        json.dumps(partial))
-                    session = dict(session)
-                    session["partial_answer"] = json.dumps(partial)
-                toast()
-                return _render_exercise(
-                    bot, storage, chat_id, session, exercises,
-                    message_id)
-            if action == "ord":
-                if parts[3] == "clear":
-                    storage.set_lesson_partial(
-                        session_id, session["current_idx"], None)
-                    session = dict(session)
-                    session["partial_answer"] = None
-                    toast()
-                    return _render_exercise(
-                        bot, storage, chat_id, session, exercises,
-                        message_id)
-                partial = _partial(session)
-                if len(partial) < len(payload["tokens"]):
-                    toast("Tocca tutte le parole prima di confermare.")
-                    return True
-                correct = check_ordering(payload, partial)
-                toast("✅ Corretto!" if correct else "❌")
-                return _answer(
-                    bot, storage, chat_id, session, exercise,
-                    correct, message_id)
     except LessonsUnavailableError:
         toast()
         bot.send_message(chat_id, UNAVAILABLE_TEXT)
