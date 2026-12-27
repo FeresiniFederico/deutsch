@@ -1,7 +1,7 @@
 """Deterministic lesson exercise engine (migration 0017).
 
 Pure logic, no AI, no DB, no Telegram: payload validation, display
-shuffle, text normalization and answer checking for the six exercise
+shuffle, text normalization and answer checking for the five exercise
 types stored in ``lesson_exercises.payload`` (JSON). The handler
 (``handlers/lessons.py``) renders; storage persists sessions/progress.
 """
@@ -12,7 +12,7 @@ import unicodedata
 
 EXERCISE_TYPES = (
     "multiple_choice", "article", "fill_blank",
-    "conjugation", "ordering", "translation",
+    "conjugation", "translation",
 )
 CHOICE_TYPES = ("multiple_choice", "article")
 TEXT_TYPES = ("fill_blank", "conjugation", "translation")
@@ -30,9 +30,28 @@ def parse_payload(exercise: dict) -> dict:
     the caller can fail visibly instead of hanging.
     """
     etype = str(exercise.get("exercise_type") or "")
+    payload = exercise.get("payload")
+    if etype == "ordering":
+        # Legacy rows not yet reseeded: ordering taps cost one
+        # backend call per word, so serve the same sentence as a
+        # typed translation instead of click buttons.
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError as e:
+                raise LessonPayloadError(
+                    f"payload is not JSON: {e}") from e
+        tokens = (payload or {}).get("tokens") \
+            if isinstance(payload, dict) else None
+        if (not isinstance(tokens, list) or len(tokens) < 2
+                or not all(isinstance(t, str) and t.strip()
+                           for t in tokens)):
+            raise LessonPayloadError(
+                "ordering needs >=2 non-empty string tokens")
+        exercise["exercise_type"] = "translation"
+        return {"accepted": [" ".join(tokens)]}
     if etype not in EXERCISE_TYPES:
         raise LessonPayloadError(f"unknown exercise_type {etype!r}")
-    payload = exercise.get("payload")
     if isinstance(payload, str):
         try:
             payload = json.loads(payload)
@@ -78,17 +97,10 @@ def validate_payload(etype: str, payload: dict) -> None:
                            for a in accepted)):
             raise LessonPayloadError(
                 f"{etype} needs a non-empty accepted list")
-    elif etype == "ordering":
-        tokens = payload.get("tokens")
-        if (not isinstance(tokens, list) or len(tokens) < 2
-                or not all(isinstance(t, str) and t.strip()
-                           for t in tokens)):
-            raise LessonPayloadError(
-                "ordering needs >=2 non-empty string tokens")
 
 
 def shuffled_indices(session_id, exercise_id, count: int) -> list[int]:
-    """Deterministic display order for options/tokens.
+    """Deterministic display order for options.
 
     Seeded by session+exercise so both instances render identically
     and a redo (new session) reshuffles.
@@ -140,15 +152,6 @@ def check_text(payload: dict, answer: str) -> bool:
     )
 
 
-def check_ordering(payload: dict, tapped_indices: list[int]) -> bool:
-    """Compares tapped token sequence as text (duplicates swap)."""
-    tokens = payload["tokens"]
-    if len(tapped_indices) != len(tokens):
-        return False
-    if any(not 0 <= i < len(tokens) for i in tapped_indices):
-        return False
-    return [tokens[i] for i in tapped_indices] == list(tokens)
-
 
 def correct_answer_text(etype: str, payload: dict) -> str:
     """Human-readable correct answer for feedback."""
@@ -156,8 +159,6 @@ def correct_answer_text(etype: str, payload: dict) -> str:
         return payload["options"][payload["correct_index"]]
     if etype in TEXT_TYPES:
         return payload["accepted"][0]
-    if etype == "ordering":
-        return " ".join(payload["tokens"])
     return ""
 
 

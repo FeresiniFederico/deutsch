@@ -41,8 +41,8 @@ EXERCISES = [
     _exercise(1, "multiple_choice",
               {"options": ["bin", "habe"], "correct_index": 0}),
     _exercise(2, "fill_blank", {"accepted": ["sind"]}, position=20),
-    _exercise(3, "ordering",
-              {"tokens": ["Ich", "gehe", "heute"]}, position=30),
+    _exercise(3, "translation",
+              {"accepted": ["Ich gehe heute"]}, position=30),
 ]
 
 
@@ -111,14 +111,6 @@ class FakeLessonStorage:
                 return dict(session)
         return None
 
-    def set_lesson_partial(self, session_id, expected_idx, partial):
-        session = self.sessions[session_id]
-        if session["state"] != "active" or \
-                session["current_idx"] != expected_idx:
-            return False
-        session["partial_answer"] = partial
-        return True
-
     def advance_lesson_session(self, session_id, expected_idx, delta):
         session = self.sessions[session_id]
         if session["state"] != "active" or \
@@ -186,10 +178,14 @@ class TestEngine(unittest.TestCase):
     def test_all_types_check(self):
         self.assertTrue(engine.check_choice(
             {"options": ["a", "b"], "correct_index": 1}, 0, [1, 0]))
-        self.assertTrue(engine.check_ordering(
-            {"tokens": ["Ich", "gehe"]}, [0, 1]))
-        self.assertFalse(engine.check_ordering(
-            {"tokens": ["Ich", "gehe"]}, [1, 0]))
+        self.assertTrue(engine.check_text(
+            {"accepted": ["Ich gehe"]}, "ich gehe."))
+        # Legacy ordering rows (pre-reseed) become typed answers.
+        legacy = {"exercise_type": "ordering",
+                  "payload": {"tokens": ["Ich", "gehe", "heute"]}}
+        payload = engine.parse_payload(legacy)
+        self.assertEqual(legacy["exercise_type"], "translation")
+        self.assertEqual(payload, {"accepted": ["Ich gehe heute"]})
 
     def test_shuffle_deterministic_per_session(self):
         self.assertEqual(
@@ -385,7 +381,7 @@ class TestHandlerFlow(unittest.TestCase):
                       _sent_texts(self.bot)[0])
 
     def _run_to_end(self, answers):
-        """answers: list of ('choice', correct_bool) / text / order."""
+        """answers: list of correct_bool per question."""
         lh.handle_lesson_callback(
             self.bot, _call("lesson:start:5"), self.storage)
         session = self.storage.get_active_lesson_session(123)
@@ -405,15 +401,10 @@ class TestHandlerFlow(unittest.TestCase):
             "sind" if answers[1] else "sein"))
         lh.handle_lesson_callback(
             self.bot, _call(f"lesson:next:{sid}"), self.storage)
-        # Q3 ordering taps.
-        taps = [0, 1, 2] if answers[2] else [1, 0, 2]
-        for token in taps:
-            lh.handle_lesson_callback(
-                self.bot, _call(f"lesson:tok:{sid}:3:{token}"),
-                self.storage)
-        lh.handle_lesson_callback(
-            self.bot, _call(f"lesson:ord:{sid}:3:submit"),
-            self.storage)
+        # Q3 translation typed as a message, no word clicks.
+        self.assertTrue(lh.handle_lesson_text_answer(
+            self.bot, self.storage, 123,
+            "Ich gehe heute" if answers[2] else "Heute gehe ich"))
         lh.handle_lesson_callback(
             self.bot, _call(f"lesson:next:{sid}"), self.storage)
         return sid

@@ -1838,18 +1838,6 @@ class OracleStorage(StorageService):
         ))
         return self._session_row(row)
 
-    def set_lesson_partial(self, session_id, expected_idx: int,
-                           partial: str | None) -> bool:
-        rowcount = self._lesson_guard(lambda: self._write(
-            "UPDATE lesson_attempt_sessions "
-            "SET partial_answer = :partial "
-            "WHERE session_id = :session_id AND state = 'active' "
-            "AND current_idx = :expected_idx",
-            {"session_id": int(session_id), "partial": partial,
-             "expected_idx": int(expected_idx)},
-        ))
-        return rowcount > 0
-
     def advance_lesson_session(self, session_id, expected_idx: int,
                                correct_delta: int) -> bool:
         rowcount = self._lesson_guard(lambda: self._write(

@@ -547,11 +547,6 @@ class StorageService(ABC):
         """The chat's active (unexpired) session, or None."""
         raise LessonsUnavailableError("lessons not available")
 
-    def set_lesson_partial(self, session_id, expected_idx: int,
-                           partial: str | None) -> bool:
-        """Stores ordering partial taps; False when stale."""
-        raise LessonsUnavailableError("lessons not available")
-
     def advance_lesson_session(self, session_id, expected_idx: int,
                                correct_delta: int) -> bool:
         """Conditional advance; False when already advanced."""
