@@ -128,7 +128,13 @@ class TestSendLessonMedia(unittest.TestCase):
             BASE,
             "A1/pronomi-personali-presente-regolare/audio.mp3")])
         sent_media = bot.send_audio.call_args.args[1]
-        self.assertEqual(sent_media.name, "audio.mp3")
+        self.assertEqual(
+            sent_media.name,
+            "A1-pronomi-personali-presente-regolare.mp3")
+        kwargs = bot.send_audio.call_args.kwargs
+        self.assertEqual(kwargs["title"], "Presentarsi")
+        self.assertEqual(
+            kwargs["performer"], "Deutsch in der Tasche")
         row = storage.get_lesson_media(
             "A1", CHAPTER["slug"], "audio")
         self.assertEqual(row["telegram_file_id"], "AUDIO1")
