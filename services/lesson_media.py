@@ -86,9 +86,14 @@ def _caption(chapter: dict, kind: str) -> str:
     return f"🎬 Scenetta {chapter['level_code']}: {title}"
 
 
-def _send(bot, chat_id, kind, media, caption):
+def _send(bot, chat_id, kind, media, caption, chapter):
     if kind == "audio":
-        return bot.send_audio(chat_id, media, caption=caption)
+        # Telegram shows title/performer in the music player;
+        # the uploaded file name comes from the buffer name.
+        return bot.send_audio(
+            chat_id, media, caption=caption,
+            title=chapter.get("title_it") or chapter.get("slug"),
+            performer="Deutsch in der Tasche")
     return bot.send_video(chat_id, media, caption=caption)
 
 
@@ -121,7 +126,7 @@ def send_lesson_media(bot, storage, chat_id, chapter, kind,
     cached_id = (row or {}).get("telegram_file_id")
     if cached_id:
         try:
-            _send(bot, chat_id, kind, cached_id, caption)
+            _send(bot, chat_id, kind, cached_id, caption, chapter)
             logger.info(
                 "Resent lesson media by file_id %s/%s/%s.",
                 level, slug, kind)
@@ -153,9 +158,9 @@ def send_lesson_media(bot, storage, chat_id, chapter, kind,
         return False
 
     buf = io.BytesIO(data)
-    buf.name = _FILENAMES[kind]
+    buf.name = f"{level}-{slug}.{'mp3' if kind == 'audio' else 'mp4'}"
     try:
-        sent = _send(bot, chat_id, kind, buf, caption)
+        sent = _send(bot, chat_id, kind, buf, caption, chapter)
     except Exception as e:
         logger.error(
             "Lesson media fresh send failed %s/%s/%s: %s",
