@@ -41,6 +41,8 @@ _HEADER_WORDS = {
     "base", "domanda", "genere", "nom.", "prep.", "significato",
     "uso", "articolo", "m./n.", "femm.", "plur.",
     "nominativo", "accusativo", "dativo", "tedesco", "italiano",
+    "caso", "combinazione", "esempio", "forma", "ordine",
+    "preposizione", "pronome", "verbo",
 }
 
 
@@ -49,13 +51,18 @@ def _esc(text: str) -> str:
 
 
 def _table_html(rows: list[list[str]], header: bool) -> str:
-    width = max(len(row) for row in rows)
+    # Callers guarantee a rectangular grid with no empty cells:
+    # a table whose columns are created but not populated (the
+    # A1 lesson 4 Nominativo/Accusativo bug) must never render.
+    width = len(rows[0])
+    assert width >= 2
+    assert all(len(row) == width and all(cell.strip() for cell in row)
+               for row in rows), rows
     parts = ["<table bordered striped>"]
     for index, row in enumerate(rows):
-        cells = row + [""] * (width - len(row))
         tag = "th" if header and index == 0 else "td"
         parts.append("<tr>" + "".join(
-            f"<{tag}>{_esc(cell)}</{tag}>" for cell in cells) + "</tr>")
+            f"<{tag}>{_esc(cell)}</{tag}>" for cell in row) + "</tr>")
     parts.append("</table>")
     return "".join(parts)
 
@@ -80,7 +87,11 @@ def _pre_to_rich(block: str) -> str:
             for match in equations)
         return _table_html(rows, header=True)
     rows = [re.split(r"\s{2,}", line.strip()) for line in lines]
-    if len(rows) < 2 or any(len(row) < 2 for row in rows):
+    # Rectangular only: a row splitting into fewer/more cells
+    # than the rest would leave a created column empty or
+    # shift values into the wrong column, so it stays <pre>.
+    if len(rows) < 2 or len({len(row) for row in rows}) != 1 \
+            or len(rows[0]) < 2:
         return f"<pre>{_esc(block.strip())}</pre>"
     if max(len(row) for row in rows) > 20:
         return f"<pre>{_esc(block.strip())}</pre>"
@@ -117,9 +128,14 @@ def _bullet_table(lines: list[str]) -> str | None:
                     _plain(cell) for cell in rest.split("·")]
             else:
                 cells = [_plain(cell) for cell in body.split("·")]
-            if len(cells) > len(header):
-                cells = cells[:len(header) - 1] + [
-                    " · ".join(cells[len(header) - 1:])]
+            # Exactly one populated cell per header column.
+            # Fewer (lesson 4: transformations crammed into the
+            # Nominativo cell, Accusativo left empty) or more
+            # (row label plus a full grid, shifting every value
+            # one column left) stays a prose list, not a table.
+            if len(cells) != len(header) or not all(
+                    cell.strip() for cell in cells):
+                return None
             rows.append(cells)
         return _table_html(rows, header=True)
     if len(lines) >= 3 and all(
