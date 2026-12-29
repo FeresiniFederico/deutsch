@@ -240,13 +240,25 @@ class TestSeed(unittest.TestCase):
             if c["slug"] == "preposizioni-di-luogo-hotel-citta")
         content = chapter["content"]
         # Aligned Telegram tables for every dative paradigm.
+        # Articles, ein/kein and possessives are explicit
+        # two-column Nominativo | Dativo transformations.
         self.assertGreaterEqual(content.count("<pre>"), 8)
+        self.assertEqual(
+            content.count("Nominativo"), content.count("Dativo"))
+        self.assertGreaterEqual(content.count("Nominativo"), 4)
         for row in (
-                "masch.   der  → dem",
-                "femm.    einer   keiner",
-                "euer   eurem    eurer    euren",
+                "der (masch.)   dem",
+                "die (plurale)  den (+ -n)",
+                "eine (femm.)  einer",
+                "keine (plurale)  keinen",
+                "mein (m./n.)    meinem",
+                "meine (femm.)   meiner",
+                "eure (plur.)    euren",
+                "Ihre (femm.)    Ihrer",
                 "zu  + der = zur",
-                "gegenüber  di fronte a"):
+                "nach       a / dopo",
+                "gegenüber  di fronte a",
+                "zwischen  tra / fra"):
             self.assertIn(row, content)
         # The naive message splitter must not cut a table or
         # the expandable error box in half.
@@ -269,16 +281,47 @@ class TestSeed(unittest.TestCase):
         rich = lesson_rich.lesson_rich_html(chapter["content"])
         # Every aligned paradigm becomes a native table; only
         # the Wem schema example stays preformatted.
-        self.assertGreaterEqual(rich.count("<table bordered striped>"), 9)
+        self.assertGreaterEqual(rich.count("<table bordered striped>"), 10)
         self.assertEqual(rich.count("<pre>"), 1)
-        self.assertIn(
-            "<tr><th>Genere</th><th>Nominativo</th>"
-            "<th>Dativo</th></tr>", rich)
-        self.assertIn(
-            "<tr><td>masch.</td><td>der</td><td>dem</td></tr>", rich)
-        self.assertIn(
-            "<tr><td>euer</td><td>eurem</td><td>eurer</td>"
-            "<td>euren</td></tr>", rich)
+        # Articles, ein, kein and possessives: explicit
+        # two-column Nominativo | Dativo native tables.
+        self.assertGreaterEqual(
+            rich.count(
+                "<tr><th>Nominativo</th><th>Dativo</th></tr>"), 4)
+        for row in (
+                "<tr><td>der (masch.)</td><td>dem</td></tr>",
+                "<tr><td>die (femm.)</td><td>der</td></tr>",
+                "<tr><td>das (neutro)</td><td>dem</td></tr>",
+                "<tr><td>die (plurale)</td><td>den (+ -n)</td></tr>",
+                "<tr><td>ein (masch.)</td><td>einem</td></tr>",
+                "<tr><td>eine (femm.)</td><td>einer</td></tr>",
+                "<tr><td>kein (neutro)</td><td>keinem</td></tr>",
+                "<tr><td>keine (plurale)</td><td>keinen</td></tr>",
+                "<tr><td>mein (m./n.)</td><td>meinem</td></tr>",
+                "<tr><td>deine (femm.)</td><td>deiner</td></tr>",
+                "<tr><td>seine (plur.)</td><td>seinen</td></tr>",
+                "<tr><td>ihre (femm.)</td><td>ihrer</td></tr>",
+                "<tr><td>unser (m./n.)</td><td>unserem</td></tr>",
+                "<tr><td>eure (plur.)</td><td>euren</td></tr>",
+                "<tr><td>Ihre (femm.)</td><td>Ihrer</td></tr>"):
+            self.assertIn(row, rich)
+        # Always-dative and place prepositions: two-column
+        # Tedesco | Italiano native tables.
+        self.assertGreaterEqual(
+            rich.count(
+                "<tr><th>Tedesco</th><th>Italiano</th></tr>"), 2)
+        for row in (
+                "<tr><td>mit</td><td>con</td></tr>",
+                "<tr><td>von</td><td>da / di</td></tr>",
+                "<tr><td>zu</td><td>a</td></tr>",
+                "<tr><td>bei</td><td>da / presso</td></tr>",
+                "<tr><td>nach</td><td>a / dopo</td></tr>",
+                "<tr><td>aus</td><td>da</td></tr>",
+                "<tr><td>seit</td><td>da</td></tr>",
+                "<tr><td>gegenüber</td><td>di fronte a</td></tr>",
+                "<tr><td>neben</td><td>accanto a</td></tr>",
+                "<tr><td>zwischen</td><td>tra / fra</td></tr>"):
+            self.assertIn(row, rich)
         self.assertIn(
             "<tr><td>zu</td><td>+</td><td>der</td><td>=</td>"
             "<td>zur</td></tr>", rich)
@@ -288,8 +331,8 @@ class TestSeed(unittest.TestCase):
     def test_open_chapter_rich_payload_and_fallback(self):
         content = (
             "📚 <b>Lezione A1 — Dativo</b>\n\n"
-            "<pre>Genere   Nom. → Dat.\n"
-            "masch.   der  → dem</pre>")
+            "<pre>Nominativo     Dativo\n"
+            "der (masch.)   dem</pre>")
         chapter = {**CHAPTER, "content": content}
         storage = FakeLessonStorage(chapters=[chapter])
         bot = MagicMock()

@@ -38,6 +38,7 @@ _EQUATION_RE = re.compile(r"^(\S+)\s+\+\s+(\S+)\s+=\s+(\S+)$")
 _HEADER_WORDS = {
     "base", "domanda", "genere", "nom.", "prep.", "significato",
     "uso", "articolo", "m./n.", "femm.", "plur.",
+    "nominativo", "dativo", "tedesco", "italiano",
 }
 
 
@@ -77,14 +78,6 @@ def _pre_to_rich(block: str) -> str:
             for match in equations)
         return _table_html(rows, header=True)
     rows = [re.split(r"\s{2,}", line.strip()) for line in lines]
-    # Article paradigms: "masch.   der  → dem" under a
-    # "Genere   Nom. → Dat." header reads best as three columns.
-    if rows and rows[0][-1] == "Nom. → Dat.":
-        rows = [["Genere", "Nominativo", "Dativo"]] + [
-            [row[0], row[1], row[2].removeprefix("→ ").strip()]
-            if len(row) == 3 else row
-            for row in rows[1:]
-        ]
     if len(rows) < 2 or any(len(row) < 2 for row in rows):
         return f"<pre>{_esc(block.strip())}</pre>"
     if max(len(row) for row in rows) > 20:
