@@ -328,6 +328,69 @@ class TestSeed(unittest.TestCase):
         self.assertIn("<h2>📚 Lezione A1", rich)
         self.assertIn("<hr><h3>1. Gli articoli al dativo</h3>", rich)
 
+    def test_a1_lesson_6_pronoun_table_then_restaurant(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        chapter = next(
+            c for c in data["levels"]["A1"]["chapters"]
+            if c["slug"] == "pronomi-accusativo-cibo-ristorante")
+        content = chapter["content"]
+        self.assertEqual(len(chapter["exercises"]), 10)
+        # Three-column pronoun paradigm in the classic seed,
+        # so the fallback shows the same transformation.
+        self.assertIn(
+            "Nominativo  Accusativo  Dativo", content)
+        for row in (
+                "ich         mich        mir",
+                "du          dich        dir",
+                "er          ihn         ihm",
+                "sie (lei)   sie         ihr",
+                "es          es          ihm",
+                "wir         uns         uns",
+                "ihr         euch        euch",
+                "sie (loro)  sie         ihnen",
+                "Sie         Sie         Ihnen"):
+            self.assertIn(row, content)
+        # Restaurant examples come after the pronoun table.
+        self.assertLess(
+            content.index("Nominativo  Accusativo  Dativo"),
+            content.index("<b>3. Al ristorante</b>"))
+        self.assertLess(
+            content.index("<b>3. Al ristorante</b>"),
+            content.index("Ich möchte eine Suppe"))
+        for part in lh._chunks(content):
+            self.assertEqual(part.count("<pre>"),
+                             part.count("</pre>"))
+            self.assertEqual(part.count("<blockquote"),
+                             part.count("</blockquote>"))
+
+        rich = lesson_rich.lesson_rich_html(content)
+        self.assertIn(
+            "<tr><th>Nominativo</th><th>Accusativo</th>"
+            "<th>Dativo</th></tr>", rich)
+        for row in (
+                "<tr><td>ich</td><td>mich</td><td>mir</td></tr>",
+                "<tr><td>du</td><td>dich</td><td>dir</td></tr>",
+                "<tr><td>er</td><td>ihn</td><td>ihm</td></tr>",
+                "<tr><td>sie (lei)</td><td>sie</td><td>ihr</td></tr>",
+                "<tr><td>es</td><td>es</td><td>ihm</td></tr>",
+                "<tr><td>wir</td><td>uns</td><td>uns</td></tr>",
+                "<tr><td>ihr</td><td>euch</td><td>euch</td></tr>",
+                "<tr><td>sie (loro)</td><td>sie</td>"
+                "<td>ihnen</td></tr>",
+                "<tr><td>Sie</td><td>Sie</td><td>Ihnen</td></tr>"):
+            self.assertIn(row, rich)
+        self.assertLess(
+            rich.index("<th>Nominativo</th>"),
+            rich.index("3. Al ristorante"))
+        self.assertLess(
+            rich.index("3. Al ristorante"),
+            rich.index("Ich möchte eine Suppe"))
+
     def test_open_chapter_rich_payload_and_fallback(self):
         content = (
             "📚 <b>Lezione A1 — Dativo</b>\n\n"

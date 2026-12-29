@@ -38,7 +38,7 @@ _EQUATION_RE = re.compile(r"^(\S+)\s+\+\s+(\S+)\s+=\s+(\S+)$")
 _HEADER_WORDS = {
     "base", "domanda", "genere", "nom.", "prep.", "significato",
     "uso", "articolo", "m./n.", "femm.", "plur.",
-    "nominativo", "dativo", "tedesco", "italiano",
+    "nominativo", "accusativo", "dativo", "tedesco", "italiano",
 }
 
 
