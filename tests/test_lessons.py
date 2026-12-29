@@ -340,6 +340,14 @@ class TestSeed(unittest.TestCase):
             if c["slug"] == "pronomi-accusativo-cibo-ristorante")
         content = chapter["content"]
         self.assertEqual(len(chapter["exercises"]), 10)
+        exercise_4 = next(
+            e for e in chapter["exercises"]
+            if e["slug"] == "a11-06-04")
+        self.assertIn(
+            "articolo indeterminativo accusativo maschile "
+            "(ein → einen)", exercise_4["prompt"])
+        self.assertEqual(
+            exercise_4["payload"]["accepted"], ["einen"])
         # Three-column pronoun paradigm in the classic seed,
         # so the fallback shows the same transformation.
         self.assertIn(
