@@ -89,7 +89,7 @@ class TestButtons(unittest.TestCase):
         with patch.object(lh, "InlineKeyboardButton", FakeButton), \
                 patch.object(lh, "InlineKeyboardMarkup", FakeMarkup):
             self.assertTrue(lh.open_chapter(bot, storage, 123, 5))
-        markup = bot.send_message.call_args.kwargs["reply_markup"]
+        markup = bot.send_rich_message.call_args.kwargs["reply_markup"]
         rows = markup.keyboard
         labels = [[b.text for b in row] for row in rows]
         data = [[b.callback_data for b in row] for row in rows]

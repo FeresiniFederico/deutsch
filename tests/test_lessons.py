@@ -408,6 +408,58 @@ class TestSeed(unittest.TestCase):
             rich.index("3. Al ristorante"),
             rich.index("Ich möchte eine Suppe"))
 
+    def test_all_lessons_rich_tables_where_possible(self):
+        # A1 lesson 3 is the reference shape: pre paradigms plus
+        # header-plus-bullets pseudo-tables.  Every published
+        # A1/A2/B1 lesson must render at least one native table,
+        # including lessons with no <pre> in the seed (modals,
+        # separable verbs, ...), and useful-words runs become
+        # Tedesco/Italiano tables.
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        for level in ("A1", "A2", "B1"):
+            for chapter in data["levels"][level]["chapters"]:
+                rich = lesson_rich.lesson_rich_html(
+                    chapter["content"])
+                self.assertIn(
+                    "<table bordered striped>", rich,
+                    f"{level} {chapter['slug']}")
+        a1 = {c["position"]: c
+              for c in data["levels"]["A1"]["chapters"]}
+        modal = lesson_rich.lesson_rich_html(a1[70]["content"])
+        self.assertIn(
+            "<tr><th>Persona</th><th>können</th>", modal)
+        self.assertIn(
+            "<tr><td>ich</td><td>kann</td><td>muss</td>", modal)
+        self.assertIn(
+            "<tr><th>Tedesco</th><th>Italiano</th></tr>", modal)
+        self.assertIn(
+            "<tr><td>können</td>"
+            "<td>potere, essere capace</td></tr>", modal)
+        # Example sentences stay prose lists, not tables.
+        self.assertIn("<li><i>Ich kann heute nicht", modal)
+
+    def test_open_chapter_without_pre_still_rich(self):
+        # Regression: gating rich delivery on "<pre>" sent
+        # lessons whose stored content predated the table seed
+        # (and every pseudo-table lesson) as old bullet text.
+        content = (
+            "📚 <b>Lezione A1 — Modali</b>\n\n"
+            "<b>Persona</b> · <b>können</b> · <b>müssen</b>\n"
+            "• <b>ich</b>: kann · muss\n"
+            "• <b>du</b>: kannst · musst\n"
+            "• <b>er/sie/es</b>: kann · muss")
+        chapter = {**CHAPTER, "content": content}
+        storage = FakeLessonStorage(chapters=[chapter])
+        bot = MagicMock()
+        self.assertTrue(lh.open_chapter(bot, storage, 123, 5))
+        bot.send_message.assert_not_called()
+        bot.send_rich_message.assert_called_once()
+
     def test_open_chapter_rich_payload_and_fallback(self):
         content = (
             "📚 <b>Lezione A1 — Dativo</b>\n\n"
@@ -697,7 +749,7 @@ class TestHandlerFlow(unittest.TestCase):
 
     def test_chapter_view_has_exercises_button(self):
         lh.open_chapter(self.bot, self.storage, 123, 5)
-        markup = self.bot.send_message.call_args.kwargs["reply_markup"]
+        markup = self.bot.send_rich_message.call_args.kwargs["reply_markup"]
         self.assertIsNotNone(markup)
 
 

@@ -5,8 +5,10 @@ classic ``sendMessage`` fallback and the seed format do not
 change.  At delivery time this module converts that content to
 Rich HTML (Bot API 10.1 ``sendRichMessage``):
 
-- aligned ``<pre>`` paradigms (articles, possessives,
-  prepositions, ...) become native bordered/striped tables;
+- aligned ``<pre>`` paradigms and the older header-plus-bullets
+  pseudo-tables (articles, possessives, prepositions, verb
+  conjugations, useful words, ...) become native
+  bordered/striped tables, as in the daily correction;
 - the lesson title and standalone bold section labels become
   headings, bullet runs become lists, separators become rules;
 - a ``<pre>`` block that is not an aligned grid (a schema or
@@ -87,6 +89,56 @@ def _pre_to_rich(block: str) -> str:
     return _table_html(rows, header=header)
 
 
+def _plain(cell: str) -> str:
+    """Classic inline HTML as plain table-cell text."""
+    return html.unescape(re.sub(r"<[^>]+>", "", cell)).strip()
+
+
+def _bullet_table(lines: list[str]) -> str | None:
+    """Header-plus-bullets pseudo-table as a native table.
+
+    Older lessons write paradigms as a header line whose cells
+    are separated by ``·`` followed by bullets whose first cell
+    ends with a colon and whose remaining cells are also
+    separated by ``·`` (the A1 lesson 3 irregular-verb grid is
+    the reference shape).  Short ``<i>term</i> — translation``
+    bullet runs (useful words) become Tedesco/Italiano tables.
+    Example sentences stay lists: they are prose, not grids.
+    """
+    if len(lines) >= 3 and "·" in lines[0] and all(
+            line.startswith("• ") for line in lines[1:]):
+        header = [_plain(cell) for cell in lines[0].split("·")]
+        rows = [header]
+        for line in lines[1:]:
+            body = line[2:].strip()
+            first, sep, rest = body.partition(":")
+            if sep and len(header) > 1:
+                cells = [_plain(first)] + [
+                    _plain(cell) for cell in rest.split("·")]
+            else:
+                cells = [_plain(cell) for cell in body.split("·")]
+            if len(cells) > len(header):
+                cells = cells[:len(header) - 1] + [
+                    " · ".join(cells[len(header) - 1:])]
+            rows.append(cells)
+        return _table_html(rows, header=True)
+    if len(lines) >= 3 and all(
+            line.startswith("• ") for line in lines):
+        rows = [["Tedesco", "Italiano"]]
+        for line in lines:
+            match = re.fullmatch(
+                r"• <i>([^<]{1,60})</i> — (.+)", line)
+            term = match.group(1).rstrip() if match else ""
+            if not match or term.removesuffix(
+                    "Akk.").removesuffix("Dat.").rstrip().endswith(
+                    (".", "?", "!")):
+                return None
+            rows.append([_plain(match.group(1)),
+                         _plain(match.group(2))])
+        return _table_html(rows, header=True)
+    return None
+
+
 def _paragraph_html(block: str) -> str:
     """One classic-HTML block as rich heading/list/paragraph."""
     lines = [line.strip() for line in block.splitlines() if line.strip()]
@@ -106,6 +158,9 @@ def _paragraph_html(block: str) -> str:
             prefix = (heading.group(1) or "").strip()
             label = f"{prefix} {heading.group(2)}".strip()
             return f"<h3>{label}</h3>"
+    table = _bullet_table(lines)
+    if table:
+        return table
     if all(line.startswith("• ") for line in lines):
         items = "".join(f"<li>{line[2:]}</li>" for line in lines)
         return f"<ul>{items}</ul>"
@@ -120,15 +175,26 @@ def _paragraph_html(block: str) -> str:
             pending.clear()
 
     bullets = []
+    bullet_header = []
 
     def flush_bullets():
         if bullets:
-            parts.append("<ul>" + "".join(
-                f"<li>{item}</li>" for item in bullets) + "</ul>")
+            table = _bullet_table(
+                bullet_header + ["• " + item for item in bullets])
+            if table:
+                parts.append(table)
+            else:
+                parts.append("<ul>" + "".join(
+                    f"<li>{item}</li>" for item in bullets) + "</ul>")
             bullets.clear()
+            bullet_header.clear()
 
     for line in lines:
         if line.startswith("• "):
+            if not bullets and pending and "·" in pending[-1]:
+                # Header line directly above the bullets, with
+                # any label line before it kept as a paragraph.
+                bullet_header.append(pending.pop())
             flush()
             bullets.append(line[2:])
         else:
