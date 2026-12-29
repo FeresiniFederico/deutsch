@@ -148,11 +148,14 @@ def open_chapter(bot, storage, chat_id, chapter_id) -> bool:
     rows.append([("← Capitoli", f"{CALLBACK_PREFIX}list")])
     markup = _markup(rows)
     content = chapter["content"]
-    # Lessons with aligned paradigms go out as one native rich
-    # message (real tables for articles/possessives/...).  Only
-    # a definite rich rejection falls back to classic chunks;
-    # an unknown failure propagates rather than duplicating.
-    if "<pre>" in content and send_lesson_rich(
+    # Every lesson goes out as one native rich message (real
+    # tables for articles/possessives/conjugations/...), like
+    # the daily correction.  Only a definite rich rejection
+    # falls back to classic chunks; an unknown failure
+    # propagates rather than duplicating.  Gating on "<pre>"
+    # here silently sent lessons whose stored content predated
+    # the table seed as old bullet text.
+    if send_lesson_rich(
             bot, chat_id, content, markup):
         return True
     parts = list(_chunks(content))
