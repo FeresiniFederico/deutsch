@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from handlers import lessons as lh
-from services import lessons as engine
+from services import lesson_rich, lessons as engine
 from services.oracle_storage import OracleStorage
 from services.storage import LessonsUnavailableError
 
@@ -255,6 +255,75 @@ class TestSeed(unittest.TestCase):
                              part.count("</pre>"))
             self.assertEqual(part.count("<blockquote"),
                              part.count("</blockquote>"))
+
+    def test_a1_lesson_5_rich_html_native_tables(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        chapter = next(
+            c for c in data["levels"]["A1"]["chapters"]
+            if c["slug"] == "preposizioni-di-luogo-hotel-citta")
+        rich = lesson_rich.lesson_rich_html(chapter["content"])
+        # Every aligned paradigm becomes a native table; only
+        # the Wem schema example stays preformatted.
+        self.assertGreaterEqual(rich.count("<table bordered striped>"), 9)
+        self.assertEqual(rich.count("<pre>"), 1)
+        self.assertIn(
+            "<tr><th>Genere</th><th>Nominativo</th>"
+            "<th>Dativo</th></tr>", rich)
+        self.assertIn(
+            "<tr><td>masch.</td><td>der</td><td>dem</td></tr>", rich)
+        self.assertIn(
+            "<tr><td>euer</td><td>eurem</td><td>eurer</td>"
+            "<td>euren</td></tr>", rich)
+        self.assertIn(
+            "<tr><td>zu</td><td>+</td><td>der</td><td>=</td>"
+            "<td>zur</td></tr>", rich)
+        self.assertIn("<h2>📚 Lezione A1", rich)
+        self.assertIn("<hr><h3>1. Gli articoli al dativo</h3>", rich)
+
+    def test_open_chapter_rich_payload_and_fallback(self):
+        content = (
+            "📚 <b>Lezione A1 — Dativo</b>\n\n"
+            "<pre>Genere   Nom. → Dat.\n"
+            "masch.   der  → dem</pre>")
+        chapter = {**CHAPTER, "content": content}
+        storage = FakeLessonStorage(chapters=[chapter])
+        bot = MagicMock()
+        self.assertTrue(lh.open_chapter(bot, storage, 123, 5))
+        bot.send_message.assert_not_called()
+        args = bot.send_rich_message.call_args.args
+        kwargs = bot.send_rich_message.call_args.kwargs
+        self.assertEqual(args[0], 123)
+        rich = getattr(args[1], "html", None)
+        if not isinstance(rich, str):
+            rich = lesson_rich.InputRichMessage.call_args.kwargs["html"]
+        self.assertIn("<table bordered striped>", rich)
+        self.assertIn("<td>dem</td>", rich)
+        self.assertIsNotNone(kwargs["reply_markup"])
+
+        # Definite rejection: classic HTML chunks, same buttons.
+        bot = MagicMock()
+        rejected = Exception("Bad Request: rich message unsupported")
+        rejected.error_code = 400
+        bot.send_rich_message.side_effect = rejected
+        with self.assertLogs("services.lesson_rich", level="WARNING"):
+            self.assertTrue(lh.open_chapter(bot, storage, 123, 5))
+        bot.send_message.assert_called_once()
+        self.assertEqual(
+            bot.send_message.call_args.kwargs["parse_mode"], "HTML")
+        self.assertIn("<pre>", bot.send_message.call_args.args[1])
+
+        # Unknown failure: no classic duplicate of a lesson
+        # Telegram may already have accepted.
+        bot = MagicMock()
+        bot.send_rich_message.side_effect = RuntimeError("timeout")
+        with self.assertRaises(RuntimeError):
+            lh.open_chapter(bot, storage, 123, 5)
+        bot.send_message.assert_not_called()
 
     def test_seed_loader_binds_are_not_oracle_reserved(self):
         # Regression: the level bind was named after the LEVEL

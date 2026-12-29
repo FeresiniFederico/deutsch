@@ -17,6 +17,7 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from config import settings
 from services.lesson_media import KINDS, send_lesson_media
+from services.lesson_rich import send_lesson_rich
 from services.lessons import (
     CHOICE_TYPES,
     TEXT_TYPES,
@@ -147,6 +148,13 @@ def open_chapter(bot, storage, chat_id, chapter_id) -> bool:
     rows.append([("← Capitoli", f"{CALLBACK_PREFIX}list")])
     markup = _markup(rows)
     content = chapter["content"]
+    # Lessons with aligned paradigms go out as one native rich
+    # message (real tables for articles/possessives/...).  Only
+    # a definite rich rejection falls back to classic chunks;
+    # an unknown failure propagates rather than duplicating.
+    if "<pre>" in content and send_lesson_rich(
+            bot, chat_id, content, markup):
+        return True
     parts = list(_chunks(content))
     for index, part in enumerate(parts):
         last = index == len(parts) - 1
