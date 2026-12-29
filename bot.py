@@ -40,11 +40,7 @@ from services.exercise_text import (
     is_probably_german,
     parse_exercise_reply,
 )
-from services.word_list import (
-    EXERCISE_WORD_COUNT,
-    format_word_entries,
-    sample_context_words,
-)
+from services.exercise_themes import random_theme, theme_for_date
 from services.storage import TRADUZIONE_STATUS
 from services.telegram_ux import (
     comincia_traduzione_markup,
@@ -66,16 +62,6 @@ gemini_service = GeminiService()
 bot = TeleBot(settings.telegram_token)
 
 
-class EmptyLearningContextError(ValueError):
-    """The learning context is empty; no exercise can be built.
-
-    Raised instead of failing silently: an empty context used
-    to swallow "ancora" with no reply at all (2026-12-14).
-    Callers notify the user (morning send / traduzione) or record
-    a failed next-exercise generation (retried on trigger).
-    """
-
-
 @dataclass
 class DailyContent:
     """One user's daily word + exercise, generated or stored."""
@@ -86,35 +72,64 @@ class DailyContent:
     level: str | None = None
 
 
+def _lesson_titles(chat_id, level) -> list[str]:
+    """Lesson titles of the user's level: topics covered.
+
+    DB first (list_lesson_chapters), seed file fallback so a
+    lessons outage never blocks the exercise. Placeholder
+    chapters are dropped.
+    """
+    lvl = Prompts.normalise_level(level)
+    try:
+        chapters = storage_service.list_lesson_chapters(chat_id, lvl)
+        titles = [str(c.get("title_it") or "").strip()
+                  for c in chapters or []]
+        titles = [t for t in titles
+                  if t and "placeholder" not in t.lower()]
+        if titles:
+            return titles
+    except Exception as e:
+        logger.warning(
+            "Could not read lesson titles for chat %s: %s",
+            chat_id, e,
+        )
+    try:
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            seed = json.load(fh)
+        chapters = seed["levels"][lvl]["chapters"]
+        return [c["title_it"] for c in chapters
+                if "placeholder" not in c["title_it"].lower()]
+    except Exception as e:
+        logger.warning("Lesson seed titles unavailable: %s", e)
+        return []
+
+
 def generate_daily_content(
     chat_id,
     *,
     today_str: str,
     include_word: bool,
+    on_demand: bool = False,
 ) -> DailyContent:
     """Generates one user's daily exercise (+ word of the day).
 
     Generation only -- nothing is sent and no context is
     updated here, so the same code serves async next-exercise
     generation (store the result) and the synchronous
-    fallback at send time. Raises
-    EmptyLearningContextError on an empty context and whatever
+    fallback at send time. Raises whatever
     Gemini raises on failure; a word-of-the-day failure never
     blocks the exercise (the content simply has no word).
     """
-    # Learning context for this chat (Oracle: common level word
-    # list + personal word-list blob).
-    context_text = storage_service.get_context(chat_id)
-    if not context_text or not str(context_text).strip():
-        raise EmptyLearningContextError(
-            f"learning context for chat {chat_id} is empty"
-        )
-
-    # The prompt is framed as certificate-exam preparation for
-    # the user's level from the DB (users.level_code, fallback
-    # A1). The teacher sentence is
-    # added at prompt assembly, never stored in the word-list
-    # context.
+    # Redesign (Federico, 2026-12-29): no word-list
+    # constraint -- sampled mandatory words produced word
+    # salad. The prompt gets the lesson titles of the
+    # user's level (topics covered, from DB, seed fallback)
+    # and one theme: deterministic daily rotation for the
+    # morning exercise, random on demand so repeated taps
+    # vary.
     try:
         level = storage_service.get_user_level(chat_id)
     except Exception as e:
@@ -122,32 +137,18 @@ def generate_daily_content(
             "Could not read user level for chat %s: %s", chat_id, e,
         )
         level = None
-
-    # Only 10 sampled words go to the LLM, never the whole
-    # context: the full list is large and mostly German, which
-    # made Gemini write the exercise in German instead of
-    # Italian (Federico, 2026-12-20). Unparseable context
-    # (no word = translation lines) falls back to a bounded
-    # 2000-char slice, so the prompt stays bounded anyway.
-    sampled = sample_context_words(
-        context_text, count=EXERCISE_WORD_COUNT)
-    if sampled:
-        words_block = format_word_entries(sampled)
-    else:
-        words_block = "\n".join(
-            line for line in str(context_text).splitlines()
-            if line.strip()
-        )[:2000]
+    lesson_titles = _lesson_titles(chat_id, level)
+    theme = random_theme() if on_demand else theme_for_date(today_str)
     logger.info(
-        "Exercise prompt for chat %s: %d sampled words "
-        "(context %d chars).",
-        chat_id, len(sampled), len(str(context_text)),
+        "Exercise prompt for chat %s: level %s, %d lesson "
+        "titles, theme %r.",
+        chat_id, level, len(lesson_titles), theme,
     )
 
     # Structured JSON reply, validated: a clearly German,
     # empty/unparseable, or sparsely glossed text is retried
     # once with an explicit correction note and the same
-    # sampled words; a second failure raises, so callers
+    # theme/titles; a second failure raises, so callers
     # notify / record the failure instead of sending a German
     # "exercise" or one missing the German equivalents after
     # its nouns, verbs and adjectives.
@@ -155,8 +156,8 @@ def generate_daily_content(
     retry_note = ""
     for attempt in (1, 2):
         prompt = Prompts.daily_exercise(
-            context=words_block, level=level,
-            retry_note=retry_note,
+            lesson_titles=lesson_titles, theme=theme,
+            level=level, retry_note=retry_note,
         )
         gemini_reply = gemini_service.generate_content(prompt)
         candidate = parse_exercise_reply(
@@ -185,8 +186,7 @@ def generate_daily_content(
             retry_note = (
                 "Il tentativo precedente non era valido: il "
                 "testo era in tedesco o vuoto. Scrivi il testo "
-                "IN ITALIANO, usando le traduzioni italiane "
-                "delle parole elencate, con l'equivalente "
+                "IN ITALIANO, con l'equivalente "
                 "tedesco tra parentesi dopo ogni sostantivo, "
                 "verbo e aggettivo, e rispondi solo con il "
                 "JSON richiesto."
@@ -291,6 +291,7 @@ def _generate_and_store_next(chat_id) -> None:
             chat_id,
             today_str=now.strftime("%Y-%m-%d"),
             include_word=False,
+            on_demand=True,
         )
         storage_service.save_next_exercise(
             chat_id, content.exercise_text,
@@ -526,21 +527,6 @@ def send_daily_content(
     update_progress_card(bot, storage_service, chat_id)
 
 
-def _notify_empty_context(chat_id) -> None:
-    try:
-        bot.send_message(
-            chat_id,
-            "⚠️ Non riesco a generare l'esercizio: il "
-            "contesto di apprendimento è vuoto. "
-            "Riprova più tardi o scrivi 'context' "
-            "per controllare.",
-        )
-    except Exception as tg_err:
-        logger.error(
-            "Failed to send empty-context notice: %s", tg_err,
-        )
-
-
 def _is_telegram_403(error) -> bool:
     """True for Telegram 403 (user blocked the bot): permanent,
     park the sent_daily row instead of burning retries."""
@@ -601,22 +587,6 @@ def _send_one_morning_user(
                 include_word=True,
             )
             generated_on_the_fly = True
-        except EmptyLearningContextError:
-            logger.warning(
-                "Learning context for chat %s is empty; "
-                "cannot generate exercise.", chat_id,
-            )
-            _notify_empty_context(chat_id)
-            try:
-                save_last_run_date(
-                    storage_service, today_str, chat_id=chat_id,
-                )
-            except Exception as e:
-                logger.error(
-                    "Could not save last run date for chat %s: %s",
-                    chat_id, e,
-                )
-            return "failed"
         except Exception as e:
             logger.error(
                 "Morning fallback generation failed for chat %s: %s",
@@ -827,10 +797,8 @@ def _run_traduzione(chat_id) -> None:
                 chat_id,
                 today_str=today_str,
                 include_word=False,
+                on_demand=True,
             )
-        except EmptyLearningContextError:
-            _notify_empty_context(chat_id)
-            return
         except Exception as e:
             logger.error(
                 "Traduzione fallback generation failed for chat %s: %s",

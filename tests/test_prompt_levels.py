@@ -34,7 +34,7 @@ def render_all_prompts(level):
         "word_of_day": Prompts.word_of_day("der Hund", "il cane", level),
         "new_word_pick": Prompts.new_word_pick(level, avoid_word="der Hund"),
         "audio_translation": Prompts.audio_translation(CONTEXT, level),
-        "daily_exercise": Prompts.daily_exercise(CONTEXT, level),
+        "daily_exercise": Prompts.daily_exercise(["Titolo lezione"], "il mercato", level),
         "exercise_correction": Prompts.exercise_correction(
             CONTEXT, "Ich habe ein Hund.", level),
         "correction_study_guide_html": Prompts.correction_study_guide_html(

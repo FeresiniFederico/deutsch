@@ -209,40 +209,32 @@ CRITICAL INSTRUCTIONS:
 """
 
     @staticmethod
-    def daily_exercise(context: str, level: str | None = None,
+    def daily_exercise(lesson_titles=None, theme: str = "",
+                       level: str | None = None,
                        retry_note: str = "") -> str:
         """Structured prompt for the traduzione exercise.
 
-        ``context`` is NOT the whole learning context: the
-        caller samples 10 ``German = Italian`` entries from it
-        (services/word_list.sample_context_words) and passes
-        only those. Sending the full, mostly German word list
-        made Gemini too often write the exercise itself in
-        German instead of Italian (Federico, 2026-12-20).
-
-        The prompt is structured (role / task / words / rules /
-        example / output schema) and written in Italian, and
-        the reply must be JSON only; the caller parses it and
-        rejects a clearly German or sparsely glossed text,
-        retrying once with ``retry_note`` set. Every noun,
-        verb and adjective carries its German equivalent in
-        parentheses (Federico, 2026-12-21: capping the glosses
-        at five new words was a regression). The topic is
-        Gemini's free choice: the historical-event inspiration
-        section was removed at Federico's request 2026-12-22.
-        The user's DB level is sent both in the teacher
-        sentence and in the task section.
-
-        Coherence (Federico, 2026-12-22: the text made no
-        sense): 20 mandatory unrelated words in 5-6 sentences
-        forced word salad. Now 10 sampled words, at least 8
-        to use, ill-fitting words skipped rather than forced,
-        one concrete situation with the same people in
-        logical order, and a hidden ``scenario`` plan field
-        written before the text in the same JSON reply.
+        Redesign (Federico, 2026-12-29): no word-list
+        constraint. Forcing sampled words into 5-6 sentences
+        produced incoherent word salad even at 8-of-10. The
+        prompt instead receives the lesson titles of the
+        user's level (the topics covered) and one theme from
+        services.exercise_themes (daily rotation / random
+        on demand), and Gemini writes a coherent Italian
+        text at the user's level. Every noun, verb
+        (infinitive) and adjective (basic form) still
+        carries its German equivalent in parentheses
+        (Federico, 2026-12-21). JSON reply with a hidden
+        ``scenario`` plan field; caller validates Italian +
+        gloss density and retries once with ``retry_note``.
         """
         lvl = Prompts.normalise_level(level)
         retry = f"\n*** ATTENZIONE ***\n{retry_note}\n" if retry_note else ""
+        titles = [str(t).strip() for t in (lesson_titles or [])
+                  if str(t).strip()]
+        titles_block = "\n".join(f"- {t}" for t in titles) or \
+            f"- (temi del livello {lvl})"
+        theme_line = theme.strip() or "una situazione quotidiana"
         return f"""
 {Prompts.teacher_sentence(lvl)}
 {retry}
@@ -252,29 +244,26 @@ tradurre in tedesco. Il testo è l'esercizio: deve essere in
 italiano, NON in tedesco. Circa 5-6 frasi coerenti, adatte a
 uno studente di livello {lvl} che prepara l'esame di
 certificazione {lvl}: frasi anche complesse, con subordinate,
-ma vocabolario e grammatica da livello {lvl}. Scegli
-liberamente l'argomento e la situazione del testo, come
-preferisci, ma il testo deve raccontare UNA sola situazione
-concreta e quotidiana, con le stesse persone dall'inizio
-alla fine: ogni frase deve seguire logicamente dalla
-precedente, in ordine temporale o causale, senza salti di
-argomento e senza collegamenti forzati. Prima di scrivere
-il testo, decidi la situazione (dove, chi, cosa succede) e
-mettila nel campo "scenario" della risposta: il testo deve
-poi seguire quello scenario.
+ma vocabolario e grammatica da livello {lvl}. Il testo deve
+raccontare UNA sola situazione concreta, con le stesse
+persone dall'inizio alla fine: ogni frase deve seguire
+logicamente dalla precedente, in ordine temporale o causale,
+senza salti di argomento e senza collegamenti forzati.
+Prima di scrivere il testo, decidi la situazione (dove,
+chi, cosa succede) e mettila nel campo "scenario" della
+risposta: il testo deve poi seguire quello scenario.
 
-*** Parole da usare ***
-Queste sono le parole che lo studente sta imparando, nel
-formato "parola tedesca = traduzione italiana". Usa nel testo
-italiano le TRADUZIONI ITALIANE di almeno 8 di queste parole
-(anche in forma flessa: plurale, coniugata, ecc.), in modo
-naturale e solo dove hanno senso nella situazione che hai
-scelto: se una parola non ci sta naturalmente, NON forzarla
-e non inventare collegamenti assurdi per farla entrare —
-saltala. La coerenza del racconto viene prima delle parole:
-<parole_da_usare>
-{context}
-</parole_da_usare>
+*** Tematica di oggi ***
+{theme_line}
+
+*** Temi affrontati nelle lezioni di livello {lvl} ***
+Questi sono i titoli delle lezioni del livello dello
+studente: sono i temi grammaticali che ha affrontato.
+Usa grammatica e vocabolario coerenti con questi temi e
+con il livello {lvl}, in modo naturale nella situazione:
+<titoli_lezioni>
+{titles_block}
+</titoli_lezioni>
 
 *** Regole vincolanti ***
 1. Il testo è IN ITALIANO. Nessuna frase in tedesco.
@@ -283,10 +272,9 @@ saltala. La coerenza del racconto viene prima delle parole:
    immediatamente. Devi mettere l'equivalente tedesco tra
    parentesi dopo OGNI sostantivo, OGNI verbo e OGNI
    aggettivo del testo italiano: ogni occorrenza, anche se
-   la parola si ripete, anche se è nell'elenco delle parole
-   da usare e anche se non è una parola nuova. Non c'è un
-   numero massimo di equivalenti: non limitarti a poche
-   parole.
+   la parola si ripete e anche se non è una parola nuova.
+   Non c'è un numero massimo di equivalenti: non limitarti
+   a poche parole.
    - Sostantivi: articolo determinativo + sostantivo al
      nominativo singolare, senza declinazione, anche se nel
      testo italiano il sostantivo è plurale. Esempio:
@@ -306,20 +294,17 @@ saltala. La coerenza del racconto viene prima delle parole:
 4. Niente titolo, introduzione, saluto o spiegazioni.
 5. Controllo finale di coerenza: rileggi il testo senza le
    parentesi, come lo leggerebbe una persona. Se una frase
-   non segue logicamente dalla precedente, o una parola
-   dell'elenco è entrata in modo forzato, riscrivi quella
-   frase o togli quella parola.
+   non segue logicamente dalla precedente, riscrivila.
 
 *** Esempio (solo come modello di forma) ***
-{{"scenario": "Io e mia sorella andiamo al mercato la mattina a comprare il pane.", "italian_text": "Ieri mattina (der Morgen) sono (sein) andato (gehen) al mercato (der Markt) con mia sorella (die Schwester) perché volevamo (wollen) comprare (kaufen) il pane (das Brot) fresco (frisch). La piazza (der Platz) era (sein) piena (voll) di gente (die Leute) e il sole (die Sonne) splendeva (scheinen) sulle case (das Haus) vecchie (alt) della città (die Stadt).", "used_words": ["der Markt", "die Schwester", "das Brot"]}}
+{{"scenario": "Io e mia sorella andiamo al mercato la mattina a comprare il pane.", "italian_text": "Ieri mattina (der Morgen) sono (sein) andato (gehen) al mercato (der Markt) con mia sorella (die Schwester) perché volevamo (wollen) comprare (kaufen) il pane (das Brot) fresco (frisch). La piazza (der Platz) era (sein) piena (voll) di gente (die Leute) e il sole (die Sonne) splendeva (scheinen) sulle case (das Haus) vecchie (alt) della città (die Stadt)."}}
 
 *** Formato di risposta ***
 Rispondi SOLO con un oggetto JSON valido, senza markdown e
 senza testo fuori dal JSON, con esattamente queste chiavi:
 {{
   "scenario": "Una frase: la situazione concreta del testo (dove, chi, cosa succede). Serve solo a te per pianificare: lo studente non la vedrà",
-  "italian_text": "Il testo in italiano da tradurre, circa 5-6 frasi, con l'equivalente tedesco tra parentesi dopo ogni sostantivo (articolo + nominativo singolare), ogni verbo (infinito) e ogni aggettivo (forma base)",
-  "used_words": ["le parole tedesche dell'elenco la cui traduzione italiana hai usato nel testo"]
+  "italian_text": "Il testo in italiano da tradurre, circa 5-6 frasi, con l'equivalente tedesco tra parentesi dopo ogni sostantivo (articolo + nominativo singolare), ogni verbo (infinito) e ogni aggettivo (forma base)"
 }}
 """
 

@@ -53,11 +53,14 @@ class TestBotModules(unittest.TestCase):
     def test_prompts_generation(self):
         """Verify prompt templates generation and marker inclusion."""
         context = "Vocabolario A2: il cane, il gatto"
-        standard_prompt = Prompts.daily_exercise(context=context)
+        standard_prompt = Prompts.daily_exercise(
+            lesson_titles=["Il dativo e le preposizioni di luogo"],
+            theme="fare la spesa al mercato", level="A2")
         # The daily prompt is structured Italian;
         # assert on its current stable wording, not the old phrase.
         self.assertIn("Scrivi un breve testo IN ITALIANO", standard_prompt)
-        self.assertIn(context, standard_prompt)
+        self.assertIn("Il dativo", standard_prompt)
+        self.assertIn("fare la spesa al mercato", standard_prompt)
         self.assertNotIn("ECCO IL RIASSUNTO", standard_prompt)
         self.assertNotIn("Context Update", standard_prompt)
 

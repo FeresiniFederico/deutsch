@@ -1,15 +1,11 @@
-"""Traduzione exercise: 10 sampled words, structured prompt,
-Italian + gloss validation with one retry.
+"""Traduzione exercise: lesson titles + rotating theme.
 
-The full learning context is large and mostly German; sending
-it whole made Gemini write the exercise in German instead of
-Italian (Federico, 2026-12-20). Only 10 random
-``word = translation`` entries go to the LLM now, the prompt
-is structured Italian with a JSON output schema, and a
-clearly German reply is retried once. Every noun, verb and
-adjective must carry its German equivalent in parentheses;
-a sparsely glossed reply is likewise retried once
-(Federico, 2026-12-21 regression).
+Redesign (Federico, 2026-12-29): no word-list constraint --
+mandatory sampled words produced incoherent word salad. The
+prompt carries the lesson titles of the user's level and one
+of 20 themes (daily rotation, random on demand). Every noun,
+verb and adjective still carries its German equivalent in
+parentheses; Italian + gloss validation with one retry.
 """
 import json
 import os
@@ -31,10 +27,8 @@ from services.exercise_text import (
     is_probably_german,
     parse_exercise_reply,
 )
-from services.word_list import (
-    EXERCISE_WORD_COUNT,
-    format_word_entries,
-    sample_context_words,
+from services.exercise_themes import (
+    EXERCISE_THEMES, random_theme, theme_for_date,
 )
 
 CONTEXT = "\n".join(
@@ -59,90 +53,68 @@ SPARSE_TEXT = (
 )
 
 
-class TestSampling(unittest.TestCase):
-    def test_samples_exactly_10_without_replacement(self):
-        sampled = sample_context_words(
-            CONTEXT, rng=random.Random(42))
-        self.assertEqual(len(sampled), EXERCISE_WORD_COUNT)
-        self.assertEqual(
-            len({e["back"] for e in sampled}), EXERCISE_WORD_COUNT)
+TITLES = ["Il dativo e le preposizioni di luogo",
+          "Verbi modali: posso, devo, voglio"]
 
-    def test_small_context_samples_everything(self):
-        sampled = sample_context_words(
-            "der Hund = il cane\ntreu = fedele",
-            rng=random.Random(1))
-        self.assertEqual(len(sampled), 2)
 
-    def test_prompt_contains_only_sampled_words(self):
-        sampled = sample_context_words(
-            CONTEXT, rng=random.Random(42))
+class TestThemesAndPrompt(unittest.TestCase):
+    def test_twenty_diverse_themes_daily_rotation(self):
+        self.assertEqual(len(EXERCISE_THEMES), 20)
+        self.assertEqual(len(set(EXERCISE_THEMES)), 20)
+        # Deterministic by date, advances next day, cycles 20.
+        self.assertEqual(theme_for_date("2026-12-29"),
+                         theme_for_date("2026-12-29"))
+        self.assertNotEqual(theme_for_date("2026-12-29"),
+                            theme_for_date("2026-12-30"))
+        self.assertEqual(theme_for_date("2026-12-29"),
+                         theme_for_date("2027-01-18"))
+        self.assertIn(random_theme(random.Random(1)),
+                      EXERCISE_THEMES)
+
+    def test_prompt_has_titles_theme_no_word_constraint(self):
         prompt = Prompts.daily_exercise(
-            format_word_entries(sampled), level="B1")
-        for entry in sampled:
-            self.assertIn(entry["back"], prompt)
-        unsampled = [
-            f"das Wort{i}" for i in range(100)
-            if f"das Wort{i}" not in {e["back"] for e in sampled}
-        ]
-        for word in unsampled:
-            self.assertNotIn(f"\n{word} = ", prompt)
+            TITLES, theme="fare la spesa al mercato", level="A2")
+        for t in TITLES:
+            self.assertIn(t, prompt)
+        self.assertIn("fare la spesa al mercato", prompt)
+        self.assertIn("Temi affrontati nelle lezioni", prompt)
+        self.assertIn("<titoli_lezioni>", prompt)
+        # Word constraint removed, not inverted into a ban.
+        self.assertNotIn("parole_da_usare", prompt)
+        self.assertNotIn("almeno 8", prompt)
+        self.assertNotIn("used_words", prompt)
+        self.assertNotIn("non usare", prompt.lower())
 
     def test_prompt_is_structured_italian_json(self):
         prompt = Prompts.daily_exercise(
-            "der Hund = il cane", level="B1")
+            TITLES, theme="il mercato", level="B1")
         self.assertIn("*** Compito ***", prompt)
         self.assertIn("IN ITALIANO", prompt)
         self.assertIn("NON in tedesco", prompt)
-        self.assertIn("<parole_da_usare>", prompt)
         self.assertIn('"italian_text"', prompt)
-        self.assertIn('"used_words"', prompt)
         self.assertIn('"scenario"', prompt)
         self.assertIn("SOLO con un oggetto JSON", prompt)
-
-    def test_prompt_free_topic_no_historical_request(self):
-        prompt = Prompts.daily_exercise(
-            "der Hund = il cane", level="A2")
-        self.assertNotIn("Ispirazione storica", prompt)
-        self.assertNotIn("Basa la storia", prompt)
-        self.assertIn("Scegli", prompt)
-        self.assertIn("liberamente l'argomento", prompt)
-        self.assertNotIn("non deve", prompt)
-        self.assertNotIn("evento storico", prompt)
-        # DB level is sent in teacher sentence and task.
-        self.assertIn("certificazione di livello A2", prompt)
-        self.assertIn("studente di livello A2", prompt)
+        self.assertIn("certificazione di livello B1", prompt)
+        self.assertIn("studente di livello B1", prompt)
 
     def test_prompt_coherence_contract(self):
         prompt = Prompts.daily_exercise(
-            "der Hund = il cane", level="A2")
-        # 2026-12-22: 20 mandatory unrelated words made word
-        # salad. At least 8 of 10, skip ill-fitting words,
-        # one situation, same people, logical order, hidden
-        # scenario plan, final coherence self-check.
-        self.assertIn("almeno 8 di queste parole", prompt)
-        self.assertNotIn("di tutte queste parole", prompt)
-        self.assertIn("NON forzarla", prompt)
+            TITLES, theme="il mercato", level="A2")
         self.assertIn("UNA sola situazione", prompt)
-        self.assertIn("stesse persone", prompt)
+        self.assertIn("stesse", prompt)
         self.assertIn("senza salti di", prompt)
         self.assertIn("Controllo finale di coerenza", prompt)
-        self.assertEqual(EXERCISE_WORD_COUNT, 10)
 
     def test_prompt_glosses_every_noun_verb_adjective(self):
         prompt = Prompts.daily_exercise(
-            "der Hund = il cane", level="B1")
-        # Every occurrence, no cap (2026-12-21 regression:
-        # the prompt used to allow at most 5 new words).
+            TITLES, theme="il mercato", level="B1")
         self.assertIn("dopo OGNI sostantivo, OGNI verbo e OGNI", prompt)
         self.assertIn("Non c'è un", prompt)
         self.assertIn("numero massimo di equivalenti", prompt)
         self.assertNotIn("al massimo 5", prompt)
-        # Forms: noun with article, nominative singular;
-        # verb infinitive; adjective base form.
         self.assertIn("nominativo singolare", prompt)
         self.assertIn("Verbi: infinito, mai coniugato", prompt)
         self.assertIn("Aggettivi: forma base", prompt)
-        # The example itself is fully glossed.
         self.assertIn("mercato (der Markt)", prompt)
         self.assertIn("volevamo (wollen)", prompt)
         self.assertIn("fresco (frisch)", prompt)
@@ -185,8 +157,9 @@ class TestGenerationRetry(unittest.TestCase):
         import bot as bot_module
 
         storage = MagicMock()
-        storage.get_context.return_value = CONTEXT
         storage.get_user_level.return_value = "B1"
+        storage.list_lesson_chapters.return_value = [
+            {"title_it": t} for t in TITLES]
         gemini = MagicMock()
         gemini.generate_content.side_effect = replies
         with patch.object(bot_module, "storage_service", storage), \
@@ -231,16 +204,15 @@ class TestGenerationRetry(unittest.TestCase):
                             "used_words": []}),
             ])
 
-    def test_prompt_sent_has_only_20_words(self):
+    def test_prompt_sent_has_titles_and_daily_theme(self):
         _content, gemini = self._generate([
-            json.dumps({"italian_text": ITALIAN_TEXT,
-                        "used_words": []}),
+            json.dumps({"italian_text": ITALIAN_TEXT}),
         ])
         prompt = gemini.generate_content.call_args.args[0]
-        block = prompt.split("<parole_da_usare>")[1].split(
-            "</parole_da_usare>")[0]
-        lines = [l for l in block.splitlines() if " = " in l]
-        self.assertEqual(len(lines), EXERCISE_WORD_COUNT)
+        for t in TITLES:
+            self.assertIn(t, prompt)
+        self.assertIn(theme_for_date("2026-12-20"), prompt)
+        self.assertNotIn("parole_da_usare", prompt)
 
     def test_two_german_replies_raise(self):
         with self.assertRaises(ValueError):
