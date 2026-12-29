@@ -348,6 +348,15 @@ class TestSeed(unittest.TestCase):
             "(ein → einen)", exercise_4["prompt"])
         self.assertEqual(
             exercise_4["payload"]["accepted"], ["einen"])
+        exercise_9 = next(
+            e for e in chapter["exercises"]
+            if e["slug"] == "a11-06-09")
+        self.assertEqual(
+            exercise_9["payload"]["accepted"],
+            ["Magst du Käse? Ja, ich mag ihn",
+             "Magst du den Käse? Ja, ich mag ihn"])
+        self.assertIn("in generale", exercise_9["explanation_it"])
+        self.assertIn("specifico", exercise_9["explanation_it"])
         # Three-column pronoun paradigm in the classic seed,
         # so the fallback shows the same transformation.
         self.assertIn(
