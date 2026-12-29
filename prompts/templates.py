@@ -234,7 +234,7 @@ CRITICAL INSTRUCTIONS:
                   if str(t).strip()]
         titles_block = "\n".join(f"- {t}" for t in titles) or \
             f"- (temi del livello {lvl})"
-        theme_line = theme.strip() or "una situazione quotidiana"
+        theme_line = theme.strip() or "un tema di attualità"
         return f"""
 {Prompts.teacher_sentence(lvl)}
 {retry}
@@ -255,6 +255,9 @@ risposta: il testo deve poi seguire quello scenario.
 
 *** Tematica di oggi ***
 {theme_line}
+È un tema ampio e generico: scegli tu un aspetto concreto
+e specifico del tema e costruisci intorno a quello l'unica
+situazione del testo, senza restare sul generico.
 
 *** Temi affrontati nelle lezioni di livello {lvl} ***
 Questi sono i titoli delle lezioni del livello dello

@@ -70,13 +70,22 @@ class TestThemesAndPrompt(unittest.TestCase):
                          theme_for_date("2027-01-18"))
         self.assertIn(random_theme(random.Random(1)),
                       EXERCISE_THEMES)
+        # Broad, generic themes (Federico, 2026-12-29), not
+        # scripted specific settings.
+        self.assertIn("un evento storico", EXERCISE_THEMES)
+        self.assertIn(
+            "una discussione su un tema di attualità",
+            EXERCISE_THEMES)
+        self.assertNotIn("fare la spesa al mercato",
+                         EXERCISE_THEMES)
 
     def test_prompt_has_titles_theme_no_word_constraint(self):
         prompt = Prompts.daily_exercise(
-            TITLES, theme="fare la spesa al mercato", level="A2")
+            TITLES, theme="un evento storico", level="A2")
         for t in TITLES:
             self.assertIn(t, prompt)
-        self.assertIn("fare la spesa al mercato", prompt)
+        self.assertIn("un evento storico", prompt)
+        self.assertIn("tema ampio e generico", prompt)
         self.assertIn("Temi affrontati nelle lezioni", prompt)
         self.assertIn("<titoli_lezioni>", prompt)
         # Word constraint removed, not inverted into a ban.
