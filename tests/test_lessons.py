@@ -228,6 +228,34 @@ class TestSeed(unittest.TestCase):
         data["levels"]["A2"]["chapters"][-1]["position"] = 10
         self.assertTrue(engine.validate_seed(data))
 
+    def test_a1_lesson_5_tables_survive_telegram_chunks(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        chapter = next(
+            c for c in data["levels"]["A1"]["chapters"]
+            if c["slug"] == "preposizioni-di-luogo-hotel-citta")
+        content = chapter["content"]
+        # Aligned Telegram tables for every dative paradigm.
+        self.assertGreaterEqual(content.count("<pre>"), 8)
+        for row in (
+                "masch.   der  → dem",
+                "femm.    einer   keiner",
+                "euer   eurem    eurer    euren",
+                "zu  + der = zur",
+                "gegenüber  di fronte a"):
+            self.assertIn(row, content)
+        # The naive message splitter must not cut a table or
+        # the expandable error box in half.
+        for part in lh._chunks(content):
+            self.assertEqual(part.count("<pre>"),
+                             part.count("</pre>"))
+            self.assertEqual(part.count("<blockquote"),
+                             part.count("</blockquote>"))
+
     def test_seed_loader_binds_are_not_oracle_reserved(self):
         # Regression: the level bind was named after the LEVEL
         # reserved word, which Oracle rejects as a bind name
