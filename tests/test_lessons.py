@@ -443,6 +443,84 @@ class TestSeed(unittest.TestCase):
         # Example sentences stay prose lists, not tables.
         self.assertIn("<li><i>Ich kann heute nicht", modal)
 
+    def test_all_lesson_tables_columns_populated(self):
+        # Regression (A1 lesson 4): a table was created with
+        # Articolo | Nominativo | Accusativo columns, but every
+        # transformation sat in the Nominativo cell and the
+        # Accusativo column rendered empty.  Audit every table
+        # in every lesson: uniform cell count per row and no
+        # empty cell anywhere.
+        import re
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        total = 0
+        for level in ("A1", "A2", "B1"):
+            for chapter in data["levels"][level]["chapters"]:
+                rich = lesson_rich.lesson_rich_html(
+                    chapter["content"])
+                for table in re.findall(
+                        r"<table.*?</table>", rich, re.DOTALL):
+                    total += 1
+                    rows = [
+                        re.findall(r"<t[hd]>(.*?)</t[hd]>", row)
+                        for row in re.findall(
+                            r"<tr>(.*?)</tr>", table, re.DOTALL)]
+                    widths = {len(row) for row in rows}
+                    self.assertEqual(
+                        len(widths), 1,
+                        f"{level} {chapter['slug']}: {rows}")
+                    self.assertGreaterEqual(widths.pop(), 2)
+                    for row in rows:
+                        for cell in row:
+                            self.assertTrue(
+                                cell.strip(),
+                                f"{level} {chapter['slug']}: {rows}")
+        self.assertGreaterEqual(total, 80)
+
+        # Lesson 4 specifically: der/ein/kein/mein land in the
+        # Nominativo column, den/einen/keinen/meinen in the
+        # Accusativo column.
+        chapter = next(
+            c for c in data["levels"]["A1"]["chapters"]
+            if c["slug"] == "negazione-nicht-kein")
+        rich = lesson_rich.lesson_rich_html(chapter["content"])
+        self.assertIn(
+            "<tr><th>Articolo</th><th>Nominativo</th>"
+            "<th>Accusativo</th></tr>", rich)
+        for row in (
+                "<tr><td>determinativo (masch.)</td>"
+                "<td>der</td><td>den</td></tr>",
+                "<tr><td>indeterminativo (masch.)</td>"
+                "<td>ein</td><td>einen</td></tr>",
+                "<tr><td>kein (masch.)</td>"
+                "<td>kein</td><td>keinen</td></tr>",
+                "<tr><td>possessivo mein (masch.)</td>"
+                "<td>mein</td><td>meinen</td></tr>",
+                "<tr><td>determinativo (femm.)</td>"
+                "<td>die</td><td>die</td></tr>"):
+            self.assertIn(row, rich)
+
+    def test_inconsistent_grid_never_empty_table_cells(self):
+        # The converter must not pad/truncate a ragged grid
+        # into a table with empty or shifted cells: it stays
+        # preformatted (pre) or a prose list (bullets).
+        rich = lesson_rich.lesson_rich_html(
+            "<pre>Articolo  Nominativo  Accusativo\n"
+            "determinativo  der → den, die → die</pre>")
+        self.assertNotIn("<table", rich)
+        self.assertIn("<pre>", rich)
+        rich = lesson_rich.lesson_rich_html(
+            "<b>Articolo</b> · <b>Nominativo</b> · "
+            "<b>Accusativo</b>\n"
+            "• <b>determinativo</b>: der → den, die → die\n"
+            "• <b>kein</b>: kein → keinen, keine → keine")
+        self.assertNotIn("<table", rich)
+        self.assertNotIn("<td></td>", rich)
+
     def test_open_chapter_without_pre_still_rich(self):
         # Regression: gating rich delivery on "<pre>" sent
         # lessons whose stored content predated the table seed
