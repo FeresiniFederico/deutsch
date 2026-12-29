@@ -6,31 +6,39 @@ the lesson titles of the user's level as the topics covered
 and one theme from this list: the morning exercise rotates
 deterministically by date, on-demand exercises pick at random
 so repeated taps vary.
+
+The themes are deliberately broad and generic (Federico,
+2026-12-29): a specific setting such as "fare la spesa al
+mercato" scripts the same scene every time, while a broad
+theme such as "un evento storico" leaves the model free to
+pick a different concrete angle on each generation. The
+prompt tells it to choose one specific aspect of the theme
+and build a single coherent situation around it.
 """
 import random
 from datetime import date
 
 EXERCISE_THEMES = (
-    "la routine del mattino e la colazione",
-    "una giornata di lavoro in ufficio",
-    "fare la spesa al mercato",
-    "cucinare una cena per gli amici",
-    "un viaggio in treno verso un'altra città",
-    "il tempo atmosferico e i piani per il fine settimana",
-    "la casa: stanze, mobili e piccoli lavori",
-    "la famiglia e una visita ai genitori",
-    "lo sport e una passeggiata in montagna",
-    "dal medico: salute e appuntamenti",
-    "al ristorante con un amico",
-    "la scuola e un corso serale",
-    "comprare vestiti in un negozio",
-    "un compleanno e i regali",
-    "le vacanze al mare o in un paese straniero",
-    "i mezzi di trasporto in città",
-    "un hobby: musica, lettura o giardinaggio",
-    "telefonare per prenotare o chiedere informazioni",
-    "il quartiere: vicini, negozi e strade",
-    "progetti per il futuro e desideri",
+    "un evento storico",
+    "una discussione su un tema di attualità",
+    "scienza e tecnologia",
+    "la società e i cambiamenti sociali",
+    "cultura e tradizioni",
+    "economia e denaro",
+    "ambiente e clima",
+    "salute e benessere",
+    "educazione e scuola",
+    "il lavoro e il suo futuro",
+    "la città e la vita urbana",
+    "viaggi e paesi del mondo",
+    "sport",
+    "arte",
+    "filosofia ed etica",
+    "famiglia e relazioni",
+    "cibo e cucina",
+    "natura e animali",
+    "media e informazione",
+    "sogni e progetti per il futuro",
 )
 
 
