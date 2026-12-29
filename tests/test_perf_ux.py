@@ -363,7 +363,7 @@ class TestTraduzioneButtonAndLesson(unittest.TestCase):
 
 class TestExerciseOnlyText(unittest.TestCase):
     def test_prompt_strict_output_rule(self):
-        prompt = Prompts.daily_exercise("ctx", level="A2")
+        prompt = Prompts.daily_exercise(["Titolo"], theme="il mercato", level="A2")
         if True:
             self.assertIn("IN ITALIANO", prompt)
             self.assertIn("NON in tedesco", prompt)

@@ -391,6 +391,13 @@ class BotFakeStorage(FakePregenStorage):
     def get_user_level(self, chat_id=None):
         return "A1"
 
+    def list_lesson_chapters(self, chat_id, level):
+        # FAILME in a title reaches the exercise prompt, so
+        # gemini_fake raises: failure injection for tests.
+        ctx = self.contexts.get(chat_id, "")
+        title = "FAILME" if "FAILME" in ctx else "Il dativo"
+        return [{"title_it": title}]
+
     def get_last_word_of_day(self, chat_id=None):
         return self.last_word.get(chat_id)
 
