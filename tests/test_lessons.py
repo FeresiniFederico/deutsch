@@ -339,7 +339,37 @@ class TestSeed(unittest.TestCase):
             c for c in data["levels"]["A1"]["chapters"]
             if c["slug"] == "pronomi-accusativo-cibo-ristorante")
         content = chapter["content"]
-        self.assertEqual(len(chapter["exercises"]), 10)
+        # 12, not the usual 10: accusative pronouns, every
+        # dative pronoun and restaurant phrases all need room.
+        self.assertEqual(len(chapter["exercises"]), 12)
+        by_slug = {e["slug"]: e for e in chapter["exercises"]}
+        # Every dative pronoun is a correct answer somewhere:
+        # mir (contrast with mich), dir, ihr, euch, uns,
+        # ihm + ihnen, formal Ihnen.
+        self.assertIn(
+            "Du hilfst mir.",
+            by_slug["a11-06-03"]["payload"]["options"][
+                by_slug["a11-06-03"]["payload"]["correct_index"]])
+        self.assertEqual(
+            by_slug["a11-06-06"]["payload"]["accepted"],
+            ["Ich gebe dir die Speisekarte"])
+        self.assertEqual(
+            by_slug["a11-06-07"]["payload"]["accepted"], ["ihr"])
+        self.assertEqual(
+            by_slug["a11-06-08"]["payload"]["accepted"], ["euch"])
+        self.assertIn(
+            "dativo", by_slug["a11-06-08"]["prompt"])
+        self.assertEqual(
+            by_slug["a11-06-10"]["payload"]["accepted"], ["uns"])
+        self.assertEqual(
+            by_slug["a11-06-11"]["payload"]["accepted"],
+            ["ihm ihnen", "ihm, ihnen"])
+        formal = by_slug["a11-06-12"]
+        self.assertEqual(formal["payload"]["accepted"], ["Ihnen"])
+        # Capital Ihnen (Lei) must not accept lowercase ihnen
+        # (loro): the payload is case-sensitive.
+        self.assertTrue(engine.check_text(formal["payload"], "Ihnen"))
+        self.assertFalse(engine.check_text(formal["payload"], "ihnen"))
         exercise_4 = next(
             e for e in chapter["exercises"]
             if e["slug"] == "a11-06-04")
