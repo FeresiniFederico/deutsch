@@ -449,9 +449,10 @@ class TestSeed(unittest.TestCase):
             c for c in data["levels"]["A1"]["chapters"]
             if c["slug"] == "verbi-separabili")
         content = chapter["content"]
-        # 16, not the usual 10: every daily-routine verb, modal +
-        # unsplit infinitive, questions and negation need room.
-        self.assertEqual(len(chapter["exercises"]), 16)
+        # 18, not the usual 10: every daily-routine verb, modal +
+        # unsplit infinitive, questions, negation and the
+        # zu-infinitive need room.
+        self.assertEqual(len(chapter["exercises"]), 18)
         verbs = ("aufstehen", "anfangen", "anrufen", "einkaufen",
                  "fernsehen", "mitkommen", "zurückkommen",
                  "aufräumen", "ausgehen", "teilnehmen")
@@ -510,6 +511,38 @@ class TestSeed(unittest.TestCase):
         self.assertIn(
             "Ich rufe dich heute nicht an",
             by_slug["a12-08-15"]["payload"]["accepted"])
+        # zu-infinitive: zu wedged between prefix and verb, one
+        # word; taught in a populated table, contrasted with the
+        # bare modal infinitive, um ... zu as recognition only.
+        self.assertIn(
+            "<tr><th>Verbo</th><th>Con zu</th>"
+            "<th>Italiano</th></tr>", rich)
+        for row in (
+                "<tr><td>anrufen</td><td>anzurufen</td>"
+                "<td>telefonare a</td></tr>",
+                "<tr><td>aufstehen</td><td>aufzustehen</td>"
+                "<td>alzarsi</td></tr>",
+                "<tr><td>einkaufen</td><td>einzukaufen</td>"
+                "<td>fare la spesa</td></tr>",
+                "<tr><td>fernsehen</td><td>fernzusehen</td>"
+                "<td>guardare la TV</td></tr>",
+                "<tr><td>mitkommen</td><td>mitzukommen</td>"
+                "<td>venire insieme</td></tr>",
+                "<tr><td>teilnehmen</td><td>teilzunehmen</td>"
+                "<td>partecipare</td></tr>"):
+            self.assertIn(row, rich)
+        self.assertIn("prefisso + zu + verbo", content)
+        self.assertIn("Ich muss früh aufstehen", content)
+        self.assertIn("Es ist wichtig, früh aufzustehen", content)
+        self.assertIn("um einzukaufen", content)
+        self.assertIn("um dich anzurufen", content)
+        # Typed zu exercises: anzurufen / aufzustehen as answers.
+        self.assertIn(
+            "Ich versuche, dich heute anzurufen",
+            by_slug["a12-08-17"]["payload"]["accepted"])
+        self.assertIn(
+            "Es ist wichtig, früh aufzustehen",
+            by_slug["a12-08-18"]["payload"]["accepted"])
 
     def test_all_lessons_rich_tables_where_possible(self):
         # A1 lesson 3 is the reference shape: pre paradigms plus
