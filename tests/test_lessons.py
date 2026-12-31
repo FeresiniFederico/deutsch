@@ -438,6 +438,79 @@ class TestSeed(unittest.TestCase):
             rich.index("3. Al ristorante"),
             rich.index("Ich möchte eine Suppe"))
 
+    def test_a1_lesson_8_separable_verbs_table_and_coverage(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        chapter = next(
+            c for c in data["levels"]["A1"]["chapters"]
+            if c["slug"] == "verbi-separabili")
+        content = chapter["content"]
+        # 16, not the usual 10: every daily-routine verb, modal +
+        # unsplit infinitive, questions and negation need room.
+        self.assertEqual(len(chapter["exercises"]), 16)
+        verbs = ("aufstehen", "anfangen", "anrufen", "einkaufen",
+                 "fernsehen", "mitkommen", "zurückkommen",
+                 "aufräumen", "ausgehen", "teilnehmen")
+        # One native table under the daily-routine paragraph with
+        # every verb; no duplicate frequent-verbs table.
+        self.assertNotIn("Verbi separabili frequenti", content)
+        rich = lesson_rich.lesson_rich_html(content)
+        self.assertIn(
+            "<tr><th>Verbo</th><th>Prefisso</th>"
+            "<th>Italiano</th><th>Esempio (separato)</th></tr>",
+            rich)
+        for row in (
+                "<tr><td>aufstehen</td><td>auf-</td>"
+                "<td>alzarsi</td>"
+                "<td>Ich stehe früh auf.</td></tr>",
+                "<tr><td>zurückkommen</td><td>zurück-</td>"
+                "<td>tornare</td>"
+                "<td>Sie kommt morgen zurück.</td></tr>",
+                "<tr><td>ausgehen</td><td>aus-</td>"
+                "<td>uscire</td>"
+                "<td>Wir gehen heute Abend aus.</td></tr>",
+                "<tr><td>teilnehmen</td><td>teil-</td>"
+                "<td>partecipare</td>"
+                "<td>Ich nehme am Kurs teil.</td></tr>"):
+            self.assertIn(row, rich)
+        for verb in verbs:
+            self.assertIn(f"<tr><td>{verb}</td>", rich)
+        # Negation and modal question are taught, not only tested.
+        self.assertIn("Ich rufe dich heute nicht an", content)
+        self.assertIn("Ich kann morgen nicht mitkommen", content)
+        self.assertIn("Kannst du morgen mitkommen?", content)
+        # Every table verb is a correct exercise answer (accepted
+        # form, correct option, or the separated prefix itself).
+        answers = []
+        for exercise in chapter["exercises"]:
+            payload = exercise["payload"]
+            if "accepted" in payload:
+                answers.extend(payload["accepted"])
+            else:
+                answers.append(
+                    payload["options"][payload["correct_index"]])
+        joined = " | ".join(answers)
+        for form in ("auf", "fängt um acht Uhr an", "rufe dich",
+                     "ein", "fern", "mit", "zurück",
+                     "aufräumen", "aus", "teil"):
+            self.assertIn(form, joined)
+        by_slug = {e["slug"]: e for e in chapter["exercises"]}
+        # Typed modal + separable: infinitive stays unsplit.
+        self.assertIn(
+            "Sie muss das Zimmer aufräumen",
+            by_slug["a12-08-12"]["payload"]["accepted"])
+        self.assertIn(
+            "Kannst du morgen mitkommen",
+            by_slug["a12-08-16"]["payload"]["accepted"])
+        # Typed negation: nicht before the final prefix.
+        self.assertIn(
+            "Ich rufe dich heute nicht an",
+            by_slug["a12-08-15"]["payload"]["accepted"])
+
     def test_all_lessons_rich_tables_where_possible(self):
         # A1 lesson 3 is the reference shape: pre paradigms plus
         # header-plus-bullets pseudo-tables.  Every published
