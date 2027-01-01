@@ -205,16 +205,20 @@ class TestTraduzioneResend(unittest.TestCase):
     def test_unsolved_resent_not_next(self):
         storage = FakeStorage()
         storage.exercise = "Traduci: domani piove."
+        from types import SimpleNamespace
         with patch("handlers.telegram.traduzione_keyboard",
-                   return_value="TRADUZIONE_KB"):
+                   return_value="TRADUZIONE_KB"), patch(
+                "services.exercise_format.InputRichMessage",
+                lambda html: SimpleNamespace(html=html)):
             bot, trigger = self._run(storage, "/traduzione")
         trigger.assert_not_called()
-        sent = [c.args[1] for c in bot.send_message.call_args_list]
-        self.assertTrue(any("domani piove" in s for s in sent))
+        # One rich message, traduzione keyboard on it.
+        bot.send_rich_message.assert_called_once()
+        rich = bot.send_rich_message.call_args
+        self.assertIn("domani piove", rich.args[1].html)
+        self.assertEqual(rich.kwargs["reply_markup"], "TRADUZIONE_KB")
         self.assertEqual(storage.status, TRADUZIONE_STATUS)
-        # One message, traduzione keyboard on it (last markup).
-        self.assertEqual(bot.send_message.call_count, 1)
-        self.assertEqual(_sent_markups(bot)[-1], "TRADUZIONE_KB")
+        bot.send_message.assert_not_called()
 
     def test_nuovo_esercizio_discards_and_advances(self):
         storage = FakeStorage(status=TRADUZIONE_STATUS)

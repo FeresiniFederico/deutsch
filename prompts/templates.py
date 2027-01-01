@@ -211,22 +211,29 @@ CRITICAL INSTRUCTIONS:
     @staticmethod
     def daily_exercise(lesson_titles=None, theme: str = "",
                        level: str | None = None,
-                       retry_note: str = "") -> str:
+                       retry_note: str = "",
+                       focus_lesson_titles=None) -> str:
         """Structured prompt for the traduzione exercise.
 
         Redesign (Federico, 2026-12-29): no word-list
         constraint. Forcing sampled words into 5-6 sentences
         produced incoherent word salad even at 8-of-10. The
         prompt instead receives the lesson titles of the
-        user's level (the topics covered) and one theme from
+        user's level (the topics covered), up to two of
+        them drawn at random for this generation as the
+        strong-review focus, and one theme from
         services.exercise_themes (daily rotation / random
         on demand), and Gemini writes a coherent Italian
-        text at the user's level. Every noun, verb
-        (infinitive) and adjective (basic form) still
-        carries its German equivalent in parentheses
-        (Federico, 2026-12-21). JSON reply with a hidden
+        text at the user's level. The Italian text is clean:
+        German equivalents for every noun, verb and
+        adjective go in a separate structured ``glossary``
+        array, never inline in parentheses, so parenthesis
+        bookkeeping cannot break the story's coherence
+        (Federico, 2027-01-01; coverage rule from
+        2026-12-21 unchanged). JSON reply with a hidden
         ``scenario`` plan field; caller validates Italian +
-        gloss density and retries once with ``retry_note``.
+        glossary coverage and retries once with
+        ``retry_note``.
         """
         lvl = Prompts.normalise_level(level)
         retry = f"\n*** ATTENZIONE ***\n{retry_note}\n" if retry_note else ""
@@ -234,6 +241,31 @@ CRITICAL INSTRUCTIONS:
                   if str(t).strip()]
         titles_block = "\n".join(f"- {t}" for t in titles) or \
             f"- (temi del livello {lvl})"
+        focus_titles = list(dict.fromkeys(
+            str(t).strip() for t in (focus_lesson_titles or [])
+            if str(t).strip()
+        ))[:2]
+        if focus_titles:
+            focus_block = "\n".join(
+                f"- {t}" for t in focus_titles)
+            focus_section = f"""
+*** Regole focus di questo esercizio ***
+<regole_focus>
+{focus_block}
+</regole_focus>
+Queste sono le due regole da ripassare forte in questo
+testo. Costruisci la situazione soprattutto intorno alle
+costruzioni grammaticali di queste lezioni: usale in modo
+naturale e ripetuto, con almeno tre esempi naturali per
+ciascuna regola focus, distribuiti nel testo; le due
+costruzioni possono anche comparire nella stessa frase.
+Gli altri titoli sopra sono solo contesto e supporto: non
+devi esercitarli tutti. La coerenza della situazione resta
+vincolante: scegli una situazione in cui le regole focus
+servono davvero, senza frasi forzate o scollegate.
+"""
+        else:
+            focus_section = ""
         theme_line = theme.strip() or "un tema di attualità"
         return f"""
 {Prompts.teacher_sentence(lvl)}
@@ -267,47 +299,52 @@ con il livello {lvl}, in modo naturale nella situazione:
 <titoli_lezioni>
 {titles_block}
 </titoli_lezioni>
-
+{focus_section}
 *** Regole vincolanti ***
 1. Il testo è IN ITALIANO. Nessuna frase in tedesco.
-2. Il tedesco può comparire SOLO tra parentesi, come
-   equivalente della parola italiana che lo precede
-   immediatamente. Devi mettere l'equivalente tedesco tra
-   parentesi dopo OGNI sostantivo, OGNI verbo e OGNI
-   aggettivo del testo italiano: ogni occorrenza, anche se
-   la parola si ripete e anche se non è una parola nuova.
-   Non c'è un numero massimo di equivalenti: non limitarti
-   a poche parole.
-   - Sostantivi: articolo determinativo + sostantivo al
-     nominativo singolare, senza declinazione, anche se nel
-     testo italiano il sostantivo è plurale. Esempio:
-     "le case (das Haus)".
-   - Verbi: infinito, mai coniugato, anche per ausiliari,
-     modali e participi. Esempio: "volevamo (wollen)
-     comprare (kaufen)".
-   - Aggettivi: forma base, senza declinazione né
-     concordanza con genere e numero. Esempio:
-     "vecchie (alt)".
-   Non mettere equivalenti dopo articoli, pronomi,
+2. Scrivi prima il testo italiano pulito, senza tedesco e
+   senza parentesi: le parentesi nel testo sono vietate.
+   Solo dopo aver scritto il testo, compila il campo
+   "glossary": un elemento per OGNI sostantivo, OGNI verbo
+   e OGNI aggettivo distinto del testo, anche se non è una
+   parola nuova. Se una parola si ripete, basta un elemento.
+   Non c'è un numero massimo di elementi: non limitarti a
+   poche parole.
+   Ogni elemento ha tre campi:
+   - "italian": la parola esattamente come compare nel
+     testo italiano (per esempio "case", "volevamo",
+     "vecchie").
+   - "german": l'equivalente tedesco. Sostantivi: articolo
+     determinativo + nominativo singolare, senza
+     declinazione, anche se nel testo il sostantivo è
+     plurale ("das Haus"). Verbi: infinito, mai coniugato,
+     anche per ausiliari, modali e participi ("wollen",
+     "kaufen"). Aggettivi: forma base, senza declinazione
+     né concordanza ("alt").
+   - "kind": "noun", "verb" oppure "adjective".
+   Non mettere nel glossario articoli, pronomi,
    preposizioni, congiunzioni, avverbi, nomi propri e anni.
    Prima di rispondere, rileggi il testo parola per parola
    e verifica che nessun sostantivo, verbo o aggettivo sia
-   rimasto senza il suo equivalente tra parentesi.
+   rimasto fuori dal glossario.
 3. Non includere la traduzione tedesca del testo.
 4. Niente titolo, introduzione, saluto o spiegazioni.
-5. Controllo finale di coerenza: rileggi il testo senza le
-   parentesi, come lo leggerebbe una persona. Se una frase
+5. Controllo finale di coerenza: rileggi il testo pulito
+   come lo leggerebbe una persona. Se una frase
    non segue logicamente dalla precedente, riscrivila.
 
 *** Esempio (solo come modello di forma) ***
-{{"scenario": "Io e mia sorella andiamo al mercato la mattina a comprare il pane.", "italian_text": "Ieri mattina (der Morgen) sono (sein) andato (gehen) al mercato (der Markt) con mia sorella (die Schwester) perché volevamo (wollen) comprare (kaufen) il pane (das Brot) fresco (frisch). La piazza (der Platz) era (sein) piena (voll) di gente (die Leute) e il sole (die Sonne) splendeva (scheinen) sulle case (das Haus) vecchie (alt) della città (die Stadt)."}}
+{{"scenario": "Io e mia sorella andiamo al mercato la mattina a comprare il pane.", "italian_text": "Ieri mattina sono andato al mercato con mia sorella perché volevamo comprare il pane fresco. La piazza era piena di gente e il sole splendeva sulle case vecchie della città.", "glossary": [{{"italian": "mattina", "german": "der Morgen", "kind": "noun"}}, {{"italian": "sono", "german": "sein", "kind": "verb"}}, {{"italian": "andato", "german": "gehen", "kind": "verb"}}, {{"italian": "mercato", "german": "der Markt", "kind": "noun"}}, {{"italian": "sorella", "german": "die Schwester", "kind": "noun"}}, {{"italian": "volevamo", "german": "wollen", "kind": "verb"}}, {{"italian": "comprare", "german": "kaufen", "kind": "verb"}}, {{"italian": "pane", "german": "das Brot", "kind": "noun"}}, {{"italian": "fresco", "german": "frisch", "kind": "adjective"}}, {{"italian": "piazza", "german": "der Platz", "kind": "noun"}}, {{"italian": "era", "german": "sein", "kind": "verb"}}, {{"italian": "piena", "german": "voll", "kind": "adjective"}}, {{"italian": "gente", "german": "die Leute", "kind": "noun"}}, {{"italian": "sole", "german": "die Sonne", "kind": "noun"}}, {{"italian": "splendeva", "german": "scheinen", "kind": "verb"}}, {{"italian": "case", "german": "das Haus", "kind": "noun"}}, {{"italian": "vecchie", "german": "alt", "kind": "adjective"}}, {{"italian": "città", "german": "die Stadt", "kind": "noun"}}]}}
 
 *** Formato di risposta ***
 Rispondi SOLO con un oggetto JSON valido, senza markdown e
 senza testo fuori dal JSON, con esattamente queste chiavi:
 {{
   "scenario": "Una frase: la situazione concreta del testo (dove, chi, cosa succede). Serve solo a te per pianificare: lo studente non la vedrà",
-  "italian_text": "Il testo in italiano da tradurre, circa 5-6 frasi, con l'equivalente tedesco tra parentesi dopo ogni sostantivo (articolo + nominativo singolare), ogni verbo (infinito) e ogni aggettivo (forma base)"
+  "italian_text": "Il testo pulito in italiano da tradurre, circa 5-6 frasi, senza tedesco e senza parentesi",
+  "glossary": [
+    {{"italian": "parola come compare nel testo", "german": "equivalente tedesco: sostantivo con articolo e nominativo singolare, verbo all'infinito, aggettivo in forma base", "kind": "noun, verb oppure adjective"}}
+  ]
 }}
 """
 

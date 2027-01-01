@@ -344,6 +344,10 @@ class TestMorningTaskOrder(unittest.TestCase):
         fake_bot.send_message.side_effect = (
             lambda chat_id, text, **kw: sent.append(text)
         )
+        fake_bot.send_rich_message.side_effect = (
+            lambda chat_id, rich_message, **kw:
+            sent.append(rich_message.html)
+        )
         storage = MagicMock()
         storage.get_context.return_value = CONTEXT
         storage.get_user_level.return_value = "B1"
@@ -362,7 +366,11 @@ class TestMorningTaskOrder(unittest.TestCase):
                 "casa (das Haus) grande (groß). ESERCIZIO TESTO"
             )
         )
-        with patch.object(bot_module, "bot", fake_bot), \
+        from types import SimpleNamespace
+        with patch(
+                "services.exercise_format.InputRichMessage",
+                lambda html: SimpleNamespace(html=html)), \
+                patch.object(bot_module, "bot", fake_bot), \
                 patch.object(bot_module, "storage_service", storage), \
                 patch.object(bot_module, "gemini_service", gemini), \
                 patch.object(bot_module, "access_service", MagicMock()), \

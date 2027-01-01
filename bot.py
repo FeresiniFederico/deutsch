@@ -2,6 +2,7 @@
 Main entry point for the German Learning Telegram Bot.
 """
 import json
+import random
 import socket
 import threading
 import logging
@@ -34,11 +35,12 @@ from services.word_of_day import (
     send_word_message,
     take_queue_word,
 )
-from services.exercise_text import (
-    clean_exercise_text,
-    has_enough_german_glosses,
-    is_probably_german,
-    parse_exercise_reply,
+from services.exercise_format import (
+    is_valid_exercise_payload,
+    parse_exercise_payload,
+    parse_stored_exercise,
+    send_exercise,
+    serialize_exercise_payload,
 )
 from services.exercise_themes import random_theme, theme_for_date
 from services.storage import TRADUZIONE_STATUS
@@ -64,12 +66,29 @@ bot = TeleBot(settings.telegram_token)
 
 @dataclass
 class DailyContent:
-    """One user's daily word + exercise, generated or stored."""
+    """One user's daily word + exercise, generated or stored.
+
+    ``exercise_text`` is the clean Italian text; German help
+    lives in ``glossary``.  ``stored_text`` is the canonical
+    JSON written to the existing exercise_text CLOB columns.
+    """
 
     exercise_text: str
+    glossary: list | None = None
     word: str | None = None
     word_message: str | None = None
     level: str | None = None
+
+    @property
+    def exercise_payload(self) -> dict:
+        return {
+            "italian_text": self.exercise_text,
+            "glossary": self.glossary or [],
+        }
+
+    @property
+    def stored_text(self) -> str:
+        return serialize_exercise_payload(self.exercise_payload)
 
 
 def _lesson_titles(chat_id, level) -> list[str]:
@@ -107,6 +126,24 @@ def _lesson_titles(chat_id, level) -> list[str]:
         return []
 
 
+def _select_focus_lesson_titles(
+    lesson_titles, rng: random.Random | None = None,
+) -> list[str]:
+    """Pick up to two distinct lesson titles as exercise focus.
+
+    A fresh random draw for every generated exercise gives
+    each text a strong review target without storing daily
+    state or changing the per-user pre-generation flow.
+    """
+    titles = list(dict.fromkeys(
+        str(t).strip() for t in (lesson_titles or [])
+        if str(t).strip()
+    ))
+    if len(titles) <= 2:
+        return titles
+    return (rng or random).sample(titles, 2)
+
+
 def generate_daily_content(
     chat_id,
     *,
@@ -129,7 +166,9 @@ def generate_daily_content(
     # user's level (topics covered, from DB, seed fallback)
     # and one theme: deterministic daily rotation for the
     # morning exercise, random on demand so repeated taps
-    # vary.
+    # vary. Two lesson titles are drawn at random for each
+    # generation as the strong-review focus; all titles
+    # remain available as supporting context.
     try:
         level = storage_service.get_user_level(chat_id)
     except Exception as e:
@@ -138,65 +177,69 @@ def generate_daily_content(
         )
         level = None
     lesson_titles = _lesson_titles(chat_id, level)
+    focus_lesson_titles = _select_focus_lesson_titles(lesson_titles)
     theme = random_theme() if on_demand else theme_for_date(today_str)
     logger.info(
         "Exercise prompt for chat %s: level %s, %d lesson "
-        "titles, theme %r.",
-        chat_id, level, len(lesson_titles), theme,
+        "titles, focus %r, theme %r.",
+        chat_id, level, len(lesson_titles),
+        focus_lesson_titles, theme,
     )
 
     # Structured JSON reply, validated: a clearly German,
-    # empty/unparseable, or sparsely glossed text is retried
-    # once with an explicit correction note and the same
-    # theme/titles; a second failure raises, so callers
+    # empty/unparseable, or sparsely glossed payload is
+    # retried once with an explicit correction note and the
+    # same theme/titles; a second failure raises, so callers
     # notify / record the failure instead of sending a German
-    # "exercise" or one missing the German equivalents after
-    # its nouns, verbs and adjectives.
-    exercise_text = ""
+    # "exercise" or one whose separate glossary misses most
+    # nouns, verbs and adjectives.  A legacy inline-gloss
+    # reply is converted deterministically by the parser.
+    exercise_payload = None
     retry_note = ""
     for attempt in (1, 2):
         prompt = Prompts.daily_exercise(
-            lesson_titles=lesson_titles, theme=theme,
-            level=level, retry_note=retry_note,
+            lesson_titles=lesson_titles,
+            focus_lesson_titles=focus_lesson_titles,
+            theme=theme, level=level, retry_note=retry_note,
         )
         gemini_reply = gemini_service.generate_content(prompt)
-        candidate = parse_exercise_reply(
+        candidate = parse_exercise_payload(
             str(gemini_reply or "").partition(
                 "--- ECCO IL RIASSUNTO ---")[0])
-        candidate = clean_exercise_text(candidate)
-        if candidate and not is_probably_german(candidate) \
-                and has_enough_german_glosses(candidate):
-            exercise_text = candidate
+        if is_valid_exercise_payload(candidate):
+            exercise_payload = candidate
             break
-        if candidate and not is_probably_german(candidate):
-            reason = "too few German glosses"
-            retry_note = (
-                "Il tentativo precedente non era valido: "
-                "mancavano quasi tutti gli equivalenti "
-                "tedeschi tra parentesi. Riscrivi il testo IN "
-                "ITALIANO mettendo l'equivalente tedesco tra "
-                "parentesi dopo OGNI sostantivo (articolo + "
-                "nominativo singolare), OGNI verbo "
-                "(infinito) e OGNI aggettivo (forma base), "
-                "senza limite di numero, e rispondi solo con "
-                "il JSON richiesto."
-            )
-        else:
-            reason = "empty or German text"
+        if candidate and candidate.get("italian_text"):
+            reason = "German text or too few glossary entries"
             retry_note = (
                 "Il tentativo precedente non era valido: il "
-                "testo era in tedesco o vuoto. Scrivi il testo "
-                "IN ITALIANO, con l'equivalente "
-                "tedesco tra parentesi dopo ogni sostantivo, "
-                "verbo e aggettivo, e rispondi solo con il "
+                "testo era in tedesco oppure il glossario "
+                "separato era quasi vuoto. Riscrivi il testo "
+                "pulito IN ITALIANO, senza tedesco e senza "
+                "parentesi, e compila il campo glossary con "
+                "OGNI sostantivo (articolo + nominativo "
+                "singolare), OGNI verbo (infinito) e OGNI "
+                "aggettivo (forma base) distinto, senza "
+                "limite di numero. Rispondi solo con il JSON "
+                "richiesto."
+            )
+        else:
+            reason = "empty or unparseable reply"
+            retry_note = (
+                "Il tentativo precedente non era valido: la "
+                "risposta era vuota o non era il JSON "
+                "richiesto. Scrivi il testo pulito IN "
+                "ITALIANO, senza parentesi, con il glossario "
+                "separato completo, e rispondi solo con il "
                 "JSON richiesto."
             )
         logger.warning(
             "Exercise attempt %d for chat %s rejected "
             "(%s): %.120r",
-            attempt, chat_id, reason, candidate,
+            attempt, chat_id, reason,
+            (candidate or {}).get("italian_text", ""),
         )
-    if not exercise_text:
+    if not exercise_payload:
         raise ValueError(
             f"Gemini returned no valid Italian exercise text "
             f"for chat {chat_id}"
@@ -215,7 +258,8 @@ def generate_daily_content(
         )
 
     return DailyContent(
-        exercise_text=exercise_text,
+        exercise_text=exercise_payload["italian_text"],
+        glossary=exercise_payload.get("glossary") or [],
         word=word,
         word_message=word_message,
         level=level,
@@ -294,7 +338,7 @@ def _generate_and_store_next(chat_id) -> None:
             on_demand=True,
         )
         storage_service.save_next_exercise(
-            chat_id, content.exercise_text,
+            chat_id, content.stored_text,
         )
         logger.info("Next exercise ready in DB for chat %s.", chat_id)
     except Exception as e:
@@ -355,24 +399,28 @@ def _ready_stored_content(chat_id, today_str: str):
             chat_id, e,
         )
         row = None
-    if row and str(row.get("status") or "").lower() == "ready" \
-            and str(row.get("exercise_text") or "").strip():
-        return DailyContent(
-            exercise_text=str(row["exercise_text"]).strip(),
-            level=level,
-        ), "next"
+    if row and str(row.get("status") or "").lower() == "ready":
+        payload = parse_stored_exercise(row.get("exercise_text"))
+        if payload:
+            return DailyContent(
+                exercise_text=payload["italian_text"],
+                glossary=payload.get("glossary") or [],
+                level=level,
+            ), "next"
     try:
         row = storage_service.get_pregenerated(chat_id, today_str)
     except Exception:
         row = None
-    if row and str(row.get("status") or "").lower() == "ready" \
-            and str(row.get("exercise_text") or "").strip():
-        return DailyContent(
-            exercise_text=str(row["exercise_text"]).strip(),
-            word=row.get("word"),
-            word_message=row.get("word_message"),
-            level=level,
-        ), "legacy"
+    if row and str(row.get("status") or "").lower() == "ready":
+        payload = parse_stored_exercise(row.get("exercise_text"))
+        if payload:
+            return DailyContent(
+                exercise_text=payload["italian_text"],
+                glossary=payload.get("glossary") or [],
+                word=row.get("word"),
+                word_message=row.get("word_message"),
+                level=level,
+            ), "legacy"
     return None, None
 
 
@@ -462,14 +510,18 @@ def send_daily_content(
                     "(exercise still sent): %s", chat_id, e,
                 )
 
-    # One message only (Federico, 2026-12-24): exercise,
-    # short German sign-off below it, and the keyboard
-    # attached here instead of a separate prompt message.
-    # In another mode the inline Comincia traduzione button
+    # One message only (Federico, 2026-12-24): clean
+    # exercise text, expandable vocabulary table, short
+    # German sign-off, and the keyboard attached here
+    # instead of a separate prompt message.  Rich first;
+    # definite rich rejection falls back to the same clean
+    # text + plain vocabulary list in one message.  In
+    # another mode the inline Comincia traduzione button
     # rides on the exercise; otherwise traduzione keyboard.
-    bot.send_message(
+    send_exercise(
+        bot,
         chat_id,
-        f"🌅 {content.exercise_text}\n\n✍️ Gute Übersetzung!",
+        content.exercise_payload,
         reply_markup=(
             comincia_traduzione_markup() if in_other_mode
             else traduzione_keyboard()),
@@ -477,7 +529,7 @@ def send_daily_content(
 
     # --- exercise delivered; everything below is best-effort ---
     try:
-        storage_service.update_exercise(content.exercise_text, chat_id)
+        storage_service.update_exercise(content.stored_text, chat_id)
     except Exception as e:
         logger.error(
             "Could not store current exercise for chat %s: %s",

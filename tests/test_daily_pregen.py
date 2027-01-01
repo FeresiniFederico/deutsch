@@ -473,9 +473,21 @@ class BotTestCase(unittest.TestCase):
             self.events.append(("send", chat_id, text))
             self.markups.append(kw.get("reply_markup"))
         self.fake_bot.send_message.side_effect = _send
+        def _send_rich(chat_id, rich_message, **kw):
+            html = getattr(rich_message, "html", None)
+            if html is None:
+                html = rich_message.kwargs.get("html", "")
+            self.events.append(("send", chat_id, html))
+            self.markups.append(kw.get("reply_markup"))
+        self.fake_bot.send_rich_message.side_effect = _send_rich
         self.storage = BotFakeStorage(events=self.events)
         self.gemini = gemini_fake()
+        from types import SimpleNamespace
+        import services.exercise_format as exercise_format
         self._patches = [
+            patch.object(
+                exercise_format, "InputRichMessage",
+                lambda html: SimpleNamespace(html=html)),
             patch.object(bot_module, "bot", self.fake_bot),
             patch.object(bot_module, "storage_service", self.storage),
             patch.object(bot_module, "gemini_service", self.gemini),
@@ -604,10 +616,14 @@ class TestEnsureNextAsync(BotTestCase):
         self.bot_module._generate_and_store_next(1)
         row = self.storage.next_rows[1]
         self.assertEqual(row["status"], "ready")
+        from services.exercise_format import parse_stored_exercise
+        payload = parse_stored_exercise(row["exercise_text"])
         self.assertEqual(
-            row["exercise_text"],
-            "Il cane (der Hund) dorme (schlafen) nella casa "
-            "(das Haus) grande (groß). ESERCIZIO FRESCO")
+            payload["italian_text"],
+            "Il cane dorme nella casa grande. ESERCIZIO FRESCO")
+        self.assertEqual(
+            [e["german"] for e in payload["glossary"]],
+            ["der Hund", "schlafen", "das Haus", "groß"])
         # No word generation for the stored next exercise.
         prompts = [c.args[0] for c in
                    self.gemini.generate_content.call_args_list]
@@ -660,8 +676,11 @@ class TestEnsureNextAsync(BotTestCase):
                     break
                 time.sleep(0.02)
         self.assertEqual(calls, [1])
+        from services.exercise_format import parse_stored_exercise
         self.assertEqual(
-            self.storage.next_rows[1]["exercise_text"],
+            parse_stored_exercise(
+                self.storage.next_rows[1]["exercise_text"]
+            )["italian_text"],
             "ESERCIZIO LENTO")
 
 
