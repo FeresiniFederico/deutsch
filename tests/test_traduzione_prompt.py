@@ -2,8 +2,10 @@
 
 Redesign (Federico, 2026-12-29): no word-list constraint --
 mandatory sampled words produced incoherent word salad. The
-prompt carries the lesson titles of the user's level and one
-of 20 themes (daily rotation, random on demand). Every noun,
+prompt carries the lesson titles of the user's level, two
+of them drawn at random per generation as the strong-review
+focus, and one of 20 themes (daily rotation, random on
+demand). Every noun,
 verb and adjective still carries its German equivalent in
 parentheses; Italian + gloss validation with one retry.
 """
@@ -94,6 +96,33 @@ class TestThemesAndPrompt(unittest.TestCase):
         self.assertNotIn("used_words", prompt)
         self.assertNotIn("non usare", prompt.lower())
 
+    def test_prompt_focuses_on_two_random_lesson_rules(self):
+        titles = TITLES + [
+            "Verbi separabili",
+            "Preposizioni di tempo",
+        ]
+        prompt = Prompts.daily_exercise(
+            titles, theme="sport", level="A2",
+            focus_lesson_titles=TITLES)
+        for t in titles:
+            self.assertIn(t, prompt)
+        focus = prompt.split("<regole_focus>")[1].split(
+            "</regole_focus>")[0]
+        for t in TITLES:
+            self.assertIn(t, focus)
+        self.assertNotIn("Verbi separabili", focus)
+        self.assertIn("ripassare forte", prompt)
+        self.assertIn(
+            "almeno tre esempi naturali per", prompt)
+        self.assertIn("ciascuna regola focus", prompt)
+        self.assertIn("solo contesto e supporto", prompt)
+        self.assertIn("senza frasi forzate", prompt)
+
+    def test_prompt_without_focus_has_no_focus_section(self):
+        prompt = Prompts.daily_exercise(
+            TITLES, theme="sport", level="A2")
+        self.assertNotIn("<regole_focus>", prompt)
+
     def test_prompt_is_structured_italian_json(self):
         prompt = Prompts.daily_exercise(
             TITLES, theme="il mercato", level="B1")
@@ -161,6 +190,28 @@ class TestReplyValidation(unittest.TestCase):
             "Il cane dorme nella casa grande."))
 
 
+class TestFocusSelection(unittest.TestCase):
+    def test_selects_two_distinct_titles_at_random(self):
+        import bot as bot_module
+
+        titles = TITLES + [
+            "Verbi separabili",
+            "Preposizioni di tempo",
+            TITLES[0],
+        ]
+        selected = bot_module._select_focus_lesson_titles(
+            titles, rng=random.Random(7))
+        self.assertEqual(len(selected), 2)
+        self.assertEqual(len(set(selected)), 2)
+        self.assertTrue(set(selected) <= set(titles))
+        self.assertEqual(
+            bot_module._select_focus_lesson_titles(
+                TITLES, rng=random.Random(7)),
+            TITLES)
+        self.assertEqual(
+            bot_module._select_focus_lesson_titles([]), [])
+
+
 class TestGenerationRetry(unittest.TestCase):
     def _generate(self, replies):
         import bot as bot_module
@@ -172,9 +223,13 @@ class TestGenerationRetry(unittest.TestCase):
         gemini = MagicMock()
         gemini.generate_content.side_effect = replies
         with patch.object(bot_module, "storage_service", storage), \
-                patch.object(bot_module, "gemini_service", gemini):
+                patch.object(bot_module, "gemini_service", gemini), \
+                patch.object(
+                    bot_module, "_select_focus_lesson_titles",
+                    return_value=TITLES) as select_focus:
             content = bot_module.generate_daily_content(
                 123, today_str="2026-12-20", include_word=False)
+        gemini.select_focus = select_focus
         return content, gemini
 
     def test_german_reply_retried_once_then_italian(self):
@@ -189,6 +244,9 @@ class TestGenerationRetry(unittest.TestCase):
         retry_prompt = gemini.generate_content.call_args_list[1].args[0]
         self.assertIn("ATTENZIONE", retry_prompt)
         self.assertIn("IN ITALIANO", retry_prompt)
+        # One random draw per generation, reused on retry.
+        gemini.select_focus.assert_called_once_with(TITLES)
+        self.assertIn("<regole_focus>", retry_prompt)
 
     def test_sparse_glosses_retried_once_then_glossed(self):
         content, gemini = self._generate([
@@ -221,6 +279,7 @@ class TestGenerationRetry(unittest.TestCase):
         for t in TITLES:
             self.assertIn(t, prompt)
         self.assertIn(theme_for_date("2026-12-20"), prompt)
+        self.assertIn("<regole_focus>", prompt)
         self.assertNotIn("parole_da_usare", prompt)
 
     def test_two_german_replies_raise(self):

@@ -2,6 +2,7 @@
 Main entry point for the German Learning Telegram Bot.
 """
 import json
+import random
 import socket
 import threading
 import logging
@@ -107,6 +108,24 @@ def _lesson_titles(chat_id, level) -> list[str]:
         return []
 
 
+def _select_focus_lesson_titles(
+    lesson_titles, rng: random.Random | None = None,
+) -> list[str]:
+    """Pick up to two distinct lesson titles as exercise focus.
+
+    A fresh random draw for every generated exercise gives
+    each text a strong review target without storing daily
+    state or changing the per-user pre-generation flow.
+    """
+    titles = list(dict.fromkeys(
+        str(t).strip() for t in (lesson_titles or [])
+        if str(t).strip()
+    ))
+    if len(titles) <= 2:
+        return titles
+    return (rng or random).sample(titles, 2)
+
+
 def generate_daily_content(
     chat_id,
     *,
@@ -129,7 +148,9 @@ def generate_daily_content(
     # user's level (topics covered, from DB, seed fallback)
     # and one theme: deterministic daily rotation for the
     # morning exercise, random on demand so repeated taps
-    # vary.
+    # vary. Two lesson titles are drawn at random for each
+    # generation as the strong-review focus; all titles
+    # remain available as supporting context.
     try:
         level = storage_service.get_user_level(chat_id)
     except Exception as e:
@@ -138,11 +159,13 @@ def generate_daily_content(
         )
         level = None
     lesson_titles = _lesson_titles(chat_id, level)
+    focus_lesson_titles = _select_focus_lesson_titles(lesson_titles)
     theme = random_theme() if on_demand else theme_for_date(today_str)
     logger.info(
         "Exercise prompt for chat %s: level %s, %d lesson "
-        "titles, theme %r.",
-        chat_id, level, len(lesson_titles), theme,
+        "titles, focus %r, theme %r.",
+        chat_id, level, len(lesson_titles),
+        focus_lesson_titles, theme,
     )
 
     # Structured JSON reply, validated: a clearly German,
@@ -156,8 +179,9 @@ def generate_daily_content(
     retry_note = ""
     for attempt in (1, 2):
         prompt = Prompts.daily_exercise(
-            lesson_titles=lesson_titles, theme=theme,
-            level=level, retry_note=retry_note,
+            lesson_titles=lesson_titles,
+            focus_lesson_titles=focus_lesson_titles,
+            theme=theme, level=level, retry_note=retry_note,
         )
         gemini_reply = gemini_service.generate_content(prompt)
         candidate = parse_exercise_reply(

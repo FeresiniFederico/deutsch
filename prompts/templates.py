@@ -211,14 +211,17 @@ CRITICAL INSTRUCTIONS:
     @staticmethod
     def daily_exercise(lesson_titles=None, theme: str = "",
                        level: str | None = None,
-                       retry_note: str = "") -> str:
+                       retry_note: str = "",
+                       focus_lesson_titles=None) -> str:
         """Structured prompt for the traduzione exercise.
 
         Redesign (Federico, 2026-12-29): no word-list
         constraint. Forcing sampled words into 5-6 sentences
         produced incoherent word salad even at 8-of-10. The
         prompt instead receives the lesson titles of the
-        user's level (the topics covered) and one theme from
+        user's level (the topics covered), up to two of
+        them drawn at random for this generation as the
+        strong-review focus, and one theme from
         services.exercise_themes (daily rotation / random
         on demand), and Gemini writes a coherent Italian
         text at the user's level. Every noun, verb
@@ -234,6 +237,31 @@ CRITICAL INSTRUCTIONS:
                   if str(t).strip()]
         titles_block = "\n".join(f"- {t}" for t in titles) or \
             f"- (temi del livello {lvl})"
+        focus_titles = list(dict.fromkeys(
+            str(t).strip() for t in (focus_lesson_titles or [])
+            if str(t).strip()
+        ))[:2]
+        if focus_titles:
+            focus_block = "\n".join(
+                f"- {t}" for t in focus_titles)
+            focus_section = f"""
+*** Regole focus di questo esercizio ***
+<regole_focus>
+{focus_block}
+</regole_focus>
+Queste sono le due regole da ripassare forte in questo
+testo. Costruisci la situazione soprattutto intorno alle
+costruzioni grammaticali di queste lezioni: usale in modo
+naturale e ripetuto, con almeno tre esempi naturali per
+ciascuna regola focus, distribuiti nel testo; le due
+costruzioni possono anche comparire nella stessa frase.
+Gli altri titoli sopra sono solo contesto e supporto: non
+devi esercitarli tutti. La coerenza della situazione resta
+vincolante: scegli una situazione in cui le regole focus
+servono davvero, senza frasi forzate o scollegate.
+"""
+        else:
+            focus_section = ""
         theme_line = theme.strip() or "un tema di attualità"
         return f"""
 {Prompts.teacher_sentence(lvl)}
@@ -267,7 +295,7 @@ con il livello {lvl}, in modo naturale nella situazione:
 <titoli_lezioni>
 {titles_block}
 </titoli_lezioni>
-
+{focus_section}
 *** Regole vincolanti ***
 1. Il testo è IN ITALIANO. Nessuna frase in tedesco.
 2. Il tedesco può comparire SOLO tra parentesi, come
