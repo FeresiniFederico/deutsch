@@ -449,10 +449,20 @@ class TestSeed(unittest.TestCase):
             c for c in data["levels"]["A1"]["chapters"]
             if c["slug"] == "verbi-separabili")
         content = chapter["content"]
-        # 18, not the usual 10: every daily-routine verb, modal +
-        # unsplit infinitive, questions, negation and the
-        # zu-infinitive need room.
-        self.assertEqual(len(chapter["exercises"]), 18)
+        # Back to the usual 10: core grammar only.  The
+        # verb-translation matching and other recall/redundant
+        # items were removed because long multiple-choice
+        # options overflow Telegram buttons on screen.
+        self.assertEqual(len(chapter["exercises"]), 10)
+        self.assertEqual(
+            [e["slug"] for e in chapter["exercises"]],
+            ["a12-08-01", "a12-08-03", "a12-08-04",
+             "a12-08-06", "a12-08-09", "a12-08-14",
+             "a12-08-15", "a12-08-16", "a12-08-17",
+             "a12-08-18"])
+        self.assertFalse(any(
+            e["exercise_type"] == "multiple_choice"
+            for e in chapter["exercises"]))
         verbs = ("aufstehen", "anfangen", "anrufen", "einkaufen",
                  "fernsehen", "mitkommen", "zurückkommen",
                  "aufräumen", "ausgehen", "teilnehmen")
@@ -484,8 +494,8 @@ class TestSeed(unittest.TestCase):
         self.assertIn("Ich rufe dich heute nicht an", content)
         self.assertIn("Ich kann morgen nicht mitkommen", content)
         self.assertIn("Kannst du morgen mitkommen?", content)
-        # Every table verb is a correct exercise answer (accepted
-        # form, correct option, or the separated prefix itself).
+        # Core forms are correct exercise answers (accepted form
+        # or the separated prefix itself).
         answers = []
         for exercise in chapter["exercises"]:
             payload = exercise["payload"]
@@ -496,14 +506,10 @@ class TestSeed(unittest.TestCase):
                     payload["options"][payload["correct_index"]])
         joined = " | ".join(answers)
         for form in ("auf", "fängt um acht Uhr an", "rufe dich",
-                     "ein", "fern", "mit", "zurück",
-                     "aufräumen", "aus", "teil"):
+                     "ein", "mit", "teil"):
             self.assertIn(form, joined)
         by_slug = {e["slug"]: e for e in chapter["exercises"]}
         # Typed modal + separable: infinitive stays unsplit.
-        self.assertIn(
-            "Sie muss das Zimmer aufräumen",
-            by_slug["a12-08-12"]["payload"]["accepted"])
         self.assertIn(
             "Kannst du morgen mitkommen",
             by_slug["a12-08-16"]["payload"]["accepted"])
