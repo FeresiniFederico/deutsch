@@ -561,6 +561,18 @@ class TestSeed(unittest.TestCase):
             "Ich versuche, dich heute anzurufen",
             by_slug["a12-08-17"]["payload"]["accepted"])
         self.assertIn(
+            "Ich versuche heute dich anzurufen",
+            by_slug["a12-08-17"]["payload"]["accepted"])
+        self.assertIn(
+            "heute prima di dich",
+            by_slug["a12-08-17"]["explanation_it"])
+        self.assertIn(
+            "tentativo di oggi",
+            by_slug["a12-08-17"]["explanation_it"])
+        self.assertIn(
+            "telefonata di oggi",
+            by_slug["a12-08-17"]["explanation_it"])
+        self.assertIn(
             "Es ist wichtig, früh aufzustehen",
             by_slug["a12-08-18"]["payload"]["accepted"])
 
