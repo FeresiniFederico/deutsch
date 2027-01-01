@@ -510,9 +510,23 @@ class TestSeed(unittest.TestCase):
             self.assertIn(form, joined)
         by_slug = {e["slug"]: e for e in chapter["exercises"]}
         # Typed modal + separable: infinitive stays unsplit.
+        # Exercise 8/10 (a12-08-16): auch may precede morgen;
+        # the correction note explains the emphasis shift.
         self.assertIn(
             "Kannst du morgen mitkommen",
             by_slug["a12-08-16"]["payload"]["accepted"])
+        self.assertIn(
+            "Kannst du morgen auch mitkommen",
+            by_slug["a12-08-16"]["payload"]["accepted"])
+        self.assertIn(
+            "Kannst du auch morgen mitkommen",
+            by_slug["a12-08-16"]["payload"]["accepted"])
+        self.assertIn(
+            "anche domani",
+            by_slug["a12-08-16"]["explanation_it"])
+        self.assertIn(
+            "anche tu",
+            by_slug["a12-08-16"]["explanation_it"])
         # Typed negation: nicht before the final prefix.
         self.assertIn(
             "Ich rufe dich heute nicht an",
