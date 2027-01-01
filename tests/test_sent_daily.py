@@ -148,6 +148,10 @@ class TestSweeper(BotTestCase):
             self.events.append(("send", chat_id, text))
 
         self.fake_bot.send_message.side_effect = send
+        def send_rich(chat_id, rich_message, **kw):
+            html = getattr(rich_message, "html", "")
+            send(chat_id, html, **kw)
+        self.fake_bot.send_rich_message.side_effect = send_rich
         with patch.object(
                 self.bot_module, "generate_word_of_day",
                 return_value=(None, None)):
@@ -183,8 +187,11 @@ class TestSweeper(BotTestCase):
         self.assertIn("ESERCIZIO PRONTO", texts[1])
         # Stored as current exercise: Comincia/traduzione
         # resends exactly this one.
+        from services.exercise_format import parse_stored_exercise
         self.assertEqual(
-            self.storage.current_exercise[1], "ESERCIZIO PRONTO")
+            parse_stored_exercise(
+                self.storage.current_exercise[1])["italian_text"],
+            "ESERCIZIO PRONTO")
         return texts
 
     def test_morning_idle_becomes_traduzione(self):

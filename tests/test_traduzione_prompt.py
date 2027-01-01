@@ -6,8 +6,9 @@ prompt carries the lesson titles of the user's level, two
 of them drawn at random per generation as the strong-review
 focus, and one of 20 themes (daily rotation, random on
 demand). Every noun,
-verb and adjective still carries its German equivalent in
-parentheses; Italian + gloss validation with one retry.
+verb and adjective still carries its German equivalent, now
+in a separate structured glossary instead of inline
+parentheses; Italian + glossary validation with one retry.
 """
 import json
 import os
@@ -29,6 +30,10 @@ from services.exercise_text import (
     is_probably_german,
     parse_exercise_reply,
 )
+from services.exercise_format import (
+    has_enough_glossary,
+    parse_exercise_payload,
+)
 from services.exercise_themes import (
     EXERCISE_THEMES, random_theme, theme_for_date,
 )
@@ -46,13 +51,37 @@ ITALIAN_TEXT = (
     "perché era (sein) fresco (frisch) e il sole (die Sonne) "
     "splendeva (scheinen) sulla piazza (der Platz)."
 )
-# The 2026-12-21 regression shape: Italian, but only a few
-# words carry their German equivalent.
-SPARSE_TEXT = (
+CLEAN_TEXT = (
     "Ieri sono andato al mercato e ho comprato il pane "
-    "perché era fresco e il sole splendeva (scheinen) "
-    "sulla piazza."
+    "perché era fresco e il sole splendeva sulla piazza."
 )
+GLOSSARY = [
+    {"italian": "sono", "german": "sein", "kind": "verb"},
+    {"italian": "andato", "german": "gehen", "kind": "verb"},
+    {"italian": "mercato", "german": "der Markt", "kind": "noun"},
+    {"italian": "ho", "german": "haben", "kind": "verb"},
+    {"italian": "comprato", "german": "kaufen", "kind": "verb"},
+    {"italian": "pane", "german": "das Brot", "kind": "noun"},
+    {"italian": "era", "german": "sein", "kind": "verb"},
+    {"italian": "fresco", "german": "frisch", "kind": "adjective"},
+    {"italian": "sole", "german": "die Sonne", "kind": "noun"},
+    {"italian": "splendeva", "german": "scheinen", "kind": "verb"},
+    {"italian": "piazza", "german": "der Platz", "kind": "noun"},
+]
+STRUCTURED_REPLY = json.dumps({
+    "scenario": "Mercato la mattina.",
+    "italian_text": CLEAN_TEXT,
+    "glossary": GLOSSARY,
+})
+# The 2026-12-21 regression shape, new format: Italian, but
+# the separate glossary covers only one content word.
+SPARSE_REPLY = json.dumps({
+    "italian_text": CLEAN_TEXT,
+    "glossary": [
+        {"italian": "splendeva", "german": "scheinen",
+         "kind": "verb"},
+    ],
+})
 
 
 TITLES = ["Il dativo e le preposizioni di luogo",
@@ -146,17 +175,22 @@ class TestThemesAndPrompt(unittest.TestCase):
     def test_prompt_glosses_every_noun_verb_adjective(self):
         prompt = Prompts.daily_exercise(
             TITLES, theme="il mercato", level="B1")
-        self.assertIn("dopo OGNI sostantivo, OGNI verbo e OGNI", prompt)
+        # Clean text first, separate glossary afterwards:
+        # no inline parenthesis bookkeeping while writing.
+        self.assertIn("testo italiano pulito", prompt)
+        self.assertIn("senza tedesco e", prompt)
+        self.assertIn("parentesi nel testo sono vietate", prompt)
+        self.assertIn('"glossary"', prompt)
+        self.assertIn("OGNI sostantivo, OGNI verbo", prompt)
         self.assertIn("Non c'è un", prompt)
-        self.assertIn("numero massimo di equivalenti", prompt)
+        self.assertIn("numero massimo di elementi", prompt)
         self.assertNotIn("al massimo 5", prompt)
         self.assertIn("nominativo singolare", prompt)
         self.assertIn("Verbi: infinito, mai coniugato", prompt)
         self.assertIn("Aggettivi: forma base", prompt)
-        self.assertIn("mercato (der Markt)", prompt)
-        self.assertIn("volevamo (wollen)", prompt)
-        self.assertIn("fresco (frisch)", prompt)
-        self.assertIn("vecchie (alt)", prompt)
+        self.assertIn('"italian": "mercato"', prompt)
+        self.assertIn('"german": "der Markt"', prompt)
+        self.assertNotIn("mercato (der Markt)", prompt)
 
 
 class TestReplyValidation(unittest.TestCase):
@@ -182,9 +216,23 @@ class TestReplyValidation(unittest.TestCase):
         self.assertFalse(is_probably_german(
             ITALIAN_TEXT + " (der Markt, das Brot, die Sonne)"))
 
+    def test_structured_payload_clean_text_and_glossary(self):
+        payload = parse_exercise_payload(STRUCTURED_REPLY)
+        self.assertEqual(payload["italian_text"], CLEAN_TEXT)
+        self.assertNotIn("(", payload["italian_text"])
+        self.assertEqual(payload["glossary"], GLOSSARY)
+        self.assertTrue(has_enough_glossary(payload))
+        sparse = parse_exercise_payload(SPARSE_REPLY)
+        self.assertFalse(has_enough_glossary(sparse))
+        # Legacy inline reply is converted, not retried.
+        legacy = parse_exercise_payload(json.dumps(
+            {"italian_text": ITALIAN_TEXT}))
+        self.assertEqual(legacy["italian_text"], CLEAN_TEXT)
+        self.assertTrue(has_enough_glossary(legacy))
+
     def test_gloss_density(self):
         self.assertTrue(has_enough_german_glosses(ITALIAN_TEXT))
-        self.assertFalse(has_enough_german_glosses(SPARSE_TEXT))
+        self.assertFalse(has_enough_german_glosses(CLEAN_TEXT))
         self.assertFalse(has_enough_german_glosses(""))
         self.assertFalse(has_enough_german_glosses(
             "Il cane dorme nella casa grande."))
@@ -235,11 +283,11 @@ class TestGenerationRetry(unittest.TestCase):
     def test_german_reply_retried_once_then_italian(self):
         content, gemini = self._generate([
             json.dumps({"italian_text": GERMAN_TEXT,
-                        "used_words": []}),
-            json.dumps({"italian_text": ITALIAN_TEXT,
-                        "used_words": []}),
+                        "glossary": []}),
+            STRUCTURED_REPLY,
         ])
-        self.assertEqual(content.exercise_text, ITALIAN_TEXT)
+        self.assertEqual(content.exercise_text, CLEAN_TEXT)
+        self.assertEqual(content.glossary, GLOSSARY)
         self.assertEqual(gemini.generate_content.call_count, 2)
         retry_prompt = gemini.generate_content.call_args_list[1].args[0]
         self.assertIn("ATTENZIONE", retry_prompt)
@@ -250,30 +298,27 @@ class TestGenerationRetry(unittest.TestCase):
 
     def test_sparse_glosses_retried_once_then_glossed(self):
         content, gemini = self._generate([
-            json.dumps({"italian_text": SPARSE_TEXT,
-                        "used_words": []}),
-            json.dumps({"italian_text": ITALIAN_TEXT,
-                        "used_words": []}),
+            SPARSE_REPLY,
+            STRUCTURED_REPLY,
         ])
-        self.assertEqual(content.exercise_text, ITALIAN_TEXT)
+        self.assertEqual(content.exercise_text, CLEAN_TEXT)
+        self.assertEqual(content.glossary, GLOSSARY)
         self.assertEqual(gemini.generate_content.call_count, 2)
         retry_prompt = gemini.generate_content.call_args_list[1].args[0]
-        self.assertIn("mancavano quasi tutti gli equivalenti",
-                      retry_prompt)
+        self.assertIn("glossario", retry_prompt)
+        self.assertIn("senza tedesco e senza", retry_prompt)
         self.assertIn("OGNI sostantivo", retry_prompt)
 
     def test_two_sparse_replies_raise(self):
         with self.assertRaises(ValueError):
             self._generate([
-                json.dumps({"italian_text": SPARSE_TEXT,
-                            "used_words": []}),
-                json.dumps({"italian_text": SPARSE_TEXT,
-                            "used_words": []}),
+                SPARSE_REPLY,
+                SPARSE_REPLY,
             ])
 
     def test_prompt_sent_has_titles_and_daily_theme(self):
         _content, gemini = self._generate([
-            json.dumps({"italian_text": ITALIAN_TEXT}),
+            STRUCTURED_REPLY,
         ])
         prompt = gemini.generate_content.call_args.args[0]
         for t in TITLES:
@@ -286,9 +331,9 @@ class TestGenerationRetry(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._generate([
                 json.dumps({"italian_text": GERMAN_TEXT,
-                            "used_words": []}),
+                            "glossary": []}),
                 json.dumps({"italian_text": GERMAN_TEXT,
-                            "used_words": []}),
+                            "glossary": []}),
             ])
 
 

@@ -63,6 +63,11 @@ from services.correction_format import (
     parse_correction_payload,
     send_correction,
 )
+from services.exercise_format import (
+    exercise_context_text,
+    parse_stored_exercise,
+    send_exercise,
+)
 from services.word_of_day import send_manual_word
 from handlers.demo_quiz import handle_demo_callback, start_demo_quiz
 from handlers.flashcards import (
@@ -236,14 +241,29 @@ def start_traduzione(bot, storage, chat_id, trigger_fn,
             )
     if current:
         _set_mode(storage, chat_id, TRADUZIONE_STATUS)
-        bot.send_message(
-            chat_id,
-            "✏️ Ecco di nuovo l'esercizio da tradurre:\n\n"
-            f"🌅 {current}\n\n"
-            "✍️ Rispondi con la tua soluzione e te la correggo. "
-            "Nuovo esercizio lo scarta; Traduco dopo esce.",
-            reply_markup=traduzione_keyboard(),
-        )
+        payload = parse_stored_exercise(current)
+        if payload:
+            send_exercise(
+                bot,
+                chat_id,
+                payload,
+                intro="✏️ Ecco di nuovo l'esercizio da tradurre:\n\n🌅",
+                footer=(
+                    "✍️ Rispondi con la tua soluzione e te la "
+                    "correggo. Nuovo esercizio lo scarta; "
+                    "Traduco dopo esce."
+                ),
+                reply_markup=traduzione_keyboard(),
+            )
+        else:
+            bot.send_message(
+                chat_id,
+                "✏️ Ecco di nuovo l'esercizio da tradurre:\n\n"
+                f"🌅 {current}\n\n"
+                "✍️ Rispondi con la tua soluzione e te la correggo. "
+                "Nuovo esercizio lo scarta; Traduco dopo esce.",
+                reply_markup=traduzione_keyboard(),
+            )
         return
     enter_traduzione(
         bot, storage, chat_id,
@@ -502,10 +522,12 @@ def handle_audio_command(bot: TeleBot, chat_id: int | str, storage: StorageServi
     overwrites the cache.
     """
     try:
-        exercise_text = storage.get_exercise(chat_id)
-        if not exercise_text:
+        stored_exercise = storage.get_exercise(chat_id)
+        payload = parse_stored_exercise(stored_exercise)
+        if not payload:
             bot.send_message(chat_id, "⚠️ Nessun esercizio presente, nessun testo da elaborare.")
             return
+        exercise_text = payload["italian_text"]
         ex_hash = exercise_audio_hash(exercise_text)
 
         cached = None
@@ -770,8 +792,12 @@ def handle_student_solution(
     for the next request. Best-effort, never blocks the reply.
     """
     try:
-        exercise_context = storage.get_exercise(chat_id)
-        logger.info("Correction request received from chat %s. Exercise length: %d", chat_id, len(exercise_context))
+        stored_exercise = storage.get_exercise(chat_id)
+        payload = parse_stored_exercise(stored_exercise)
+        exercise_context = (
+            exercise_context_text(payload)
+            if payload else stored_exercise)
+        logger.info("Correction request received from chat %s. Exercise length: %d", chat_id, len(exercise_context or ""))
 
         send_chat_action(bot, chat_id, "typing")
         prompt = Prompts.exercise_correction(
@@ -812,8 +838,8 @@ def handle_student_solution(
         # morning may have replaced it while Gemini thought).
         # A clear failure propagates to the visible error
         # reply below instead of being swallowed.
-        if exercise_context and \
-                storage.get_exercise(chat_id) == exercise_context:
+        if stored_exercise and \
+                storage.get_exercise(chat_id) == stored_exercise:
             storage.clear_current_exercise(chat_id)
         if correction_payload is not None:
             send_correction(
