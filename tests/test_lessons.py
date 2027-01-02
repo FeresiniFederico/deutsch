@@ -576,6 +576,102 @@ class TestSeed(unittest.TestCase):
             "Es ist wichtig, früh aufzustehen",
             by_slug["a12-08-18"]["payload"]["accepted"])
 
+    def test_a1_lesson_10_conjunctions_verb_final(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        chapter = next(
+            c for c in data["levels"]["A1"]["chapters"]
+            if c["slug"] == "congiunzioni")
+        content = chapter["content"]
+        # Subordinating weil/dass/wenn are introduced here, not
+        # deferred: the title names the verb-final rule.
+        self.assertIn("weil/dass/wenn (verbo alla fine)",
+                      chapter["title_it"])
+        self.assertNotIn("lo vedrai più avanti", content)
+        # 12, not the usual 10: four coordinating plus three
+        # subordinating conjunctions, fronted-subordinate
+        # inversion, modal clusters and separable prefixes
+        # reattaching all need room. No long matching,
+        # true/false or long sentence options: button-sized
+        # options only.
+        self.assertEqual(len(chapter["exercises"]), 12)
+        for exercise in chapter["exercises"]:
+            for option in exercise["payload"].get("options", []):
+                self.assertLessEqual(len(option), 14, exercise)
+        # One populated native table: every conjunction with
+        # meaning, verb position and example, no empty cells.
+        rich = lesson_rich.lesson_rich_html(content)
+        self.assertIn(
+            "<tr><th>Congiunzione</th><th>Significato</th>"
+            "<th>Posizione del verbo</th><th>Esempio</th></tr>",
+            rich)
+        for row in (
+                "<tr><td>und</td><td>e</td>"
+                "<td>seconda posizione</td>"
+                "<td>Ich arbeite und er lernt.</td></tr>",
+                "<tr><td>denn</td><td>perché, infatti</td>"
+                "<td>seconda posizione</td>"
+                "<td>Ich bleibe, denn ich bin müde.</td></tr>",
+                "<tr><td>weil</td><td>perché</td>"
+                "<td>alla fine</td>"
+                "<td>Ich bleibe, weil ich müde bin.</td></tr>",
+                "<tr><td>dass</td><td>che</td>"
+                "<td>alla fine</td>"
+                "<td>Ich glaube, dass er kommt.</td></tr>",
+                "<tr><td>wenn</td><td>se, quando</td>"
+                "<td>alla fine</td>"
+                "<td>Wenn ich Zeit habe, komme ich.</td></tr>"):
+            self.assertIn(row, rich)
+        self.assertNotIn("<td></td>", rich)
+        # Taught, not only tested: denn/weil contrast, modal
+        # cluster, separable prefix reattaching, fronted
+        # subordinate inversion, dass/das and wenn/wann traps.
+        for phrase in (
+                "denn ich bin krank",
+                "weil ich krank bin",
+                "weil ich den Job haben möchte",
+                "dass Sara dich heute Abend anruft",
+                "Wenn es regnet, bleibe ich zu Hause",
+                "Weil ich krank bin, bleibe ich zu Hause",
+                "Wann kommst du?"):
+            self.assertIn(phrase, content)
+        by_slug = {e["slug"]: e for e in chapter["exercises"]}
+        # Every conjunction is a correct answer somewhere.
+        answers = []
+        for exercise in chapter["exercises"]:
+            payload = exercise["payload"]
+            if "accepted" in payload:
+                answers.extend(payload["accepted"])
+            else:
+                answers.append(
+                    payload["options"][payload["correct_index"]])
+        joined = " | ".join(answers)
+        for form in ("aber", "denn", "oder", "und", "weil",
+                     "dass", "Wenn", "haben möchte"):
+            self.assertIn(form, joined)
+        # Typed verb-final forms are the accepted answers.
+        self.assertIn(
+            "Ich bleibe zu Hause, weil ich müde bin",
+            by_slug["a12-10-06"]["payload"]["accepted"])
+        self.assertIn(
+            "Ich weiß, dass Marco heute arbeiten muss",
+            by_slug["a12-10-08"]["payload"]["accepted"])
+        self.assertIn(
+            "Wenn ich morgen Zeit habe, komme ich mit",
+            by_slug["a12-10-10"]["payload"]["accepted"])
+        self.assertIn(
+            "Ich weiß, dass Sara dich heute Abend anruft",
+            by_slug["a12-10-12"]["payload"]["accepted"])
+        # The Marco error from the lesson 9 skit is corrected
+        # in the explanation, not accepted.
+        self.assertIn(
+            "weil ich den Job haben möchte",
+            by_slug["a12-10-11"]["explanation_it"])
+
     def test_all_lessons_rich_tables_where_possible(self):
         # A1 lesson 3 is the reference shape: pre paradigms plus
         # header-plus-bullets pseudo-tables.  Every published
