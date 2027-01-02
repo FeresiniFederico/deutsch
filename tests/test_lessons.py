@@ -672,6 +672,82 @@ class TestSeed(unittest.TestCase):
             "weil ich den Job haben möchte",
             by_slug["a12-10-11"]["explanation_it"])
 
+    def test_a1_lesson_11_possessives_three_cases(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))),
+            "db", "seeds", "lessons.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        chapter = next(
+            c for c in data["levels"]["A1"]["chapters"]
+            if c["slug"] == "accusativo-plurali-possessivi")
+        content = chapter["content"]
+        # Federico's restructure: possessives in the three
+        # cases already taught, before nouns in complete
+        # phrases; irregular plurals only at the end.  The old
+        # generic accusative/plural repetition is gone.
+        self.assertEqual(
+            chapter["title_it"],
+            "Possessivi: nominativo, accusativo e dativo")
+        self.assertNotIn("cambia solo il maschile: der Tisch", content)
+        self.assertLess(
+            content.index("4. Dativo"),
+            content.index("5. Solo alla fine: alcuni plurali irregolari"))
+        # Complete populated paradigm tables for all three
+        # cases: every stem, gender and plural, no empty cells.
+        rich = lesson_rich.lesson_rich_html(content)
+        self.assertGreaterEqual(rich.count("<table bordered striped>"), 5)
+        self.assertNotIn("<td></td>", rich)
+        for row in (
+                "<tr><td>mein</td><td>mein</td><td>meine</td>"
+                "<td>mein</td><td>meine</td></tr>",
+                "<tr><td>euer</td><td>euren</td><td>eure</td>"
+                "<td>euer</td><td>eure</td></tr>",
+                "<tr><td>Ihr</td><td>Ihrem</td><td>Ihrer</td>"
+                "<td>Ihrem</td><td>Ihren</td></tr>",
+                "<tr><td>der Bruder</td><td>die Brüder</td>"
+                "<td>fratello / fratelli</td></tr>"):
+            self.assertIn(row, rich)
+        # Taught in complete phrases, including owner-versus-
+        # noun gender, euer stem drop, formal Ihr and dative
+        # plural -n.
+        for phrase in (
+                "Marco sucht seine Tasche",
+                "Sara ruft ihren Bruder an",
+                "Ich gebe meiner Mutter mein Handy",
+                "Meine Schwester hilft meinem Bruder",
+                "mit eurem Lehrer",
+                "mit meinen Freunden",
+                "Sehen Sie Ihren Sohn heute?"):
+            self.assertIn(phrase, content)
+        # 12 lean exercises: every stem and every case is a
+        # correct answer somewhere, options stay button-sized,
+        # no long matching or true/false.
+        self.assertEqual(len(chapter["exercises"]), 12)
+        answers = []
+        for exercise in chapter["exercises"]:
+            payload = exercise["payload"]
+            for option in payload.get("options", []):
+                self.assertLessEqual(len(option), 30, exercise)
+            if "accepted" in payload:
+                answers.extend(payload["accepted"])
+            else:
+                answers.append(
+                    payload["options"][payload["correct_index"]])
+        joined = " | ".join(answers)
+        for form in ("Mein", "seine", "ihren", "unserem",
+                     "eurer", "Ihren", "deinen", "ihre",
+                     "meiner Mutter", "meinem Bruder",
+                     "Männer", "meinen Brüdern"):
+            self.assertIn(form, joined)
+        by_slug = {e["slug"]: e for e in chapter["exercises"]}
+        # Formal Ihr differs from ihr only by capitalisation,
+        # so the key is case-sensitive and the prompt says so.
+        self.assertTrue(
+            by_slug["a12-11-06"]["payload"]["case_sensitive"])
+        self.assertIn("maiuscola", by_slug["a12-11-06"]["prompt"])
+
     def test_all_lessons_rich_tables_where_possible(self):
         # A1 lesson 3 is the reference shape: pre paradigms plus
         # header-plus-bullets pseudo-tables.  Every published
